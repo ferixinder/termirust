@@ -14,6 +14,7 @@ unmaintained = "workspace"
 [licenses]
 # termirust is Apache-2.0, so copyleft licenses such as the GPL are not allowed.
 allow = [
+  "0BSD",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
