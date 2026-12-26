@@ -11,6 +11,7 @@ repository = "https://github.com/ferixinder/termirust"
 publish = false
 
 [workspace.dependencies]
+termirust-files = { path = "crates/files" }
 termirust-i18n = { path = "crates/i18n" }
 termirust-import = { path = "crates/import" }
 termirust-ssh = { path = "crates/ssh" }
@@ -24,6 +25,7 @@ alacritty_terminal = "0.26"
 anyhow = "1"
 async-channel = "2"
 fluent-bundle = "0.16"
+futures-lite = "2"
 jiff = "1"
 parking_lot = "0.12"
 portable-pty = "0.9"

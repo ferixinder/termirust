@@ -23,6 +23,7 @@ pub use channel::{ExecOutput, ExitStatus, SftpStream};
 pub use connect::{Connection, connect};
 pub use forward::{Forward, ForwardEvent};
 pub use known_hosts::{HostKeyStatus, KnownHost, KnownHosts, check as check_host_key};
+pub use runtime::runtime;
 pub use russh::MethodKind;
 use zeroize::Zeroizing;
 

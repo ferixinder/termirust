@@ -8352,6 +8352,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "futures-lite",
  "gpui-kit",
  "jiff 1.1.1",
  "rand 0.10.5",
@@ -8359,6 +8360,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "termirust-files",
  "termirust-i18n",
  "termirust-import",
  "termirust-ssh",
@@ -8380,6 +8382,20 @@ dependencies = [
  "termirust-terminal",
  "thiserror 2.0.24",
  "windows-registry 0.101.0",
+]
+
+[[package]]
+name = "termirust-files"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "futures-util",
+ "rand 0.10.5",
+ "rustix",
+ "tempfile",
+ "termirust-ssh",
+ "thiserror 2.0.24",
+ "tokio",
 ]
 
 [[package]]

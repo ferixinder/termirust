@@ -188,7 +188,7 @@ const SSH_RSA: Algorithm = Algorithm::Rsa { hash: None };
 
 fn configuration(hop: &Hop, keepalive: Option<Duration>, known: &dyn KnownHosts) -> client::Config {
     let mut config = client::Config::default();
-    config.window_size = 256 * 1024;
+    config.window_size = 4 * 1024 * 1024;
     config.channel_buffer_size = 16;
     config.max_channels = 128;
     config.keepalive_interval = keepalive.filter(|duration| !duration.is_zero());
