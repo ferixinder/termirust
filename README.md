@@ -71,6 +71,14 @@ to all terminals of the tab. Yellow lines show that it is on.
 
 ![One tab split into three terminals; the commands hostname and uptime were typed into all of them](docs/images/split.png)
 
+### Files
+
+- Two panes side by side, each with this computer or a host. Copy files and folders between
+  them with buttons or by dragging, and drop files from your desktop.
+- Rename, delete, create folders and change permissions. Small text files open in a built-in
+  editor.
+- Copies show their progress and can be cancelled. Before a file is replaced, termirust asks.
+
 ### Port forwards
 
 Local, remote and dynamic (SOCKS) forwards run without an open terminal. The list shows
@@ -106,7 +114,6 @@ in the repository, but the interface for it is missing.
 
 **In progress**
 
-- SFTP file manager with two panes
 - Serial, Telnet and Mosh connections
 - Import from OpenSSH, PuTTY and CSV files
 - Encrypted backups of the vault
@@ -228,6 +235,7 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 |---|---|
 | [`crates/app`](crates/app) | The GPUI application |
 | [`crates/ssh`](crates/ssh) | SSH connections, logins, jump hosts, proxies and port forwards |
+| [`crates/files`](crates/files) | Local and SFTP file access and copying |
 | [`crates/terminal`](crates/terminal) | Terminal emulation and local shells, without any UI |
 | [`crates/vault`](crates/vault) | Encrypted storage, session logs and backups |
 | [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |

@@ -72,6 +72,15 @@ sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın
 
 ![Üç terminale bölünmüş bir sekme; hostname ve uptime komutları hepsine birden yazılmış](docs/images/split.tr.png)
 
+### Dosyalar
+
+- Yan yana iki panel; her birinde bu bilgisayar veya bir sunucu açılabilir. Dosya ve klasörleri
+  düğmelerle ya da sürükleyerek kopyala, masaüstünden dosya bırak.
+- Yeniden adlandır, sil, klasör oluştur, izinleri değiştir. Küçük metin dosyaları yerleşik
+  düzenleyicide açılır.
+- Kopyalamanın ilerlemesi görünür ve iptal edilebilir. Bir dosyanın yerine yenisi
+  yazılmadan önce termirust sorar.
+
 ### Port yönlendirme
 
 Yerel, uzak ve dinamik (SOCKS) yönlendirmeler terminal açmadan çalışır. Hangilerinin etkin
@@ -107,7 +116,6 @@ ancak arayüzü eksik.
 
 **Üzerinde çalışılanlar**
 
-- İki panelli SFTP dosya yöneticisi
 - Seri port, Telnet ve Mosh bağlantıları
 - OpenSSH, PuTTY ve CSV dosyalarından içe aktarma
 - Kasanın şifreli yedekleri
@@ -234,6 +242,7 @@ başlatıp durdurur.
 |---|---|
 | [`crates/app`](crates/app) | GPUI uygulaması |
 | [`crates/ssh`](crates/ssh) | SSH bağlantıları, giriş, atlama sunucuları, vekil sunucular ve port yönlendirme |
+| [`crates/files`](crates/files) | Yerel ve SFTP dosya erişimi ile kopyalama |
 | [`crates/terminal`](crates/terminal) | Arayüzden bağımsız terminal öykünmesi ve yerel kabuklar |
 | [`crates/vault`](crates/vault) | Şifreli depolama, oturum kayıtları ve yedekler |
 | [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
