@@ -8372,6 +8372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-complete"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "termirust-console"
 version = "0.1.0"
 dependencies = [
