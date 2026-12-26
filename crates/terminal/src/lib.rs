@@ -4,6 +4,7 @@
 //! exchanges bytes with a [`Backend`]; [`local::spawn`] provides the local shell.
 
 mod frame;
+mod guard;
 mod keys;
 pub mod local;
 mod palette;

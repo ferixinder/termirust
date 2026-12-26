@@ -71,6 +71,7 @@ pub(crate) fn encode_key(key: &str, mods: Modifiers, mode: TermMode) -> Option<V
         "f10" => tilde(21),
         "f11" => tilde(23),
         "f12" => tilde(24),
+        "enter" if mode.contains(TermMode::LINE_FEED_NEW_LINE) => with_alt("\r\n"),
         "enter" => with_alt("\r"),
         "escape" => with_alt("\x1b"),
         "tab" if mods.shift => "\x1b[Z".to_owned(),
@@ -161,6 +162,13 @@ mod tests {
         assert_eq!(enc("c", CTRL, TermMode::NONE).as_deref(), Some("\x03"));
         assert_eq!(enc("space", CTRL, TermMode::NONE).as_deref(), Some("\0"));
         assert_eq!(enc("b", ALT, TermMode::NONE).as_deref(), Some("\x1bb"));
+    }
+
+    #[test]
+    fn enter_follows_new_line_mode() {
+        assert_eq!(enc("enter", NONE, TermMode::NONE).as_deref(), Some("\r"));
+        let mode = TermMode::LINE_FEED_NEW_LINE;
+        assert_eq!(enc("enter", NONE, mode).as_deref(), Some("\r\n"));
     }
 
     #[test]

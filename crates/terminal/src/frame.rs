@@ -57,15 +57,19 @@ pub enum CursorStyle {
 }
 
 pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Frame {
-    let content = term.renderable_content();
-    let offset = content.display_offset;
+    // `Term::renderable_content` is not used because its cursor panics on half a wide
+    // character in the first column.
+    let grid = term.grid();
+    let offset = grid.display_offset();
+    let colors = term.colors();
+    let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
     let mut frame = Frame {
         columns: term.columns(),
         lines: term.screen_lines(),
         ..Frame::default()
     };
 
-    for indexed in content.display_iter {
+    for indexed in grid.display_iter() {
         let cell = indexed.cell;
         if cell
             .flags
@@ -78,15 +82,15 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
         };
         let column = column.0;
 
-        let mut fg = palette.resolve(cell.fg, content.colors);
-        let mut bg = palette.resolve(cell.bg, content.colors);
+        let mut fg = palette.resolve(cell.fg, colors);
+        let mut bg = palette.resolve(cell.bg, colors);
         if cell.flags.contains(Flags::DIM) {
             fg = dim(fg);
         }
         if cell.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
-        if content.selection.is_some_and(|s| s.contains(indexed.point)) {
+        if selection.is_some_and(|s| s.contains_cell(&indexed, indexed.point, CursorShape::Beam)) {
             bg = palette.selection;
         }
         let style = RunStyle {
@@ -142,18 +146,21 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
         });
     }
 
-    let cursor = content.cursor;
-    if content.mode.contains(TermMode::SHOW_CURSOR)
-        && let Some(Point { line, column }) = point_to_viewport(offset, cursor.point)
+    let mut cursor = grid.cursor.point;
+    if cursor.column > 0 && grid[cursor].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        cursor.column -= 1;
+    }
+    if term.mode().contains(TermMode::SHOW_CURSOR)
+        && let Some(Point { line, column }) = point_to_viewport(offset, cursor)
         && line < frame.lines
     {
-        let style = match cursor.shape {
+        let style = match term.cursor_style().shape {
             CursorShape::Hidden => None,
             CursorShape::Underline => Some(CursorStyle::Underline),
             CursorShape::Beam => Some(CursorStyle::Beam),
             CursorShape::Block | CursorShape::HollowBlock => Some(CursorStyle::Block),
         };
-        let wide = term.grid()[cursor.point].flags.contains(Flags::WIDE_CHAR);
+        let wide = grid[cursor].flags.contains(Flags::WIDE_CHAR);
         frame.cursor = style.map(|style| Cursor {
             line,
             column: column.0,

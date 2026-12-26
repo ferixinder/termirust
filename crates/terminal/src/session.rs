@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -15,13 +15,17 @@ use alacritty_terminal::vte::ansi::Processor;
 use parking_lot::{Mutex, RwLock};
 
 use crate::frame::{self, Frame};
+use crate::guard::{self, Guarded, OscLimit, Replies};
 use crate::keys::{Modifiers, encode_key, encode_paste};
-use crate::palette::Palette;
+use crate::palette::{Palette, Rgb};
 
 /// Output chunks waiting to be parsed. Bounded so a flood of output slows the sender
 /// down instead of growing memory.
 const OUTPUT_QUEUE: usize = 16;
 const READ_BUFFER: usize = 64 * 1024;
+/// Input waiting to be sent, above which queries from the program stay unanswered. A
+/// program that asks but never reads would otherwise fill the memory.
+const MAX_UNSENT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TermSize {
@@ -69,7 +73,8 @@ impl Dimensions for TermSize {
 pub struct Backend {
     pub reader: Box<dyn Read + Send>,
     pub writer: Box<dyn Write + Send>,
-    /// Tells the other side about a new size. Dropping it must release the backend.
+    /// Tells the other side about a new size. Dropping it must release the backend. Both
+    /// happen on a background thread and may block.
     pub resize: Box<dyn Fn(TermSize) + Send>,
 }
 
@@ -77,8 +82,9 @@ pub struct Backend {
 pub enum SessionEvent {
     /// There is new content to draw. Sent once until the next [`Session::frame`].
     Wakeup,
-    /// The program changed the title; `None` restores the default.
-    Title(Option<String>),
+    /// The title changed. Sent once until the next [`Session::title`].
+    TitleChanged,
+    /// Sent once until the next [`Session::frame`].
     Bell,
     /// The backend is gone. `None` when no exit code is known.
     Exited(Option<u32>),
@@ -103,14 +109,24 @@ struct Shared {
     palette: RwLock<Palette>,
     size: Mutex<TermSize>,
     dirty: AtomicBool,
+    title: Mutex<Option<String>>,
+    title_changed: AtomicBool,
+    bell: AtomicBool,
     events: async_channel::Sender<SessionEvent>,
     input: mpsc::Sender<Vec<u8>>,
+    /// Bytes in `input`.
+    unsent: Arc<AtomicUsize>,
 }
 
 impl Shared {
     fn wake(&self) {
-        if !self.dirty.swap(true, Ordering::AcqRel) {
-            self.send(SessionEvent::Wakeup);
+        self.send_once(&self.dirty, SessionEvent::Wakeup);
+    }
+
+    /// Sends an event unless the UI has yet to react to the previous one.
+    fn send_once(&self, pending: &AtomicBool, event: SessionEvent) {
+        if !pending.swap(true, Ordering::AcqRel) {
+            self.send(event);
         }
     }
 
@@ -120,8 +136,26 @@ impl Shared {
     }
 
     fn write(&self, bytes: Vec<u8>) {
+        self.unsent.fetch_add(bytes.len(), Ordering::Relaxed);
         // Fails only after the writer stopped; the exit event reports that.
         let _ = self.input.send(bytes);
+    }
+
+    fn set_title(&self, title: Option<String>) {
+        *self.title.lock() = title;
+        self.send_once(&self.title_changed, SessionEvent::TitleChanged);
+    }
+}
+
+impl Replies for Shared {
+    fn color(&self, index: usize) -> Rgb {
+        self.palette.read().indexed(index)
+    }
+
+    fn reply(&self, text: String) {
+        if self.unsent.load(Ordering::Relaxed) < MAX_UNSENT {
+            self.write(text.into_bytes());
+        }
     }
 }
 
@@ -131,26 +165,21 @@ impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         let shared = &self.0;
         match event {
-            Event::PtyWrite(text) => shared.write(text.into_bytes()),
-            Event::Title(title) => shared.send(SessionEvent::Title(Some(title))),
-            Event::ResetTitle => shared.send(SessionEvent::Title(None)),
-            Event::Bell => shared.send(SessionEvent::Bell),
-            Event::ColorRequest(index, format) => {
-                let color = shared.palette.read().indexed(index);
-                shared.write(format(color).into_bytes());
-            }
+            Event::PtyWrite(text) => shared.reply(text),
+            Event::Title(title) => shared.set_title(Some(title)),
+            Event::ResetTitle => shared.set_title(None),
+            Event::Bell => shared.send_once(&shared.bell, SessionEvent::Bell),
             Event::TextAreaSizeRequest(format) => {
                 let size = *shared.size.lock();
-                let reply = format(WindowSize {
+                shared.reply(format(WindowSize {
                     num_lines: size.lines,
                     num_cols: size.columns,
                     cell_width: size.cell_width,
                     cell_height: size.cell_height,
-                });
-                shared.write(reply.into_bytes());
+                }));
             }
-            // Remote programs must not touch the clipboard; see `Osc52::Disabled` below.
-            Event::ClipboardStore(..) | Event::ClipboardLoad(..) => {}
+            // `Guarded` answers color queries and blocks the clipboard.
+            Event::ColorRequest(..) | Event::ClipboardStore(..) | Event::ClipboardLoad(..) => {}
             Event::Wakeup
             | Event::MouseCursorDirty
             | Event::CursorBlinkingChange
@@ -165,7 +194,7 @@ impl EventListener for Listener {
 pub struct Session {
     term: Arc<Mutex<Term<Listener>>>,
     shared: Arc<Shared>,
-    resize: Box<dyn Fn(TermSize) + Send>,
+    resize: mpsc::Sender<TermSize>,
 }
 
 impl Session {
@@ -182,8 +211,12 @@ impl Session {
             palette: RwLock::new(palette),
             size: Mutex::new(size),
             dirty: AtomicBool::new(false),
+            title: Mutex::new(None),
+            title_changed: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
             events,
             input,
+            unsent: Arc::default(),
         });
         let config = Config {
             scrolling_history: scrollback,
@@ -196,9 +229,10 @@ impl Session {
         let Backend {
             mut reader,
             mut writer,
-            resize,
+            resize: apply_size,
         } = backend;
 
+        let unsent = shared.unsent.clone();
         thread::Builder::new()
             .name("term-write".into())
             .spawn(move || {
@@ -210,7 +244,19 @@ impl Session {
                     {
                         break;
                     }
+                    unsent.fetch_sub(bytes.len(), Ordering::Relaxed);
                 }
+            })?;
+
+        let (resize, sizes) = mpsc::channel();
+        thread::Builder::new()
+            .name("term-resize".into())
+            .spawn(move || {
+                while let Ok(size) = sizes.recv() {
+                    // Dragging a window edge produces many sizes; only the last one counts.
+                    apply_size(sizes.try_iter().last().unwrap_or(size));
+                }
+                // The session is gone. Releasing the backend here keeps the UI responsive.
             })?;
 
         let (output, output_rx) = mpsc::sync_channel::<Vec<u8>>(OUTPUT_QUEUE);
@@ -221,7 +267,11 @@ impl Session {
                 loop {
                     match reader.read(&mut buffer) {
                         Ok(0) => break,
-                        Ok(n) if output.send(buffer[..n].to_vec()).is_err() => break,
+                        // Windows waits for all output to be read before it closes a
+                        // pseudo console, so continue without the session.
+                        Ok(n) if output.send(buffer[..n].to_vec()).is_err() && !cfg!(windows) => {
+                            break;
+                        }
                         Ok(_) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(_) => break,
@@ -258,8 +308,18 @@ impl Session {
     pub fn frame(&self) -> Frame {
         // Cleared first: output arriving during the snapshot must cause another wakeup.
         self.shared.dirty.store(false, Ordering::Release);
-        let term = self.term.lock();
+        self.shared.bell.store(false, Ordering::Release);
+        let mut term = self.term.lock();
+        if term.selection.is_some() {
+            guard::repair(&mut term);
+        }
         frame::build(&term, &self.shared.palette.read())
+    }
+
+    /// The title set by the program, if any.
+    pub fn title(&self) -> Option<String> {
+        self.shared.title_changed.store(false, Ordering::Release);
+        self.shared.title.lock().clone()
     }
 
     pub fn set_palette(&self, palette: Palette) {
@@ -271,7 +331,8 @@ impl Session {
         let previous = std::mem::replace(&mut *self.shared.size.lock(), size);
         if previous != size {
             self.term.lock().resize(size);
-            (self.resize)(size);
+            // Fails only when the thread panicked; the old size stays usable.
+            let _ = self.resize.send(size);
         }
     }
 
@@ -308,6 +369,8 @@ impl Session {
     pub fn scroll(&self, scroll: Scroll) {
         let mut term = self.term.lock();
         let mode = *term.mode();
+        // With the "one screen at a time" setting, Windows reports huge distances.
+        let screen = term.screen_lines() as i32;
         match scroll {
             // Full-screen programs have no scrollback, so the wheel moves their cursor.
             Scroll::Lines(n)
@@ -315,9 +378,12 @@ impl Session {
             {
                 let key = if n > 0 { "up" } else { "down" };
                 let bytes = encode_key(key, Modifiers::default(), mode).unwrap_or_default();
-                self.shared.write(bytes.repeat(n.unsigned_abs() as usize));
+                self.shared
+                    .write(bytes.repeat(n.clamp(-screen, screen).unsigned_abs() as usize));
             }
-            Scroll::Lines(n) => term.scroll_display(GridScroll::Delta(n)),
+            Scroll::Lines(n) => {
+                term.scroll_display(GridScroll::Delta(n.clamp(-screen, screen)));
+            }
             Scroll::PageUp => term.scroll_display(GridScroll::PageUp),
             Scroll::PageDown => term.scroll_display(GridScroll::PageDown),
         }
@@ -350,10 +416,9 @@ impl Session {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.term
-            .lock()
-            .selection_to_string()
-            .filter(|s| !s.is_empty())
+        let mut term = self.term.lock();
+        guard::repair(&mut term);
+        term.selection_to_string().filter(|s| !s.is_empty())
     }
 }
 
@@ -375,6 +440,7 @@ fn parse_loop(
     shared: Weak<Shared>,
 ) {
     let mut parser: Processor = Processor::new();
+    let mut limit = OscLimit::default();
     loop {
         // During a synchronized update the parser holds output back. Release it at the
         // deadline in case the program never ends the update.
@@ -387,9 +453,15 @@ fn parse_loop(
         let (Some(term), Some(shared)) = (term.upgrade(), shared.upgrade()) else {
             return;
         };
-        match &chunk {
-            Ok(bytes) => parser.advance(&mut *term.lock(), bytes),
-            Err(_) => parser.stop_sync(&mut *term.lock()),
+        {
+            let mut handler = Guarded {
+                term: &mut *term.lock(),
+                replies: &*shared,
+            };
+            match &chunk {
+                Ok(bytes) => parser.advance(&mut handler, &limit.filter(bytes)),
+                Err(_) => parser.stop_sync(&mut handler),
+            }
         }
         shared.wake();
         if chunk == Err(RecvTimeoutError::Disconnected) {
@@ -522,6 +594,143 @@ mod tests {
         h.feed("hello world");
         h.session.start_selection(SelectionKind::Word, 0, 7, false);
         assert_eq!(h.session.selected_text().as_deref(), Some("world"));
+    }
+
+    #[test]
+    fn color_queries_see_changed_colors_in_order() {
+        let h = harness();
+        h.feed("\x1b]10;?\x07\x1b[6n\x1b]10;#010203\x07\x1b]10;?\x07");
+        let mut reply = Vec::new();
+        while reply.iter().filter(|&&b| b == 0x07).count() < 2 {
+            reply.extend(h.input.recv_timeout(Duration::from_secs(5)).expect("reply"));
+        }
+        let expected = "\x1b]10;rgb:d7d7/dada/e6e6\x07\x1b[1;1R\x1b]10;rgb:0101/0202/0303\x07";
+        assert_eq!(String::from_utf8_lossy(&reply), expected);
+    }
+
+    #[test]
+    fn half_of_a_wide_character_in_the_first_column_is_harmless() {
+        let h = harness();
+        // Deleting the first cell moves the second half of the character there.
+        let frame = h.feed("世x\r\x1b[P");
+        assert_eq!(frame.cursor.map(|c| c.column), Some(0));
+        for kind in [
+            SelectionKind::Simple,
+            SelectionKind::Word,
+            SelectionKind::Line,
+        ] {
+            h.session.start_selection(kind, 0, 0, false);
+            h.session.update_selection(0, 1, true);
+            h.session.frame();
+            let text = h.session.selected_text();
+            assert_eq!(text.as_deref().map(str::trim), Some("x"));
+        }
+    }
+
+    #[test]
+    fn wrapped_wide_character_on_the_last_line_can_be_selected() {
+        let h = harness();
+        // The character wraps to the next line, which is then pushed off the screen.
+        h.feed("0123456789012345678世\x1b[H\x1b[3L");
+        h.session.start_selection(SelectionKind::Word, 3, 19, false);
+        h.session.frame();
+        h.session.selected_text();
+    }
+
+    #[test]
+    fn selecting_the_second_half_highlights_a_wide_character() {
+        let h = harness();
+        h.feed("a世b");
+        h.session
+            .start_selection(SelectionKind::Simple, 0, 2, false);
+        h.session.update_selection(0, 3, true);
+        let frame = h.session.frame();
+        let run = frame.runs.iter().find(|r| r.text == "世").expect("run");
+        assert_eq!(run.style.background, Some(Palette::DARK.selection));
+    }
+
+    #[test]
+    fn huge_scroll_distances_are_limited() {
+        let h = harness();
+        h.feed("\x1b[?1049h");
+        h.session.scroll(Scroll::Lines(i32::MAX));
+        let sent = h.input.recv_timeout(Duration::from_secs(5)).expect("input");
+        assert_eq!(sent, b"\x1b[A".repeat(4));
+        h.feed("\x1b[?1049l1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        h.session.scroll(Scroll::Lines(i32::MAX));
+        h.session.scroll(Scroll::Lines(i32::MAX));
+        assert_eq!(h.session.frame().runs[0].text.trim(), "1");
+    }
+
+    #[test]
+    fn events_do_not_pile_up() {
+        let h = harness();
+        h.feed(&"\x07\x1b]0;first\x07\x1b]0;last\x07".repeat(100));
+        assert_eq!(h.session.title().as_deref(), Some("last"));
+        assert!(h.events.len() < 3);
+        h.feed("\x1b]0;again\x07");
+        assert_eq!(h.session.title().as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn combining_characters_per_cell_are_limited() {
+        let frame = harness().feed(&format!("e{}x", "\u{301}".repeat(1000)));
+        assert_eq!(frame.runs[0].text.chars().count(), 17);
+    }
+
+    #[test]
+    fn unread_replies_do_not_pile_up() {
+        struct Stuck(mpsc::Receiver<()>);
+        impl Write for Stuck {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (output, reader) = mpsc::channel();
+        let (_release, stuck) = mpsc::channel();
+        let backend = Backend {
+            reader: Box::new(ChannelReader(reader)),
+            writer: Box::new(Stuck(stuck)),
+            resize: Box::new(|_| {}),
+        };
+        let (session, events) =
+            Session::new(backend, TermSize::default(), Palette::DARK, 0).expect("session starts");
+        for _ in 0..40 {
+            output
+                .send(b"\x1b[6n".repeat(10_000))
+                .expect("reader is alive");
+            while events.recv_blocking().expect("session is alive") != SessionEvent::Wakeup {}
+            session.frame();
+        }
+        let unsent = session.shared.unsent.load(Ordering::Relaxed);
+        assert!((MAX_UNSENT..MAX_UNSENT + 16).contains(&unsent), "{unsent}");
+    }
+
+    #[test]
+    fn dropping_a_session_releases_the_backend_elsewhere() {
+        struct Tracked(mpsc::Sender<thread::ThreadId>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        let (dropped, released) = mpsc::channel();
+        let tracked = Tracked(dropped);
+        let backend = Backend {
+            reader: Box::new(std::io::empty()),
+            writer: Box::new(std::io::sink()),
+            resize: Box::new(move |_| {
+                let _ = &tracked;
+            }),
+        };
+        let session = Session::new(backend, TermSize::default(), Palette::DARK, 0);
+        drop(session.expect("session starts"));
+        let thread = released.recv_timeout(Duration::from_secs(5));
+        assert_ne!(thread.expect("released"), thread::current().id());
     }
 
     #[test]

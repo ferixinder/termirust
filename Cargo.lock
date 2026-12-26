@@ -6747,6 +6747,7 @@ dependencies = [
  "serde_json",
  "termirust-i18n",
  "termirust-terminal",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6767,6 +6768,7 @@ dependencies = [
  "async-channel",
  "parking_lot",
  "portable-pty",
+ "unicode-width",
 ]
 
 [[package]]

@@ -1,0 +1,290 @@
+//! Limits on what terminal output can make the emulator do.
+//!
+//! Output comes from machines the user may not trust, and the emulator itself stores some
+//! of it without any bound.
+
+use std::borrow::Cow;
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::EventListener;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{
+    Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
+    KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, PrivateMode, Rgb,
+    ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
+};
+use unicode_width::UnicodeWidthChar as _;
+
+/// Longer than any operating system command (OSC) that is supported.
+const MAX_OSC: usize = 64 * 1024;
+const MAX_TITLE_CHARS: usize = 256;
+/// Combining characters per cell. Real text needs only a few.
+const MAX_MARKS: usize = 16;
+
+const BEL: u8 = 0x07;
+const CANCEL: u8 = 0x18;
+const SUBSTITUTE: u8 = 0x1a;
+const ESCAPE: u8 = 0x1b;
+
+/// Ends operating system commands that never end themselves. The parser would collect
+/// them in memory forever.
+#[derive(Default)]
+pub(crate) struct OscLimit(OscState);
+
+#[derive(Default)]
+enum OscState {
+    #[default]
+    Text,
+    Escape,
+    /// Inside a command, with its length so far.
+    Command(usize),
+    /// Inside a command that was too long.
+    Skip,
+}
+
+impl OscLimit {
+    pub(crate) fn filter<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+        // Allocated only once something has to be left out.
+        let mut kept: Option<Vec<u8>> = None;
+        let mut i = 0;
+        while let Some(&byte) = bytes.get(i) {
+            let mut keep = true;
+            self.0 = match (&self.0, byte) {
+                (OscState::Text, ESCAPE) => OscState::Escape,
+                (OscState::Text, _) => {
+                    // Plain output is by far the most common case, so skip ahead.
+                    let rest = &bytes[i..];
+                    let len = rest.iter().position(|&b| b == ESCAPE).unwrap_or(rest.len());
+                    if let Some(kept) = &mut kept {
+                        kept.extend_from_slice(&rest[..len]);
+                    }
+                    i += len;
+                    continue;
+                }
+                (OscState::Escape, b']') => OscState::Command(0),
+                (OscState::Escape, CANCEL | SUBSTITUTE) => OscState::Text,
+                // Control characters are allowed inside an escape sequence.
+                (OscState::Escape, 0x00..=0x1f | 0x7f) => OscState::Escape,
+                (OscState::Escape, _) => OscState::Text,
+                (OscState::Command(_), ESCAPE) => OscState::Escape,
+                (OscState::Command(_), BEL | CANCEL | SUBSTITUTE) => OscState::Text,
+                (OscState::Command(len), _) if *len < MAX_OSC => OscState::Command(len + 1),
+                (OscState::Command(_), _) => {
+                    kept.get_or_insert_with(|| bytes[..i].to_vec()).push(CANCEL);
+                    keep = false;
+                    OscState::Skip
+                }
+                (OscState::Skip, ESCAPE) => OscState::Escape,
+                (OscState::Skip, _) => {
+                    kept.get_or_insert_with(|| bytes[..i].to_vec());
+                    keep = false;
+                    match byte {
+                        BEL | CANCEL | SUBSTITUTE => OscState::Text,
+                        _ => OscState::Skip,
+                    }
+                }
+            };
+            if keep && let Some(kept) = &mut kept {
+                kept.push(byte);
+            }
+            i += 1;
+        }
+        kept.map_or(Cow::Borrowed(bytes), Cow::Owned)
+    }
+}
+
+/// Removes halves of wide characters that lost their other half at the edge of the grid.
+///
+/// The emulator can leave them behind and then steps outside the grid when it expands a
+/// selection over them.
+pub(crate) fn repair<T: EventListener>(term: &mut Term<T>) {
+    let (top, bottom) = (term.topmost_line(), term.bottommost_line());
+    let last = term.last_column();
+    let grid = term.grid_mut();
+    for line in (top.0..=bottom.0).map(Line) {
+        // Read first: writing marks the row as used.
+        if grid[line][Column(0)]
+            .flags
+            .contains(Flags::WIDE_CHAR_SPACER)
+        {
+            grid[line][Column(0)].flags.remove(Flags::WIDE_CHAR_SPACER);
+        }
+    }
+    for line in [top, bottom] {
+        if grid[line][last]
+            .flags
+            .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            grid[line][last]
+                .flags
+                .remove(Flags::LEADING_WIDE_CHAR_SPACER);
+        }
+    }
+}
+
+/// Answers to queries from the program.
+pub(crate) trait Replies {
+    fn color(&self, index: usize) -> Rgb;
+    fn reply(&self, text: String);
+}
+
+/// The emulator behind the limits.
+pub(crate) struct Guarded<'a, T, R> {
+    pub(crate) term: &'a mut Term<T>,
+    pub(crate) replies: &'a R,
+}
+
+macro_rules! forward {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(#[inline]
+        fn $name(&mut self, $($arg: $ty),*) {
+            self.term.$name($($arg),*)
+        })*
+    };
+}
+
+/// Every method has to be listed: the trait's own defaults ignore the call.
+impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
+    #[inline]
+    fn input(&mut self, c: char) {
+        if c.width() == Some(0) {
+            let grid = self.term.grid();
+            let cursor = &grid.cursor;
+            let mut column = cursor.point.column;
+            // The emulator attaches the character to the one before the cursor.
+            if !cursor.input_needs_wrap {
+                column.0 = column.0.saturating_sub(1);
+            }
+            let row = &grid[cursor.point.line];
+            if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                column.0 = column.0.saturating_sub(1);
+            }
+            let marks = row[column].zerowidth().unwrap_or_default();
+            if marks.len() >= MAX_MARKS {
+                return;
+            }
+        }
+        self.term.input(c);
+    }
+
+    fn set_title(&mut self, title: Option<String>) {
+        // The emulator keeps a stack of thousands of titles.
+        self.term
+            .set_title(title.map(|title| title.chars().take(MAX_TITLE_CHARS).collect()));
+    }
+
+    /// Links are not shown yet, and every cell would keep its own address.
+    fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
+
+    /// Remote programs must not touch the clipboard.
+    fn clipboard_store(&mut self, _: u8, _: &[u8]) {}
+    fn clipboard_load(&mut self, _: u8, _: &str) {}
+
+    fn dynamic_color_sequence(&mut self, prefix: String, index: usize, terminator: &str) {
+        let Rgb { r, g, b } =
+            self.term.colors()[index].unwrap_or_else(|| self.replies.color(index));
+        self.replies.reply(format!(
+            "\x1b]{prefix};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{terminator}"
+        ));
+    }
+
+    forward! {
+        fn set_cursor_style(style: Option<CursorStyle>);
+        fn set_cursor_shape(shape: CursorShape);
+        fn goto(line: i32, col: usize);
+        fn goto_line(line: i32);
+        fn goto_col(col: usize);
+        fn insert_blank(count: usize);
+        fn move_up(count: usize);
+        fn move_down(count: usize);
+        fn identify_terminal(intermediate: Option<char>);
+        fn device_status(arg: usize);
+        fn move_forward(count: usize);
+        fn move_backward(count: usize);
+        fn move_down_and_cr(count: usize);
+        fn move_up_and_cr(count: usize);
+        fn put_tab(count: u16);
+        fn backspace();
+        fn carriage_return();
+        fn linefeed();
+        fn bell();
+        fn substitute();
+        fn newline();
+        fn set_horizontal_tabstop();
+        fn scroll_up(count: usize);
+        fn scroll_down(count: usize);
+        fn insert_blank_lines(count: usize);
+        fn delete_lines(count: usize);
+        fn erase_chars(count: usize);
+        fn delete_chars(count: usize);
+        fn move_backward_tabs(count: u16);
+        fn move_forward_tabs(count: u16);
+        fn save_cursor_position();
+        fn restore_cursor_position();
+        fn clear_line(mode: LineClearMode);
+        fn clear_screen(mode: ClearMode);
+        fn clear_tabs(mode: TabulationClearMode);
+        fn set_tabs(interval: u16);
+        fn reset_state();
+        fn reverse_index();
+        fn terminal_attribute(attr: Attr);
+        fn set_mode(mode: Mode);
+        fn unset_mode(mode: Mode);
+        fn report_mode(mode: Mode);
+        fn set_private_mode(mode: PrivateMode);
+        fn unset_private_mode(mode: PrivateMode);
+        fn report_private_mode(mode: PrivateMode);
+        fn set_scrolling_region(top: usize, bottom: Option<usize>);
+        fn set_keypad_application_mode();
+        fn unset_keypad_application_mode();
+        fn set_active_charset(index: CharsetIndex);
+        fn configure_charset(index: CharsetIndex, charset: StandardCharset);
+        fn set_color(index: usize, color: Rgb);
+        fn reset_color(index: usize);
+        fn decaln();
+        fn push_title();
+        fn pop_title();
+        fn text_area_size_pixels();
+        fn text_area_size_chars();
+        fn report_keyboard_mode();
+        fn push_keyboard_mode(mode: KeyboardModes);
+        fn pop_keyboard_modes(count: u16);
+        fn set_keyboard_mode(mode: KeyboardModes, behavior: KeyboardModesApplyBehavior);
+        fn set_modify_other_keys(mode: ModifyOtherKeys);
+        fn report_modify_other_keys();
+        fn set_scp(path: ScpCharPath, update: ScpUpdateMode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_output_is_not_changed() {
+        let text = "a\x1b]0;title\x07b\x1b]8;;x\x1b\\ğ\x1b[1m".as_bytes();
+        for size in 1..text.len() {
+            let mut limit = OscLimit::default();
+            for chunk in text.chunks(size) {
+                assert!(matches!(limit.filter(chunk), Cow::Borrowed(b) if b == chunk));
+            }
+        }
+    }
+
+    #[test]
+    fn endless_commands_are_cut_off() {
+        let mut limit = OscLimit::default();
+        // A line break does not end the escape sequence, so this is a command too.
+        let mut passed = limit.filter(b"\x1b\n]0;").len();
+        for _ in 0..100 {
+            passed += limit.filter(&[b'x'; 4096]).len();
+        }
+        assert!(passed < MAX_OSC + 16, "{passed}");
+        assert_eq!(limit.filter(b"xx\x07after").as_ref(), b"after");
+
+        limit.filter(&[b"\x1b]".as_slice(), &[b'x'; MAX_OSC + 9]].concat());
+        assert_eq!(limit.filter(b"x\x1b\\after").as_ref(), b"\x1b\\after");
+    }
+}

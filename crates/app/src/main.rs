@@ -14,7 +14,22 @@ use gpui::*;
 
 use crate::workspace::Workspace;
 
+/// Keeps Windows from loading libraries out of the current directory or `PATH`, where
+/// another program could have placed them.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn restrict_library_search() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+    };
+    // SAFETY: the function takes a flag and has no other requirements.
+    let done = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) };
+    assert_ne!(done, 0, "the library search path could not be restricted");
+}
+
 fn main() {
+    #[cfg(windows)]
+    restrict_library_search();
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(|cx| {

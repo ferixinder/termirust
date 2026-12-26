@@ -79,15 +79,31 @@ impl Focusable for TerminalView {
 
 impl TerminalView {
     /// Opens a terminal with the user's shell.
-    pub fn local(cx: &mut App) -> anyhow::Result<Entity<Self>> {
+    pub fn local(cx: &App) -> Task<anyhow::Result<Entity<Self>>> {
         let palette = terminal_palette(cx);
-        let (session, events) = local::spawn(
-            &local::Shell::default(),
-            TermSize::default(),
-            palette.clone(),
-            SCROLLBACK,
-        )?;
-        Ok(cx.new(|cx| Self {
+        cx.spawn(async move |cx| {
+            let shell = palette.clone();
+            // Starting a process can take a while, for example when a virus scanner looks at it.
+            let started = cx.background_spawn(async move {
+                local::spawn(
+                    &local::Shell::default(),
+                    TermSize::default(),
+                    shell,
+                    SCROLLBACK,
+                )
+            });
+            let (session, events) = started.await?;
+            Ok(cx.new(|cx| Self::new(session, events, palette, cx)))
+        })
+    }
+
+    fn new(
+        session: Session,
+        events: async_channel::Receiver<SessionEvent>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
             session,
             palette,
             title: None,
@@ -107,7 +123,7 @@ impl TerminalView {
                     }
                 }
             }),
-        }))
+        }
     }
 
     pub fn title(&self, cx: &App) -> SharedString {
@@ -117,7 +133,8 @@ impl TerminalView {
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
             SessionEvent::Wakeup => {}
-            SessionEvent::Title(title) => {
+            SessionEvent::TitleChanged => {
+                let title = self.session.title();
                 self.title = title.filter(|t| !t.trim().is_empty()).map(Into::into);
                 cx.emit(TerminalEvent::TitleChanged);
             }

@@ -103,7 +103,22 @@ impl Workspace {
     }
 
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match TerminalView::local(cx) {
+        let started = TerminalView::local(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let view = started.await;
+            // Fails only when the window was closed in the meantime.
+            let _ = this.update_in(cx, |this, window, cx| this.add_terminal(view, window, cx));
+        })
+        .detach();
+    }
+
+    fn add_terminal(
+        &mut self,
+        view: anyhow::Result<Entity<TerminalView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match view {
             Ok(view) => {
                 let events =
                     cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
