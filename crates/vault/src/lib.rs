@@ -17,7 +17,7 @@ mod store;
 pub use device::{DeviceKeys, OsKeychain};
 pub use model::*;
 pub use secret::Secret;
-pub use store::{LockedVault, Opened, Vault};
+pub use store::{LockedVault, Opened, Vault, Writer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
