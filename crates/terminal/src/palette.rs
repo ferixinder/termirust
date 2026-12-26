@@ -24,11 +24,11 @@ const fn rgb(hex: u32) -> Rgb {
 impl Palette {
     pub const DARK: Self = Self {
         foreground: rgb(0xd7dae6),
-        background: rgb(0x161925),
-        cursor: rgb(0x4cc38a),
-        selection: rgb(0x34405e),
+        background: rgb(0x16171a),
+        cursor: rgb(0xe0713c),
+        selection: rgb(0x43362f),
         ansi: [
-            rgb(0x2b3045),
+            rgb(0x2c2e34),
             rgb(0xf0717b),
             rgb(0x4cc38a),
             rgb(0xe5b567),
@@ -36,7 +36,7 @@ impl Palette {
             rgb(0xc58af9),
             rgb(0x4fc1d6),
             rgb(0xc3c8d8),
-            rgb(0x666e8a),
+            rgb(0x6f717c),
             rgb(0xff929a),
             rgb(0x72dda6),
             rgb(0xf6cd87),
@@ -48,10 +48,10 @@ impl Palette {
     };
 
     pub const LIGHT: Self = Self {
-        foreground: rgb(0x23283a),
-        background: rgb(0xffffff),
-        cursor: rgb(0x16794c),
-        selection: rgb(0xc9dcfa),
+        foreground: rgb(0x26241f),
+        background: rgb(0xfaf9f7),
+        cursor: rgb(0xb4481a),
+        selection: rgb(0xf3d9cb),
         ansi: [
             rgb(0x23283a),
             rgb(0xc0303c),

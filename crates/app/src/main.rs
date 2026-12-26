@@ -4,10 +4,23 @@
 extern crate gpui_kit as gpui;
 
 mod assets;
+mod credential_editors;
+mod editor;
+mod explorer;
+mod form;
+mod host_editor;
 mod i18n;
+mod settings;
+mod settings_page;
+mod store;
 mod terminal_view;
+#[cfg(test)]
+mod tests;
 mod theme;
+mod unlock;
 mod workspace;
+
+use std::sync::Arc;
 
 use gpui::component::TitleBar;
 use gpui::*;
@@ -34,8 +47,10 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            settings::init(settings::data_dir(), cx);
             i18n::init(cx);
             theme::init(cx);
+            store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
             terminal_view::init(cx);
             workspace::init(cx);
             cx.on_window_closed(|cx, _| {
