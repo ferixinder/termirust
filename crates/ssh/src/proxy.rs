@@ -65,7 +65,11 @@ pub(crate) async fn open(proxy: Option<Proxy>, endpoint: &Endpoint) -> Result<St
                 .iter()
                 .map(|arg| expand(arg, endpoint))
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut child = Command::new(program)
+            let mut command = Command::new(program);
+            // CREATE_NO_WINDOW: an app without a console would otherwise open one.
+            #[cfg(windows)]
+            command.creation_flags(0x0800_0000);
+            let mut child = command
                 .args(args)
                 .kill_on_drop(true)
                 .stdin(Stdio::piped())
