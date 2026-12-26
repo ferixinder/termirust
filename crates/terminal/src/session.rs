@@ -540,7 +540,8 @@ fn parse_loop(
 /// How much of `bytes` to parse at once.
 fn step_len(bytes: &[u8]) -> usize {
     let mut escapes = 0;
-    let mut previous = 0u8;
+    // The digits can be at the end of the step before.
+    let mut previous = b'0';
     for (i, &byte) in bytes.iter().take(PARSE_STEP).enumerate() {
         if byte == 0x1b {
             escapes += 1;
@@ -790,8 +791,11 @@ mod tests {
     #[test]
     fn text_after_many_repetitions_is_kept() {
         let h = harness();
-        // Four full lines and three more characters.
         let frame = h.feed("\x1b[20Gx\x1b[65535b\rxxx");
+        assert_eq!(frame.cursor.map(|c| c.column), Some(3));
+        // The sequence can arrive in two parts.
+        h.feed("\x1bc\x1b[20Gx\x1b[65535");
+        let frame = h.feed("b\rxxx");
         assert_eq!(frame.cursor.map(|c| c.column), Some(3));
         let frame = h.feed("\x1bcx\x1b[65535b\x1b[65535b\x1b[65535b\x1b[65535b\r\nfooter");
         let last = frame.runs.last().expect("text");
