@@ -4,6 +4,9 @@
 //! wrapped, either by a key in the operating system's keychain or by a key derived from
 //! the user's master password, never both: with a master password the keychain alone
 //! cannot open the vault.
+//!
+//! Whoever can change the file but does not know the key can delete records or put back an
+//! older state of the file, but can neither read nor forge anything.
 
 mod crypto;
 mod device;
@@ -22,6 +25,8 @@ pub enum Error {
     Locked,
     #[error("wrong master password")]
     WrongPassword,
+    #[error("the master password must not be empty")]
+    EmptyPassword,
     #[error("the vault's key is missing from the system keychain")]
     DeviceKeyMissing,
     #[error("the system keychain is not available: {0}")]

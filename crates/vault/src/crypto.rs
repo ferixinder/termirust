@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::aead::{Aead, AeadInOut, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{Error, Result, Secret};
 
 const NONCE: usize = 24;
+const TAG: usize = 16;
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -22,6 +23,9 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
 pub(crate) struct Key(Zeroizing<[u8; 32]>);
 
 impl Key {
+    /// The size of a key after [`Self::seal`].
+    pub const SEALED_LEN: usize = NONCE + 32 + TAG;
+
     pub fn generate() -> Result<Self> {
         Ok(Self(Zeroizing::new(random()?)))
     }
@@ -41,13 +45,11 @@ impl Key {
     /// Returns `nonce | ciphertext`. `context` is authenticated but not stored.
     pub fn seal(&self, plaintext: &[u8], context: &[u8]) -> Result<Vec<u8>> {
         let nonce: [u8; NONCE] = random()?;
-        let payload = Payload {
-            msg: plaintext,
-            aad: context,
-        };
-        let sealed = self
-            .cipher()
-            .encrypt(&XNonce::from(nonce), payload)
+        // Encrypted in place, with room for the tag, so no plaintext copy is left behind.
+        let mut sealed = Zeroizing::new(Vec::with_capacity(plaintext.len() + TAG));
+        sealed.extend_from_slice(plaintext);
+        self.cipher()
+            .encrypt_in_place(&XNonce::from(nonce), context, &mut *sealed)
             .map_err(|_| Error::Damaged)?;
         Ok([nonce.as_slice(), &sealed].concat())
     }
@@ -86,13 +88,17 @@ impl Kdf {
 
     pub fn derive(&self, password: &Secret) -> Result<Key> {
         // The settings come from the file, so refuse absurd values before allocating.
-        if self.memory_kib > 1024 * 1024 || self.passes > 64 || self.lanes > 64 {
+        if self.memory_kib > 256 * 1024 || self.passes > 16 || self.lanes > 16 {
             return Err(Error::Damaged);
         }
         let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
             .map_err(|_| Error::Damaged)?;
         let mut key = Zeroizing::new([0; 32]);
-        let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
+        let mut memory = Zeroizing::new(Vec::new());
+        memory
+            .try_reserve_exact(params.block_count())
+            .map_err(|_| Error::Io(io::ErrorKind::OutOfMemory.into()))?;
+        memory.resize(params.block_count(), Block::default());
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into_with_memory(
                 password.expose().as_bytes(),
