@@ -53,6 +53,15 @@ async fn copy_all(source: &Place, path: &str, target: &Place, directory: &str) -
     report
 }
 
+/// Files that were only read are closed without waiting for the reply.
+async fn all_handles_closed(server: &Server) {
+    let start = Instant::now();
+    while !server.state().open_handles.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "handle leaked");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 fn assert_no_leftovers(directory: &str) {
     for entry in fs::read_dir(directory).expect("read directory") {
         let name = entry.expect("entry").file_name();
@@ -133,8 +142,8 @@ async fn copies_trees_between_all_places() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(empty.permissions().mode() & 0o7777, 0o751);
     }
-    assert!(one.state().open_handles.is_empty());
-    assert!(two.state().open_handles.is_empty());
+    all_handles_closed(&one).await;
+    all_handles_closed(&two).await;
 }
 
 #[tokio::test]
@@ -214,7 +223,7 @@ async fn cancelled_copy_resumes_later() {
     assert!(first_offset > Some(1024 * 1024), "{first_offset:?}");
     assert_eq!(resumed.progress().borrow().bytes_done, data.len() as u64);
     assert_no_leftovers(&root);
-    assert!(server.state().open_handles.is_empty());
+    all_handles_closed(&server).await;
 }
 
 #[tokio::test]
@@ -256,15 +265,19 @@ async fn lost_connection_is_an_error_and_the_rest_can_be_resumed() {
     let local = Place::local();
     let tree = local.join(&root, "tree").expect("join");
     fs::create_dir(&tree).expect("directory");
-    let data = pattern(12 * 1024 * 1024);
-    fs::write(Path::new(&tree).join("big"), &data).expect("write");
     for n in 0..20 {
         fs::write(Path::new(&tree).join(format!("small{n}")), [n]).expect("write");
     }
+    let remote = server.connect(NO_DELAY).await;
+    copy_all(&local, &tree, &remote, "/").await;
+    let data = pattern(12 * 1024 * 1024);
+    fs::write(Path::new(&tree).join("big"), &data).expect("write");
 
     server.state().fault = Fault::DropAtWrite(300);
     let remote = server.connect(Duration::from_millis(5)).await;
-    let result = transfer(&local, &tree, &remote, "/").copy(unexpected).await;
+    let result = transfer(&local, &tree, &remote, "/")
+        .copy(always(Policy::Resume))
+        .await;
     assert_eq!(result.expect_err("hung up"), Error::Disconnected);
     assert_eq!(remote.stat("/").await, Err(Error::Disconnected));
     assert!(server.node("/tree/big").is_none());
@@ -276,8 +289,7 @@ async fn lost_connection_is_an_error_and_the_rest_can_be_resumed() {
         .copy(always(Policy::Resume))
         .await
         .expect("resume");
-    assert_eq!(report.copied + report.skipped, 21);
-    assert!(report.skipped > 0);
+    assert_eq!((report.copied, report.skipped), (1, 20));
     assert!(report.failures.is_empty(), "{report:?}");
     assert_eq!(server.node("/tree/big").expect("big").data, data);
     assert!(server.state().writes - before < 12 * 32);
@@ -604,7 +616,7 @@ async fn remote_operations() {
         assert_eq!(server.node("/config").expect("config").mode, FILE | 0o644);
         let mode = remote.set_permissions("/link", 0o644).await;
         assert_eq!(mode, Err(Error::WrongKind));
-        assert!(server.state().open_handles.is_empty());
+        all_handles_closed(&server).await;
     }
 }
 

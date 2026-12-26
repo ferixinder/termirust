@@ -40,6 +40,8 @@ enum State {
 
 pub struct Dial {
     host: HostId,
+    /// Whether more than the output of a terminal is about to arrive.
+    bulk: bool,
     name: SharedString,
     state: State,
     /// What is happening right now.
@@ -135,10 +137,21 @@ pub fn error_line(error: SharedString, cx: &App) -> AnyElement {
 }
 
 impl Dial {
+    /// For a terminal.
     pub fn new(host: HostId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(host, false, window, cx)
+    }
+
+    /// For files and port forwards.
+    pub fn bulk(host: HostId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with(host, true, window, cx)
+    }
+
+    fn with(host: HostId, bulk: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = data(cx).host(host).map(|h| h.name().to_owned());
         let mut this = Self {
             host,
+            bulk,
             name: name.unwrap_or_default().into(),
             state: State::Working,
             status: SharedString::default(),
@@ -148,6 +161,17 @@ impl Dial {
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
         };
+        // An attempt holds passwords and keys, which must be gone after locking.
+        cx.observe_in(&store(cx), window, |this, store, window, cx| {
+            let failed = matches!(this.state, State::Failed(_));
+            if !store.read(cx).is_open() && !failed {
+                this._tasks.clear();
+                this.remembered.clear();
+                let text = t(Msg::VaultErrorLocked, cx);
+                this.set_state(State::Failed(text), window, cx);
+            }
+        })
+        .detach();
         this.start(window, cx);
         this
     }
@@ -174,6 +198,7 @@ impl Dial {
             passwords,
         } = route;
         self.hosts = hosts;
+        target.bulk = self.bulk;
         let trusted = Arc::new(Trusted::new(&data(cx).known_hosts));
         let (ask, questions) = async_channel::unbounded();
         let (report, progress) = async_channel::unbounded();
@@ -207,6 +232,7 @@ impl Dial {
                     cx.emit(DialEvent::Connected(connection));
                 }
                 Err(err) => {
+                    this.remembered.clear();
                     let text = t(error_text(&err), cx);
                     this.set_state(State::Failed(text), window, cx);
                 }

@@ -6,8 +6,8 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use termirust_vault::{
-    Forward, ForwardKind, Host, HostId, Identity, IdentityId, Proxy, ProxyId, ProxyKind, Secret,
-    Settings,
+    FlowControl, Forward, ForwardKind, Host, HostId, Identity, IdentityId, Parity, Protocol, Proxy,
+    ProxyId, ProxyKind, Secret, SerialLine, Settings,
 };
 use zeroize::Zeroizing;
 
@@ -145,7 +145,8 @@ fn convert(source: Source) -> Result<Import, Error> {
         }
         match session.text("Protocol") {
             "ssh" | "" => session.convert(&mut keys, &mut out)?,
-            "telnet" => out.skipped.telnet_hosts += 1,
+            "telnet" => session.convert_telnet(&mut out),
+            "serial" => session.convert_serial(&mut out),
             _ => out.skipped.other_protocols += 1,
         }
     }
@@ -167,6 +168,14 @@ fn convert(source: Source) -> Result<Import, Error> {
         }
     }
     Ok(out)
+}
+
+/// PuTTY ignores a port in an address. Several colons are an IPv6 address.
+fn plain_address(address: &str) -> &str {
+    match address.split_once(':') {
+        Some((host, port)) if !port.contains(':') => host,
+        _ => address.trim_start_matches('[').trim_end_matches(']'),
+    }
 }
 
 struct Session<'a> {
@@ -194,26 +203,19 @@ impl Session<'_> {
             Some(parts) => parts,
             None => (self.text("UserName"), self.text("HostName")),
         };
-        // PuTTY ignores a port here. Several colons are an IPv6 address.
-        let address = match address.split_once(':') {
-            Some((host, port)) if !port.contains(':') => host,
-            _ => address.trim_start_matches('[').trim_end_matches(']'),
-        };
+        let address = plain_address(address);
         if address.is_empty() {
             out.skipped.unreadable += 1;
             return Ok(());
         }
-        let has_proxy = match self.text("ProxyMethod") {
-            // Very old versions had another setting, which is not converted.
-            "" => !matches!(self.text("ProxyType"), "" | "0"),
-            method => method != "0",
-        };
+        let has_proxy = self.has_proxy();
         let proxy = if has_proxy { self.proxy() } else { None };
         if has_proxy && proxy.is_none() {
             out.skipped.unsupported_proxies += 1;
             return Ok(());
         }
-        let id = HostId::from_uuid(uuid("putty host", &[self.name]));
+        let mut host = self.host(address, Protocol::Ssh, parse_port(self.text("PortNumber")));
+        let id = host.id;
 
         let mut key = None;
         if !self.text("PublicKeyFile").is_empty() {
@@ -247,31 +249,98 @@ impl Session<'_> {
             .saturating_mul(60)
             .saturating_add(self.number("PingIntervalSecs"));
 
+        let settings = &mut host.settings;
+        settings.identity = identity.as_ref().map(|identity| identity.id);
+        settings.proxy = proxy.as_ref().map(|proxy| proxy.id);
+        // 0 is also the value of sessions where nobody touched the setting.
+        settings.agent_forwarding = (self.number("AgentFwd") != 0).then_some(true);
+        settings.keepalive_seconds = (keepalive != 0).then_some(keepalive);
+        out.hosts.push(host);
+        out.identities.extend(identity);
+        out.proxies.extend(proxy);
+        Ok(())
+    }
+
+    fn has_proxy(&self) -> bool {
+        match self.text("ProxyMethod") {
+            // Very old versions had another setting, which is not converted.
+            "" => !matches!(self.text("ProxyType"), "" | "0"),
+            method => method != "0",
+        }
+    }
+
+    fn convert_telnet(&self, out: &mut Import) {
+        let address = plain_address(self.text("HostName"));
+        if address.is_empty() {
+            out.skipped.unreadable += 1;
+        } else if self.has_proxy() {
+            out.skipped.unsupported_proxies += 1;
+        } else {
+            let port = parse_port(self.text("PortNumber"));
+            out.hosts.push(self.host(address, Protocol::Telnet, port));
+        }
+    }
+
+    fn convert_serial(&self, out: &mut Import) {
+        let setting = |name| match self.text(name) {
+            "" => None,
+            text => Some(text.parse::<u32>().ok()),
+        };
+        let line = (|| {
+            Some(SerialLine {
+                baud: setting("SerialSpeed").unwrap_or(Some(9600))?,
+                data_bits: match setting("SerialDataBits").unwrap_or(Some(8))? {
+                    bits @ 5..=8 => bits as u8,
+                    _ => return None,
+                },
+                parity: match setting("SerialParity").unwrap_or(Some(0))? {
+                    0 => Parity::None,
+                    1 => Parity::Odd,
+                    2 => Parity::Even,
+                    _ => return None,
+                },
+                // Counted in halves.
+                stop_bits: match setting("SerialStopHalfbits").unwrap_or(Some(2))? {
+                    2 => 1,
+                    4 => 2,
+                    _ => return None,
+                },
+                flow_control: match setting("SerialFlowControl").unwrap_or(Some(1))? {
+                    0 => FlowControl::None,
+                    1 => FlowControl::Software,
+                    2 => FlowControl::Hardware,
+                    _ => return None,
+                },
+            })
+        })();
+        let path = self.text("SerialLine");
+        match line.filter(|_| !path.is_empty()) {
+            Some(line) => out
+                .hosts
+                .push(self.host(path, Protocol::Serial(line), None)),
+            None => out.skipped.unreadable += 1,
+        }
+    }
+
+    fn host(&self, address: &str, protocol: Protocol, port: Option<u16>) -> Host {
         let label = decode(self.name);
-        out.hosts.push(Host {
-            id,
+        Host {
+            id: HostId::from_uuid(uuid("putty host", &[self.name])),
             label: if label == address {
                 String::new()
             } else {
                 label
             },
             address: address.into(),
+            protocol,
             group: None,
             tags: Vec::new(),
             notes: String::new(),
             settings: Settings {
-                port: parse_port(self.text("PortNumber")),
-                identity: identity.as_ref().map(|identity| identity.id),
-                proxy: proxy.as_ref().map(|proxy| proxy.id),
-                // 0 is also the value of sessions where nobody touched the setting.
-                agent_forwarding: (self.number("AgentFwd") != 0).then_some(true),
-                keepalive_seconds: (keepalive != 0).then_some(keepalive),
+                port,
                 ..Settings::default()
             },
-        });
-        out.identities.extend(identity);
-        out.proxies.extend(proxy);
-        Ok(())
+        }
     }
 
     /// Returns `None` for kinds of proxies the vault does not have.
@@ -516,7 +585,33 @@ mod tests {
             session("Default%20Settings", &[("Protocol", "ssh")]),
             session("empty", &[("Protocol", "ssh")]),
             session("switch", &[("HostName", "s"), ("Protocol", "telnet")]),
-            session("console", &[("HostName", "s"), ("Protocol", "serial")]),
+            session("raw", &[("HostName", "s"), ("Protocol", "raw")]),
+            session(
+                "telnet proxy",
+                &[
+                    ("HostName", "s"),
+                    ("Protocol", "telnet"),
+                    ("ProxyMethod", "2"),
+                ],
+            ),
+            session(
+                "console",
+                &[
+                    ("Protocol", "serial"),
+                    ("SerialLine", "COM3"),
+                    ("SerialSpeed", "115200"),
+                    ("SerialParity", "2"),
+                    ("SerialStopHalfbits", "4"),
+                ],
+            ),
+            session(
+                "mark parity",
+                &[
+                    ("Protocol", "serial"),
+                    ("SerialLine", "COM4"),
+                    ("SerialParity", "3"),
+                ],
+            ),
             session(
                 "My%20%C5%9Fey",
                 &[
@@ -537,15 +632,28 @@ mod tests {
             ),
             session("v6", &[("HostName", "2001:db8::1"), ("PortNumber", "22")]),
         ]);
-        assert_eq!(import.skipped.telnet_hosts, 1);
+        assert_eq!(import.skipped.unsupported_proxies, 1);
         assert_eq!(import.skipped.other_protocols, 1);
-        // The empty session and the last forward.
-        assert_eq!(import.skipped.unreadable, 2);
-        let [web, v6] = &import.hosts[..] else {
+        // The empty session, the last forward and the unknown parity.
+        assert_eq!(import.skipped.unreadable, 3);
+        let [web, console, switch, v6] = &import.hosts[..] else {
             panic!("hosts");
         };
         assert_eq!((web.name(), &*web.address), ("My şey", "web.example"));
         assert_eq!((v6.name(), &*v6.address), ("v6", "2001:db8::1"));
+        assert_eq!(
+            (switch.name(), switch.protocol),
+            ("switch", Protocol::Telnet)
+        );
+        assert_eq!((console.name(), &*console.address), ("console", "COM3"));
+        let line = SerialLine {
+            baud: 115_200,
+            data_bits: 8,
+            parity: Parity::Even,
+            stop_bits: 2,
+            flow_control: FlowControl::Software,
+        };
+        assert_eq!(console.protocol, Protocol::Serial(line));
         assert_eq!(web.settings.port, Some(2222));
         assert_eq!(web.settings.agent_forwarding, Some(true));
         assert_eq!(web.settings.keepalive_seconds, Some(65));

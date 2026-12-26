@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui::*;
 use termirust_vault::{
     DeviceKeys, Error, Forward, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
-    KnownHost, LockedVault, Opened, OsKeychain, Proxy, ProxyId, Result, Secret, SessionLog,
-    Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
+    KnownHost, LockedVault, Opened, OsKeychain, Protocol, Proxy, ProxyId, Result, Secret,
+    SessionLog, Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
 };
 
 use crate::settings;
@@ -22,6 +22,7 @@ pub struct Data {
     pub snippets: Vec<Snippet>,
     pub forwards: Vec<Forward>,
     pub logs: Vec<SessionLog>,
+    pub has_password: bool,
 }
 
 impl Data {
@@ -36,6 +37,7 @@ impl Data {
             snippets: vault.list()?,
             forwards: vault.list()?,
             logs: vault.list()?,
+            has_password: vault.has_password()?,
         };
         data.logs.sort_by_key(|log| std::cmp::Reverse(log.started));
         data.hosts.sort_by_cached_key(|h| h.name().to_lowercase());
@@ -58,6 +60,11 @@ impl Data {
 
     pub fn identity(&self, id: IdentityId) -> Option<&Identity> {
         self.identities.iter().find(|i| i.id == id)
+    }
+
+    /// The hosts that files, port forwards and other connections can use.
+    pub fn ssh_hosts(&self) -> impl Iterator<Item = &Host> {
+        self.hosts.iter().filter(|h| h.protocol == Protocol::Ssh)
     }
 
     pub fn host(&self, id: HostId) -> Option<&Host> {
@@ -258,10 +265,8 @@ impl Store {
         })
     }
 
-    pub fn has_password(&self) -> bool {
-        self.vault()
-            .and_then(|vault| vault.has_password())
-            .unwrap_or(true)
+    pub fn is_open(&self) -> bool {
+        matches!(self.state, State::Open(_))
     }
 
     pub fn set_password(
@@ -276,13 +281,20 @@ impl Store {
         self.with_vault(cx, move |vault| vault.verify_password(&password))
     }
 
-    pub fn lock(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        if let Some(locked) = self.vault()?.lock()? {
-            self.state = State::Locked(Arc::new(locked));
-            self.data = Data::default();
-            cx.notify();
-        }
-        Ok(())
+    pub fn lock(&self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let vault = self.vault();
+        // It waits for changes that are being stored.
+        let locked = cx.background_spawn(async move { vault?.lock() });
+        cx.spawn(async move |this, cx| {
+            if let Some(locked) = locked.await? {
+                let _ = this.update(cx, |this, cx| {
+                    this.state = State::Locked(Arc::new(locked));
+                    this.data = Data::default();
+                    cx.notify();
+                });
+            }
+            Ok(())
+        })
     }
 
     pub fn unlock(&self, password: Secret, cx: &mut Context<Self>) -> Task<Result<()>> {

@@ -93,8 +93,8 @@ impl FilesView {
     ) {
         match event {
             BrowserEvent::Send(paths) => {
-                if let Some((from, _)) = self.browsers[side].read(cx).location() {
-                    self.copy(from, paths.clone(), 1 - side, window, cx);
+                if let Some(from) = self.browsers[side].read(cx).spot() {
+                    self.copy(from.place, paths.clone(), 1 - side, window, cx);
                 }
             }
             BrowserEvent::Receive { from, paths } => {
@@ -112,12 +112,13 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         let browser = self.browsers[to].clone();
-        let Some((target, directory)) = browser.read(cx).location() else {
+        let Some(target) = browser.read(cx).spot() else {
             return;
         };
+        let directory = &target.directory;
         let count = i18n(cx).text_with(Msg::FilesCount, "count", paths.len());
         let title = format!("{count} → {} {directory}", browser.read(cx).name(cx));
-        let mut transfer = Transfer::new(from, paths, target, directory);
+        let mut transfer = Transfer::new(from, paths, target.place.clone(), directory);
         let mut progress = transfer.progress();
         let (ask, questions) = async_channel::bounded(1);
         let (cancel, cancelled) = async_channel::bounded::<()>(1);
@@ -152,7 +153,7 @@ impl FilesView {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.finish(id, result, cx);
-                browser.update(cx, |browser, cx| browser.refresh(window, cx));
+                browser.update(cx, |browser, cx| browser.refresh_at(&target, window, cx));
             });
         });
         let watched = cx.spawn(async move |this, cx| {

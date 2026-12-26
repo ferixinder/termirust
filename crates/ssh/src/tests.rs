@@ -1162,6 +1162,32 @@ async fn failed_writes_do_not_cut_off_received_data() {
 }
 
 #[tokio::test]
+async fn received_data_never_waits_for_russh() {
+    const SENT: usize = 1024 * 1024;
+    let (stream, mut peer) = tokio::io::duplex(16);
+    let (mut session, socket) = tokio::io::duplex(16);
+    let (_stop, stopped) = watch::channel(());
+    let (_closed, closed) = watch::channel(None);
+    tokio::spawn(crate::connect::bridge(
+        Box::new(stream),
+        socket,
+        stopped,
+        closed,
+    ));
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        // Nobody reads from the session yet.
+        let sent: Vec<_> = (0..SENT).map(|i| (i % 251) as u8).collect();
+        peer.write_all(&sent).await.expect("taken");
+        peer.shutdown().await.expect("shutdown");
+        let mut received = Vec::new();
+        session.read_to_end(&mut received).await.expect("received");
+        assert!(received == sent);
+    })
+    .await
+    .expect("bridge blocked");
+}
+
+#[tokio::test]
 async fn final_packets_survive_transport_shutdown_and_stalled_reader() {
     let state = ServerState {
         end_session: true,

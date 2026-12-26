@@ -16,6 +16,7 @@ mod form;
 mod host_editor;
 mod i18n;
 mod layout;
+mod line;
 mod network_editors;
 mod pane;
 mod question;

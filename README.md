@@ -61,6 +61,8 @@ subscription SSH clients that stays entirely on their machine.
   algorithms are off unless you allow them for a host or group.
 - SSH and local terminals in tabs, with true color, selection and scrollback. A lost
   connection can be reopened with one click.
+- Telnet hosts and devices on a serial port, with speed, parity and flow control. The command
+  palette can send a break. Telnet is not encrypted.
 
 ![A terminal connected to web-1, with colored command output](docs/images/terminal.png)
 
@@ -114,7 +116,7 @@ in the repository, but the interface for it is missing.
 
 **In progress**
 
-- Serial, Telnet and Mosh connections
+- Mosh connections
 - Import from OpenSSH, PuTTY and CSV files
 - Encrypted backups of the vault
 
@@ -205,8 +207,8 @@ If the Termius desktop app is installed and signed in on the same computer, choo
 - Termius is only read, never changed, and nothing leaves your computer. termirust reads the
   key for the Termius data from the system keychain, so your system may ask for permission.
 - Importing again only adds what is new. Your changes in termirust stay as they are.
-- Entries that cannot be read and hosts that only use Telnet are left out. termirust shows
-  how many there were, so check the result before you rely on it.
+- Entries that cannot be read are left out. termirust shows how many there were, so check
+  the result before you rely on it.
 
 termirust is an independent project and has no connection to Termius.
 
@@ -242,7 +244,7 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
 
-The backups, the console crate and all imports except Termius are not connected to the app yet.
+The backups and all imports except Termius are not connected to the app yet.
 
 ### Tests and checks
 

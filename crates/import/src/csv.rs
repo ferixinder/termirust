@@ -7,7 +7,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
-use termirust_vault::{Group, GroupId, Host, HostId, Identity, IdentityId, Secret, Settings};
+use termirust_vault::{
+    Group, GroupId, Host, HostId, Identity, IdentityId, Protocol, Secret, Settings,
+};
 
 use crate::common::{parse_port, read_file, uuid};
 use crate::{Error, Import};
@@ -102,6 +104,7 @@ pub fn parse(text: &str) -> Result<Import, Error> {
             id: HostId::from_uuid(uuid("csv host", &parts)),
             label: if name == address { "" } else { name }.into(),
             address: address.into(),
+            protocol: Protocol::Ssh,
             group,
             tags: cell(tags)
                 .split([',', ';', '|'])

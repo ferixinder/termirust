@@ -1,11 +1,12 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use bytes::{Buf, BytesMut};
 use russh::client::{self, ChannelOpenHandle, DisconnectReason, Handle, RekeyServerKey};
 use russh::keys::agent::AgentSessionBinding;
 use russh::keys::{Algorithm, HashAlg, PublicKeyOrCertificate};
 use russh::{Channel, cipher, kex, mac};
-use tokio::io::{AsyncWriteExt, DuplexStream, copy, sink};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, copy, sink};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout};
 
@@ -142,7 +143,7 @@ async fn connect_inner(
             }
         })
         .await?;
-        let config = configuration(&hop, target.keepalive, known_hosts.as_ref());
+        let config = configuration(&hop, target.keepalive, target.bulk, known_hosts.as_ref());
         let mut link = establish(
             stream,
             config,
@@ -184,11 +185,24 @@ fn report(progress: &Option<async_channel::Sender<Progress>>, event: Progress) {
     }
 }
 
+/// Never reached by a server that respects the windows of a few channels.
+const READ_AHEAD: usize = 64 * 1024 * 1024;
+/// How much a server can send without waiting. After Ctrl+C a terminal still shows all that is
+/// on the way, so this is only as much as terminals need.
+const WINDOW: u32 = 256 * 1024;
+/// Otherwise a file could not arrive faster than one [`WINDOW`] per round trip.
+const BULK_WINDOW: u32 = 4 * 1024 * 1024;
+
 const SSH_RSA: Algorithm = Algorithm::Rsa { hash: None };
 
-fn configuration(hop: &Hop, keepalive: Option<Duration>, known: &dyn KnownHosts) -> client::Config {
+fn configuration(
+    hop: &Hop,
+    keepalive: Option<Duration>,
+    bulk: bool,
+    known: &dyn KnownHosts,
+) -> client::Config {
     let mut config = client::Config::default();
-    config.window_size = 4 * 1024 * 1024;
+    config.window_size = if bulk { BULK_WINDOW } else { WINDOW };
     config.channel_buffer_size = 16;
     config.max_channels = 128;
     config.keepalive_interval = keepalive.filter(|duration| !duration.is_zero());
@@ -297,7 +311,7 @@ pub(crate) async fn bridge(
     };
     tokio::pin!(send);
     let receive = async {
-        let _ = copy(&mut reader, &mut incoming).await;
+        let _ = copy_ahead(&mut reader, &mut incoming).await;
         let _ = incoming.shutdown().await;
         std::future::pending::<()>().await;
     };
@@ -310,6 +324,37 @@ pub(crate) async fn bridge(
             let _ = timeout(GRACE, send).await;
         },
     }
+}
+
+/// Copies like `copy`, but goes on reading while the writer is busy.
+///
+/// russh does not read while it writes. With data on the way in both directions, a server
+/// that waits until its own data is taken would otherwise wait forever, and so would russh.
+/// The windows of the channels limit how much can pile up.
+async fn copy_ahead(
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    let mut chunk = vec![0; 64 * 1024];
+    let mut waiting = BytesMut::new();
+    let mut open = true;
+    while open || !waiting.is_empty() {
+        tokio::select! {
+            read = reader.read(&mut chunk), if open && waiting.len() < READ_AHEAD => {
+                // What came before an error still counts.
+                let len = read.unwrap_or(0);
+                open = len > 0;
+                waiting.extend_from_slice(&chunk[..len]);
+            }
+            written = writer.write(&waiting), if !waiting.is_empty() => {
+                waiting.advance(written?);
+                if waiting.is_empty() && waiting.capacity() > chunk.len() {
+                    waiting = BytesMut::new();
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct Handler {

@@ -2,20 +2,22 @@
 
 use gpui::component::button::Button;
 use gpui::component::input::{InputState, TextareaState};
+use gpui::component::{Sizable as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
-    Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, ProxyId, Secret, Settings,
-    SnippetId, group_chain,
+    FlowControl, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, Parity, Protocol,
+    ProxyId, Secret, SerialLine, Settings, SnippetId, group_chain,
 };
 
 use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
 use crate::form::{
-    Choices, area, choices, chosen, input, page, password, password_input, row, section, select,
-    text, textarea, value,
+    Choices, area, choices, chosen, input, options, page, password, password_input, picked, row,
+    section, select, text, textarea, value,
 };
 use crate::i18n::{i18n, t};
+use crate::line::{TELNET_PORT, telnet_port};
 use crate::network_editors::proxy_name;
 use crate::store::{Data, data};
 
@@ -24,12 +26,33 @@ enum Target {
     Group(Group),
 }
 
+/// A [`Protocol`] without its settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ssh,
+    Telnet,
+    Serial,
+}
+
+struct Port {
+    path: String,
+    description: String,
+}
+
 pub struct HostEditor {
     target: Target,
     is_new: bool,
     error: Option<SharedString>,
     label: Entity<InputState>,
     address: Entity<InputState>,
+    protocol: Entity<Choices<Kind>>,
+    baud: Entity<InputState>,
+    data_bits: Entity<Choices<u8>>,
+    parity: Entity<Choices<Parity>>,
+    stop_bits: Entity<Choices<u8>>,
+    flow_control: Entity<Choices<FlowControl>>,
+    /// The serial ports of this computer, once somebody needs them.
+    ports: Option<Vec<Port>>,
     group: Entity<Choices<Option<GroupId>>>,
     tags: Entity<InputState>,
     notes: Entity<TextareaState>,
@@ -39,7 +62,9 @@ pub struct HostEditor {
     username: Entity<InputState>,
     password: Entity<InputState>,
     key: Entity<Choices<Option<KeyId>>>,
-    jump_host: Entity<Choices<Option<HostId>>>,
+    /// The hosts on the way. Imported hosts can have several in a row, which can only be
+    /// kept or replaced here.
+    jump_hosts: Entity<Choices<Option<Vec<HostId>>>>,
     proxy: Entity<Choices<Option<ProxyId>>>,
     agent_forwarding: Entity<Choices<Option<bool>>>,
     legacy_algorithms: Entity<Choices<Option<bool>>>,
@@ -63,6 +88,7 @@ impl HostEditor {
             id: HostId::new(),
             label: String::new(),
             address: String::new(),
+            protocol: Protocol::Ssh,
             group,
             tags: Vec::new(),
             notes: String::new(),
@@ -127,11 +153,22 @@ impl HostEditor {
             .map(|i| (i.id, i.label.clone()))
             .collect();
         let keys: Vec<_> = all.keys.iter().map(|k| (k.id, k.label.clone())).collect();
+        let route = settings.jump_hosts.clone();
+        let several = route.clone().filter(|route| route.len() != 1).map(|route| {
+            let missing = t(Msg::MissingEntry, cx);
+            let names = route.iter().map(|id| match all.host(*id) {
+                Some(host) => host.name(),
+                None => &missing,
+            });
+            let names = names.collect::<Vec<_>>().join(" → ");
+            let direct = t(Msg::None, cx).to_string();
+            (route, if names.is_empty() { direct } else { names })
+        });
         let hosts: Vec<_> = all
-            .hosts
-            .iter()
+            .ssh_hosts()
             .filter(|h| !matches!(&target, Target::Host(this) if this.id == h.id))
-            .map(|h| (h.id, h.name().to_owned()))
+            .map(|h| (vec![h.id], h.name().to_owned()))
+            .chain(several)
             .collect();
         let snippets: Vec<_> = all
             .snippets
@@ -155,7 +192,40 @@ impl HostEditor {
             .collect();
         let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
 
-        let editor = Self {
+        let (kind, line) = match &target {
+            Target::Host(host) => match host.protocol {
+                Protocol::Ssh => (Kind::Ssh, SerialLine::default()),
+                Protocol::Telnet => (Kind::Telnet, SerialLine::default()),
+                Protocol::Serial(line) => (Kind::Serial, line),
+            },
+            Target::Group(_) => (Kind::Ssh, SerialLine::default()),
+        };
+        let kinds = [
+            (Kind::Ssh, "SSH".to_owned()),
+            (Kind::Telnet, "Telnet".to_owned()),
+            (Kind::Serial, t(Msg::SerialLine, cx).to_string()),
+        ];
+        let parities = [
+            (Parity::None, Msg::None),
+            (Parity::Even, Msg::ParityEven),
+            (Parity::Odd, Msg::ParityOdd),
+        ]
+        .map(|(parity, title)| (parity, t(title, cx).to_string()));
+        let flow_controls = [
+            (FlowControl::None, t(Msg::None, cx).to_string()),
+            (FlowControl::Software, "XON/XOFF".to_owned()),
+            (FlowControl::Hardware, "RTS/CTS".to_owned()),
+        ];
+        let bits = |bits: u8| (bits, bits.to_string());
+
+        let mut editor = Self {
+            protocol: options(kinds, &kind, window, cx),
+            baud: text(&line.baud.to_string(), window, cx),
+            data_bits: options([8, 7, 6, 5].map(bits), &line.data_bits, window, cx),
+            parity: options(parities, &line.parity, window, cx),
+            stop_bits: options([1, 2].map(bits), &line.stop_bits, window, cx),
+            flow_control: options(flow_controls, &line.flow_control, window, cx),
+            ports: None,
             label: text(label, window, cx),
             address: text(address, window, cx),
             group: choices(groups, t(Msg::None, cx), group, window, cx),
@@ -166,13 +236,7 @@ impl HostEditor {
             username: text(own.map_or("", |i| &i.username), window, cx),
             password: password(secret, window, cx),
             key: choices(keys, inherited.clone(), own.and_then(|i| i.key), window, cx),
-            jump_host: choices(
-                hosts,
-                inherited.clone(),
-                settings.jump_hosts.as_ref().and_then(|j| j.last().copied()),
-                window,
-                cx,
-            ),
+            jump_hosts: choices(hosts, inherited.clone(), route, window, cx),
             proxy: choices(proxies, inherited.clone(), settings.proxy, window, cx),
             agent_forwarding: choices(
                 switch.clone(),
@@ -205,6 +269,13 @@ impl HostEditor {
         // The fields below depend on it.
         cx.observe(&editor.identity, |_, _, cx| cx.notify())
             .detach();
+        cx.observe_in(&editor.protocol, window, |this, _, window, cx| {
+            this.show_inherited(window, cx);
+            this.find_ports(cx);
+            cx.notify();
+        })
+        .detach();
+        editor.find_ports(cx);
         let first = match &editor.target {
             Target::Host(_) => &editor.address,
             Target::Group(_) => &editor.label,
@@ -223,8 +294,12 @@ impl HostEditor {
             Settings::default().inherit(group_chain(self.outer_group(), |id| all.group(id)));
         let login = outer.identity.and_then(|id| all.identity(id));
         let username = login.map(|i| i.username.clone()).unwrap_or_default();
+        let port = match self.kind(cx) {
+            Kind::Telnet => TELNET_PORT,
+            _ => outer.port.unwrap_or(22),
+        };
         let hints = [
-            (&self.port, outer.port.unwrap_or(22).to_string()),
+            (&self.port, port.to_string()),
             (&self.username, username),
             (
                 &self.keepalive,
@@ -236,20 +311,59 @@ impl HostEditor {
         }
     }
 
+    fn kind(&self, cx: &App) -> Kind {
+        picked(&self.protocol, cx).unwrap_or(Kind::Ssh)
+    }
+
+    fn find_ports(&mut self, cx: &mut Context<Self>) {
+        if self.ports.is_some() || self.kind(cx) != Kind::Serial {
+            return;
+        }
+        self.ports = Some(Vec::new());
+        // Drivers can take their time to answer.
+        let found = cx.background_spawn(async { termirust_console::serial::ports() });
+        cx.spawn(async move |this, cx| {
+            let ports = found
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|port| Port {
+                    path: port.path.display().to_string(),
+                    description: port.description,
+                });
+            let ports = ports.collect();
+            let _ = this.update(cx, |this, cx| {
+                this.ports = Some(ports);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The error says what is wrong with the fields.
+    fn protocol(&self, cx: &App) -> Result<Protocol, Msg> {
+        Ok(match self.kind(cx) {
+            Kind::Ssh => Protocol::Ssh,
+            Kind::Telnet => Protocol::Telnet,
+            Kind::Serial => {
+                let baud = value(&self.baud, cx).parse().ok();
+                let old = SerialLine::default();
+                Protocol::Serial(SerialLine {
+                    baud: baud.filter(|baud| *baud > 0).ok_or(Msg::ErrorBaud)?,
+                    data_bits: picked(&self.data_bits, cx).unwrap_or(old.data_bits),
+                    parity: picked(&self.parity, cx).unwrap_or(old.parity),
+                    stop_bits: picked(&self.stop_bits, cx).unwrap_or(old.stop_bits),
+                    flow_control: picked(&self.flow_control, cx).unwrap_or(old.flow_control),
+                })
+            }
+        })
+    }
+
     fn outer_group(&self) -> Option<GroupId> {
         match &self.target {
             Target::Host(host) => host.group,
             Target::Group(group) => group.parent,
         }
-    }
-
-    /// Imported hosts can have several in a row, of which the page shows the last one. They
-    /// stay as they are until another one is chosen.
-    fn jump_hosts(&self, cx: &App) -> Option<Vec<HostId>> {
-        let chosen = chosen(&self.jump_host, cx)?;
-        let old = self.old_settings().jump_hosts.clone();
-        let old = old.filter(|hosts| hosts.last() == Some(&chosen));
-        Some(old.unwrap_or_else(|| vec![chosen]))
     }
 
     fn old_settings(&self) -> &Settings {
@@ -313,11 +427,13 @@ impl HostEditor {
                 login = Some(identity);
             }
         }
+        // They are not shown for other protocols, and nobody could remove them there.
+        let is_ssh = self.kind(cx) == Kind::Ssh;
         let settings = Settings {
             port,
             identity: shared.or(login.as_ref().map(|i| i.id)),
-            jump_hosts: self.jump_hosts(cx),
-            proxy: chosen(&self.proxy, cx),
+            jump_hosts: chosen(&self.jump_hosts, cx).filter(|_| is_ssh),
+            proxy: chosen(&self.proxy, cx).filter(|_| is_ssh),
             agent_forwarding: chosen(&self.agent_forwarding, cx),
             legacy_algorithms: chosen(&self.legacy_algorithms, cx),
             log_sessions: chosen(&self.log_sessions, cx),
@@ -327,6 +443,10 @@ impl HostEditor {
         };
         let unused = own.filter(|_| login.is_none());
 
+        let protocol = match self.protocol(cx) {
+            Ok(protocol) => protocol,
+            Err(msg) => return reject(self, msg, cx),
+        };
         let label = value(&self.label, cx);
         let group = chosen(&self.group, cx);
         match &mut self.target {
@@ -340,6 +460,7 @@ impl HostEditor {
                     id: host.id,
                     label,
                     address,
+                    protocol,
                     group,
                     tags: tags
                         .split(',')
@@ -453,6 +574,16 @@ impl HostEditor {
             Target::Host(host) => {
                 let all = data(cx);
                 let settings = all.effective(host);
+                match host.protocol {
+                    Protocol::Ssh => {}
+                    Protocol::Telnet => {
+                        let port = telnet_port(host);
+                        return Some(format!("Telnet · {}:{port}", host.address).into());
+                    }
+                    Protocol::Serial(line) => {
+                        return Some(format!("{} · {}", host.address, line.baud).into());
+                    }
+                }
                 let user = settings
                     .identity
                     .and_then(|id| all.identity(id))
@@ -474,6 +605,28 @@ impl HostEditor {
     }
 }
 
+impl HostEditor {
+    /// The serial ports to choose from.
+    fn render_ports(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ports = self.ports.as_ref().filter(|ports| !ports.is_empty())?;
+        let buttons = ports.iter().enumerate().map(|(index, port)| {
+            let path = port.path.clone();
+            let label = format!("{path} · {}", port.description);
+            Button::new(("port", index))
+                .outline()
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let path = path.clone();
+                    this.address
+                        .update(cx, |input, cx| input.set_value(path, window, cx));
+                }))
+        });
+        let buttons = h_flex().flex_wrap().gap_2().children(buttons);
+        Some(buttons.into_any_element())
+    }
+}
+
 impl Render for HostEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut buttons = Vec::new();
@@ -482,13 +635,15 @@ impl Render for HostEditor {
         }
         if let (Target::Host(host), false) = (&self.target, self.is_new) {
             let id = host.id;
-            buttons.push(
-                Button::new("files")
-                    .outline()
-                    .label(t(Msg::Files, cx))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Files(id))))
-                    .into_any_element(),
-            );
+            if host.protocol == Protocol::Ssh {
+                buttons.push(
+                    Button::new("files")
+                        .outline()
+                        .label(t(Msg::Files, cx))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Files(id))))
+                        .into_any_element(),
+                );
+            }
             buttons.push(
                 Button::new("connect")
                     .outline()
@@ -500,13 +655,23 @@ impl Render for HostEditor {
         buttons.push(save_button(cx, Self::save));
 
         let is_host = matches!(self.target, Target::Host(_));
+        let kind = self.kind(cx);
         let own_login = chosen(&self.identity, cx).is_none();
         let general = if is_host {
-            vec![
-                row([
+            let protocol = select(Msg::Protocol, &self.protocol, cx)
+                .flex_none()
+                .w(px(130.));
+            let address = if kind == Kind::Serial {
+                vec![protocol, input(Msg::SerialPort, &self.address, cx)]
+            } else {
+                vec![
+                    protocol,
                     input(Msg::Address, &self.address, cx),
                     input(Msg::Port, &self.port, cx).flex_none().w(px(110.)),
-                ]),
+                ]
+            };
+            vec![
+                row(address),
                 row([
                     input(Msg::Name, &self.label, cx),
                     select(Msg::Group, &self.group, cx),
@@ -535,7 +700,7 @@ impl Render for HostEditor {
             });
         let connection = section(Msg::Connection, None, cx)
             .child(row([
-                select(Msg::JumpHost, &self.jump_host, cx),
+                select(Msg::JumpHost, &self.jump_hosts, cx),
                 select(Msg::Proxy, &self.proxy, cx),
             ]))
             .child(row([
@@ -549,8 +714,36 @@ impl Render for HostEditor {
             ]))
             .child(textarea(Msg::Environment, &self.environment, 76., cx));
         let mut content: Vec<_> = general.into_iter().map(Div::into_any_element).collect();
-        content.push(login.into_any_element());
-        content.push(connection.into_any_element());
+        let after = |hint, cx: &App| {
+            section(Msg::Connection, hint, cx).child(row([
+                select(Msg::StartupSnippet, &self.snippet, cx),
+                select(Msg::LogSessions, &self.log_sessions, cx),
+            ]))
+        };
+        match kind {
+            Kind::Ssh => {
+                content.push(login.into_any_element());
+                content.push(connection.into_any_element());
+            }
+            Kind::Telnet => content.push(after(Some(Msg::TelnetHint), cx).into_any_element()),
+            Kind::Serial => {
+                if let Some(ports) = self.render_ports(cx) {
+                    content.insert(1, ports);
+                }
+                let line = section(Msg::SerialLine, None, cx)
+                    .child(row([
+                        input(Msg::Baud, &self.baud, cx),
+                        select(Msg::FlowControl, &self.flow_control, cx),
+                    ]))
+                    .child(row([
+                        select(Msg::DataBits, &self.data_bits, cx),
+                        select(Msg::Parity, &self.parity, cx),
+                        select(Msg::StopBits, &self.stop_bits, cx),
+                    ]));
+                content.push(line.into_any_element());
+                content.push(after(None, cx).into_any_element());
+            }
+        }
         if is_host {
             content.push(
                 section(Msg::Organisation, None, cx)

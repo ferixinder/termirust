@@ -200,6 +200,7 @@ mod tests {
             id: HostId::new(),
             label: "web".into(),
             address: "web.example".into(),
+            protocol: crate::Protocol::Ssh,
             group: None,
             tags: Vec::new(),
             notes: String::new(),

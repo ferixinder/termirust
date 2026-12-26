@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- SSH with passwords, keys, agents, jump hosts and proxies; Telnet and serial ports.
+- Split view, broadcast, snippets, port forwards and encrypted session logs.
+- Two-pane file view for this computer and hosts.
+- Encrypted vault with an optional master password, and import from Termius.
 - Local terminal tabs with true color, selection, scrollback and safe pasting.
 - Light, dark and system themes.
 - English and Turkish interface.

@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use termirust_vault::{
-    ForwardKind, Host, HostId, Identity, IdentityId, KeyId, Proxy, ProxyId, ProxyKind, Settings,
+    ForwardKind, Host, HostId, Identity, IdentityId, KeyId, Protocol, Proxy, ProxyId, ProxyKind,
+    Settings,
 };
 
 use crate::common::{
@@ -406,6 +407,7 @@ impl Converter<'_> {
 
         let label = target.label();
         self.out.hosts.push(Host {
+            protocol: Protocol::Ssh,
             id,
             label: if label == resolved.address {
                 String::new()

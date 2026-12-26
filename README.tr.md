@@ -62,6 +62,8 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
   algoritmalar, sen bir sunucu veya grup için izin vermedikçe kapalıdır.
 - Sekmelerde SSH ve yerel terminaller; gerçek renk, metin seçme ve geriye kaydırma. Kopan
   bağlantıyı tek tıkla yeniden kurabilirsin.
+- Telnet sunucuları ve seri porttaki cihazlar; hız, eşlik ve akış denetimi ayarlanabilir.
+  Komut paletinden break gönderebilirsin. Telnet şifreli değildir.
 
 ![web-1 sunucusuna bağlı, renkli komut çıktıları gösteren terminal](docs/images/terminal.tr.png)
 
@@ -116,7 +118,7 @@ ancak arayüzü eksik.
 
 **Üzerinde çalışılanlar**
 
-- Seri port, Telnet ve Mosh bağlantıları
+- Mosh bağlantıları
 - OpenSSH, PuTTY ve CSV dosyalarından içe aktarma
 - Kasanın şifreli yedekleri
 
@@ -211,8 +213,8 @@ Termius masaüstü uygulaması aynı bilgisayarda kurulu ve oturumun açıksa
   Verilerin anahtarı sistemin anahtar kasasından okunduğu için sistem senden izin isteyebilir.
 - Yeniden aktardığında yalnızca yeni kayıtlar eklenir. termirust'ta yaptığın değişiklikler
   olduğu gibi kalır.
-- Okunamayan kayıtlar ve yalnızca Telnet kullanan sunucular atlanır. Kaç kaydın atlandığı
-  gösterilir; sonuca güvenmeden önce kontrol et.
+- Okunamayan kayıtlar atlanır. Kaç kaydın atlandığı gösterilir; sonuca güvenmeden önce
+  kontrol et.
 
 termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
 
@@ -249,7 +251,7 @@ başlatıp durdurur.
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
 
-Yedekler, `console` crate'i ve Termius dışındaki içe aktarmalar henüz uygulamaya bağlı değil.
+Yedekler ve Termius dışındaki içe aktarmalar henüz uygulamaya bağlı değil.
 
 ### Testler ve denetimler
 

@@ -765,6 +765,7 @@ pub(crate) mod testing {
             id: HostId::new(),
             label: label.into(),
             address: "secret-host.example".into(),
+            protocol: crate::Protocol::Ssh,
             group: None,
             tags: vec!["db".into()],
             notes: String::new(),

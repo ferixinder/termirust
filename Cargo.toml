@@ -11,6 +11,7 @@ repository = "https://github.com/ferixinder/termirust"
 publish = false
 
 [workspace.dependencies]
+termirust-console = { path = "crates/console" }
 termirust-files = { path = "crates/files" }
 termirust-i18n = { path = "crates/i18n" }
 termirust-import = { path = "crates/import" }

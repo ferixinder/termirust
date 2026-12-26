@@ -11,7 +11,7 @@ use termirust_vault::{Error, Secret};
 use crate::editor::vault_error;
 use crate::form::{page, password, password_input, row, section};
 use crate::i18n::{i18n, set_locale, t};
-use crate::store::{State, store};
+use crate::store::{State, data, store};
 use crate::theme::{self, ThemeChoice};
 
 pub enum SettingsEvent {
@@ -38,12 +38,12 @@ impl SettingsPage {
             current: password("", window, cx),
             new: password("", window, cx),
             repeat: password("", window, cx),
-            has_password: store(cx).read(cx).has_password(),
+            has_password: data(cx).has_password,
             busy: false,
             error: None,
             done: None,
             _store: cx.observe(&store(cx), |this, store, cx| {
-                this.has_password = store.read(cx).has_password();
+                this.has_password = store.read(cx).data.has_password;
                 cx.notify();
             }),
         }
@@ -133,10 +133,16 @@ impl SettingsPage {
             .disabled(self.busy)
             .on_click(cx.listener(|this, _, _, cx| {
                 let locked = store(cx).update(cx, |store, cx| store.lock(cx));
-                if let Err(err) = locked {
-                    this.error = Some(vault_error(&err, cx));
-                    cx.notify();
-                }
+                this.error = None;
+                cx.spawn(async move |this, cx| {
+                    if let Err(err) = locked.await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(vault_error(&err, cx));
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             }));
         section(Msg::MasterPassword, Some(Msg::MasterPasswordHint), cx)
             .when(self.has_password, |this| {
@@ -194,7 +200,10 @@ impl Render for SettingsPage {
                 .on_click(move |_, _, cx| set_locale(value, cx))
         });
         let mut content = vec![
+            // The line below the heading is enough.
             section(Msg::SettingsAppearance, None, cx)
+                .border_t_0()
+                .pt_0()
                 .child(h_flex().gap_2().children(themes))
                 .into_any_element(),
             section(Msg::SettingsLanguage, None, cx)

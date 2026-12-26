@@ -156,6 +156,7 @@ enum Choice {
     New(New),
     Terminal,
     Files,
+    Break,
     Settings,
     Import,
     Lock,
@@ -425,8 +426,7 @@ impl Workspace {
                 let note = match result {
                     Ok((added, skipped)) => {
                         let logins = added.identities + added.keys;
-                        let left_out =
-                            skipped.unreadable + skipped.telnet_hosts + skipped.known_hosts;
+                        let left_out = skipped.unreadable + skipped.known_hosts;
                         let mut lines = vec![
                             i18n(cx).text_with(Msg::ImportedHosts, "count", added.hosts),
                             i18n(cx).text_with(Msg::ImportedGroups, "count", added.groups),
@@ -475,6 +475,10 @@ impl Workspace {
             Choice::Terminal,
         ));
         entries.push((command(Msg::Files, IconName::FolderTree), Choice::Files));
+        let pane = self.active_tab().and_then(Tab::terminals);
+        if pane.is_some_and(|terminals| terminals.focused.read(cx).can_break()) {
+            entries.push((command(Msg::SendBreak, IconName::Cable), Choice::Break));
+        }
         for snippet in &data(cx).snippets {
             let item = CommandItem::new()
                 .label(snippet.label.clone())
@@ -493,7 +497,7 @@ impl Workspace {
             command(Msg::ImportTermius, IconName::Download),
             Choice::Import,
         ));
-        if store(cx).read(cx).has_password() {
+        if data(cx).has_password {
             entries.push((command(Msg::Lock, IconName::LockKeyhole), Choice::Lock));
         }
         let (items, choices): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
@@ -531,13 +535,25 @@ impl Workspace {
             Choice::New(new) => self.create(new, window, cx),
             Choice::Terminal => self.new_terminal(window, cx),
             Choice::Files => self.open_files(None, window, cx),
+            Choice::Break => {
+                if let Some(terminals) = self.active_terminals() {
+                    let pane = terminals.focused.clone();
+                    pane.update(cx, |pane, cx| pane.send_break(window, cx));
+                }
+            }
             Choice::Settings => self.open_settings(window, cx),
             Choice::Import => self.import_termius(window, cx),
             Choice::Lock => {
                 let locked = store(cx).update(cx, |store, cx| store.lock(cx));
-                if let Err(err) = locked {
-                    window.push_notification(Notification::error(vault_error(&err, cx)), cx);
-                }
+                cx.spawn_in(window, async move |_, cx| {
+                    if let Err(err) = locked.await {
+                        let _ = cx.update(|window, cx| {
+                            let note = Notification::error(vault_error(&err, cx));
+                            window.push_notification(note, cx);
+                        });
+                    }
+                })
+                .detach();
             }
         }
     }

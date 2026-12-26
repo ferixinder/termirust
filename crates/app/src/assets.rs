@@ -9,6 +9,7 @@ icon_assets!(
         ArrowLeftRight,
         ArrowUp,
         Braces,
+        Cable,
         ChevronDown,
         ChevronRight,
         Columns2,

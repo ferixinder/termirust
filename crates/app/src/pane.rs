@@ -1,23 +1,27 @@
 //! One terminal with everything around it: connecting, errors and what happens after the
 //! program or the connection ended.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::notification::Notification;
+use gpui::component::spinner::Spinner;
 use gpui::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{FutureExt as _, *};
+use termirust_console::serial::Break;
 use termirust_i18n::Msg;
 use termirust_ssh::{Connection, Error};
-use termirust_terminal::{Session, SessionEvent, TermSize, local};
+use termirust_terminal::{Backend, Palette, Session, SessionEvent, TermSize, local};
 use termirust_vault::{Host, HostId, LogWriter, SessionLog};
 
 use crate::connect::error_text;
 use crate::dial::{Dial, DialEvent, card, error_line, has_focus};
 use crate::editor::vault_error;
 use crate::i18n::{i18n, t};
+use crate::line::{Cancel, Line, error_text as line_error, line, send_break};
 use crate::recording::{Stopped, log_dir, record};
 use crate::store::{data, store};
 use crate::terminal_view::{SCROLLBACK, TerminalEvent, TerminalView, Typed};
@@ -41,6 +45,11 @@ pub enum PaneEvent {
 enum State {
     /// The program is about to start.
     Starting,
+    /// A connection that asks nothing is being opened.
+    Opening {
+        status: SharedString,
+        _cancel: Cancel,
+    },
     Dialing {
         dial: Entity<Dial>,
         _events: Subscription,
@@ -63,7 +72,9 @@ pub struct Pane {
     name: SharedString,
     state: State,
     /// Why the connection ended.
-    lost: Option<Error>,
+    lost: Option<Msg>,
+    /// Only serial lines have it.
+    break_signal: Option<Arc<Break>>,
     focus: FocusHandle,
     _task: Task<()>,
 }
@@ -93,6 +104,7 @@ impl Pane {
             name: name.unwrap_or_else(|| t(Msg::Terminal, cx)),
             state: State::Starting,
             lost: None,
+            break_signal: None,
             focus: cx.focus_handle(),
             _task: Task::ready(()),
         };
@@ -152,7 +164,16 @@ impl Pane {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lost = None;
+        self.break_signal = None;
+        let line = match self.source {
+            Source::Local => None,
+            Source::Host(id) => data(cx).host(id).and_then(|host| line(data(cx), host)),
+        };
         match self.source {
+            _ if let Some(line) = line => match line {
+                Ok(line) => self.start_line(line, window, cx),
+                Err(msg) => self.set_state(State::Failed(t(msg, cx)), window, cx),
+            },
             Source::Local => self.start_local(window, cx),
             Source::Host(host) => {
                 let dial = cx.new(|cx| Dial::new(host, window, cx));
@@ -205,23 +226,8 @@ impl Pane {
         });
         self._task = cx.spawn_in(window, async move |this, cx| {
             let started = async {
-                let ((mut backend, status), connection) = opened.await?;
-                let prepared = this.update_in(cx, |this, window, cx| this.prepare(window, cx));
-                let (script, log) = prepared.map_err(|_| Error::Cancelled)??;
-                if let Some(log) = log {
-                    let log = log.await.ok_or(Error::Cancelled)?;
-                    let recorded = record(backend.reader, log).map_err(|_| Error::Runtime)?;
-                    backend.reader = recorded.0;
-                    watch_log(recorded.1, cx);
-                }
-                let started = cx.background_spawn(async move {
-                    let started = Session::new(backend, TermSize::default(), palette, SCROLLBACK)?;
-                    if let Some(script) = script {
-                        started.0.run(&script);
-                    }
-                    Ok::<_, std::io::Error>(started)
-                });
-                let started = started.await.map_err(|_| Error::Runtime)?;
+                let ((backend, status), connection) = opened.await?;
+                let started = Self::begin(&this, backend, palette, cx).await?;
                 Ok::<_, Error>((started, connection, status))
             };
             let (started, connection, status) = match started.await {
@@ -244,10 +250,110 @@ impl Pane {
                 let executor = cx.background_executor().clone();
                 let reason = connection.closed();
                 let reason = reason.with_timeout(REASON_TIMEOUT, &executor).await;
-                let _ = this.update(cx, |this, _| this.lost = reason.ok());
+                let reason = reason.ok().map(|err| error_text(&err));
+                let _ = this.update(cx, |this, _| this.lost = reason);
             }
             exited(code);
         });
+    }
+
+    fn start_line(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
+        let cancel = Cancel::default();
+        let cancelled = cancel.0.clone();
+        let opening = State::Opening {
+            status: i18n(cx)
+                .text_with(Msg::ConnectingTo, "host", line.target())
+                .into(),
+            _cancel: cancel,
+        };
+        self.set_state(opening, window, cx);
+        let palette = terminal_palette(cx);
+        let (send, opened) = async_channel::bounded(1);
+        // It can block for a long time, which the threads of the executor are not meant for.
+        let spawned = std::thread::Builder::new()
+            .name("open-line".into())
+            .spawn(move || {
+                let _ = send.send_blocking(line.open(&cancelled));
+            });
+        self._task = cx.spawn_in(window, async move |this, cx| {
+            let started = async {
+                spawned.map_err(|_| Msg::SshErrorProtocol)?;
+                let opened = opened.recv().await.map_err(|_| Msg::SshErrorProtocol)?;
+                let opened = opened.map_err(|err| line_error(&err))?;
+                let started = Self::begin(&this, opened.backend, palette, cx).await;
+                let started = started.map_err(|err| error_text(&err))?;
+                Ok::<_, Msg>((started, opened.exit, opened.break_signal))
+            };
+            let (started, exit, break_signal) = match started.await {
+                Ok(started) => started,
+                Err(msg) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.set_state(State::Failed(t(msg, cx)), window, cx);
+                    });
+                    return;
+                }
+            };
+            let exited = started.0.exit_notifier();
+            let shown = this.update_in(cx, |this, window, cx| {
+                this.break_signal = break_signal;
+                this.run(started, window, cx);
+            });
+            if shown.is_err() {
+                return;
+            }
+            let _ = exit.recv().await;
+            let _ = this.update(cx, |this, _| {
+                this.lost = Some(Msg::SshErrorDisconnected);
+                this.break_signal = None;
+            });
+            exited(None);
+        });
+    }
+
+    /// Starts the terminal for a new connection.
+    async fn begin(
+        this: &WeakEntity<Self>,
+        mut backend: Backend,
+        palette: Palette,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Started, Error> {
+        let prepared = this.update_in(cx, |this, window, cx| this.prepare(window, cx));
+        let (script, log) = prepared.map_err(|_| Error::Cancelled)??;
+        if let Some(log) = log {
+            let log = log.await.ok_or(Error::Cancelled)?;
+            let recorded = record(backend.reader, log).map_err(|_| Error::Runtime)?;
+            backend.reader = recorded.0;
+            watch_log(recorded.1, cx);
+        }
+        let started = cx.background_spawn(async move {
+            let started = Session::new(backend, TermSize::default(), palette, SCROLLBACK)?;
+            if let Some(script) = script {
+                started.0.run(&script);
+            }
+            Ok::<_, std::io::Error>(started)
+        });
+        started.await.map_err(|_| Error::Runtime)
+    }
+
+    pub fn can_break(&self) -> bool {
+        self.break_signal.is_some()
+    }
+
+    /// Interrupts the device at the other end of a serial line.
+    pub fn send_break(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(signal) = self.break_signal.clone() else {
+            return;
+        };
+        let sent = cx.background_spawn(async move { send_break(&signal) });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = sent.await {
+                let _ = cx.update(|window, cx| {
+                    let note = Notification::error(t(line_error(&err), cx));
+                    window.push_notification(note, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// What belongs to a new shell: the startup script, and the log if the user wants one.
@@ -318,7 +424,7 @@ impl Pane {
     fn on_end(&mut self, code: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let text = match (code, &self.lost) {
             (Some(code), _) => i18n(cx).text_with(Msg::TerminalExited, "code", code).into(),
-            (None, Some(err)) => t(error_text(err), cx),
+            (None, Some(msg)) => t(*msg, cx),
             (None, None) => t(Msg::TerminalExitedUnknown, cx),
         };
         let focused = has_focus(&self.focus, window, cx);
@@ -401,6 +507,20 @@ impl Render for Pane {
             // This is so fast that anything shown here would only flicker.
             State::Starting => div(),
             State::Dialing { dial, .. } => div().size_full().child(dial.clone()),
+            State::Opening { status, .. } => {
+                let progress = h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Spinner::new().small())
+                    .child(status.clone());
+                let close = Button::new("close-pane")
+                    .outline()
+                    .label(t(Msg::Cancel, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Closed)));
+                let content = [progress, h_flex().child(close)].map(Div::into_any_element);
+                card(self.icon(), self.name.clone(), content, cx)
+            }
             State::Failed(error) => {
                 let buttons = self.render_buttons(cx).into_any_element();
                 let content = [error_line(error.clone(), cx), buttons];

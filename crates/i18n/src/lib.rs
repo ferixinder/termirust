@@ -263,6 +263,22 @@ messages! {
     ErrorBindAddress => "error-bind-address",
     ErrorCommand => "error-command",
     ErrorProxyInUse => "error-proxy-in-use",
+    ErrorNotSsh => "error-not-ssh",
+    ErrorTelnetRoute => "error-telnet-route",
+    ErrorSerial => "error-serial",
+    ErrorBaud => "error-baud",
+    Protocol => "protocol",
+    SerialLine => "serial-line",
+    SerialPort => "serial-port",
+    Baud => "baud",
+    DataBits => "data-bits",
+    StopBits => "stop-bits",
+    Parity => "parity",
+    ParityEven => "parity-even",
+    ParityOdd => "parity-odd",
+    FlowControl => "flow-control",
+    TelnetHint => "telnet-hint",
+    SendBreak => "send-break",
     SplitRight => "split-right",
     SplitDown => "split-down",
     Broadcast => "broadcast",
@@ -376,18 +392,26 @@ mod tests {
 
     /// Message ids and the variables each one uses, in a form that can be compared.
     fn keys(locale: Locale) -> BTreeSet<(String, Vec<String>)> {
-        locale
-            .source()
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with([' ', '#']))
+        // Longer messages continue on lines that are indented or close a brace.
+        let mut messages: Vec<String> = Vec::new();
+        for line in locale.source().lines() {
+            match messages.last_mut() {
+                Some(message) if line.starts_with([' ', '}']) => message.push_str(line),
+                _ if line.is_empty() || line.starts_with('#') => {}
+                _ => messages.push(line.to_owned()),
+            }
+        }
+        messages
+            .iter()
             .map(|line| {
-                let (id, value) = line.split_once(" = ").expect("one message per line");
+                let (id, value) = line.split_once(" =").expect("a message");
                 let mut vars: Vec<_> = value
                     .split('$')
                     .skip(1)
                     .filter_map(|v| v.split([' ', '}']).next().map(str::to_owned))
                     .collect();
                 vars.sort();
+                vars.dedup();
                 (id.to_owned(), vars)
             })
             .collect()

@@ -47,7 +47,7 @@ const SERVICES: [&str; 5] = [
 /// The name of the key within these services.
 pub const ACCOUNT: &str = "localKey";
 
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 14] = [
     "groups",
     "hosts",
     "keys",
@@ -61,6 +61,7 @@ const TABLES: [&str; 13] = [
     "ssh_identities",
     "tag_hosts",
     "tags",
+    "telnet_configs",
 ];
 
 /// The database of the Termius installed for this user.

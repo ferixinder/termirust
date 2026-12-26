@@ -41,7 +41,10 @@ identities = Logins
 keys = Keys
 
 host-new = New host
-host-count = { $count } hosts
+host-count = { $count ->
+    [one] { $count } host
+   *[other] { $count } hosts
+}
 group-new = New group
 group-toggle = Show or hide the content
 address = Address
@@ -67,7 +70,10 @@ environment = Environment variables, one NAME=value per line
 organisation = Organisation
 tags = Tags, separated by commas
 notes = Notes
-used-by-count = Used by { $count } hosts and groups
+used-by-count = { $count ->
+    [one] Used by { $count } host or group
+   *[other] Used by { $count } hosts and groups
+}
 
 key-new = New key
 key-load-file = Load from file…
@@ -120,11 +126,26 @@ import-done = Import finished
 import-failed = Import failed
 import-not-installed = No Termius data was found on this computer.
 import-no-key = The key for the Termius data is not in the system keychain. Open Termius, sign in and try again.
-imported-hosts = { $count } new hosts
-imported-groups = { $count } new groups
-imported-logins = { $count } new logins and keys
-imported-snippets = { $count } new snippets
-import-skipped = { $count } entries were left out
+imported-hosts = { $count ->
+    [one] { $count } new host
+   *[other] { $count } new hosts
+}
+imported-groups = { $count ->
+    [one] { $count } new group
+   *[other] { $count } new groups
+}
+imported-logins = { $count ->
+    [one] { $count } new login or key
+   *[other] { $count } new logins and keys
+}
+imported-snippets = { $count ->
+    [one] { $count } new snippet
+   *[other] { $count } new snippets
+}
+import-skipped = { $count ->
+    [one] { $count } entry was left out
+   *[other] { $count } entries were left out
+}
 
 vault-failed = Your data could not be opened
 vault-error-locked = termirust is locked.
@@ -180,7 +201,10 @@ forward-dynamic = Dynamic: SOCKS proxy through the server
 forward-bind = Listen on address
 forward-target = Target address
 forward-starting = Starting…
-forward-clients = { $count } connections
+forward-clients = { $count ->
+    [one] { $count } connection
+   *[other] { $count } connections
+}
 forward-failed = The port could not be opened. It may be in use already.
 start-action = Start
 stop = Stop
@@ -262,3 +286,20 @@ copy-skip = Skip
 copy-resume = Resume
 copy-for-all = For all
 files-no-sftp = The server does not offer SFTP.
+
+error-not-ssh = This only works with hosts that use SSH.
+error-telnet-route = Telnet hosts cannot use a jump host or proxy. This one gets one from its group, so nothing was sent.
+error-serial = The serial port cannot be opened with these settings. Another program may be using it.
+error-baud = The baud rate must be a number.
+protocol = Protocol
+serial-line = Serial line
+serial-port = Serial port
+baud = Baud rate
+data-bits = Data bits
+stop-bits = Stop bits
+parity = Parity
+parity-even = Even
+parity-odd = Odd
+flow-control = Flow control
+telnet-hint = Telnet encrypts nothing. Everything you type can be read on the way, passwords too.
+send-break = Send break signal

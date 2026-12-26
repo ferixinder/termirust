@@ -52,8 +52,7 @@ impl ForwardEditor {
     ) -> Self {
         let is_new = forward.is_none();
         let hosts: Vec<_> = data(cx)
-            .hosts
-            .iter()
+            .ssh_hosts()
             .map(|h| (h.id, h.name().to_owned()))
             .collect();
         let host = forward.as_ref().map(|f| f.host).or(host);

@@ -144,7 +144,7 @@ impl Tunnels {
         };
         self.attempts += 1;
         let attempt = self.attempts;
-        let dial = cx.new(|cx| Dial::new(forward.host, window, cx));
+        let dial = cx.new(|cx| Dial::bulk(forward.host, window, cx));
         let shown = dial.clone();
         let this = cx.weak_entity();
         let dialog = window.open_dialog(cx, move |dialog, _, _| {

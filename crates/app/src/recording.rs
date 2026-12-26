@@ -194,7 +194,7 @@ mod tests {
     use std::io::{Cursor, Read as _};
     use std::time::{Duration, Instant};
 
-    use termirust_vault::{Host, HostId, SessionLog, Settings};
+    use termirust_vault::{Host, HostId, Protocol, SessionLog, Settings};
 
     use super::record;
 
@@ -204,6 +204,7 @@ mod tests {
             id: HostId::new(),
             label: String::new(),
             address: "web".into(),
+            protocol: Protocol::Ssh,
             group: None,
             tags: Vec::new(),
             notes: String::new(),

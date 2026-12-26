@@ -723,7 +723,7 @@ fn known_hosts(data: &Data, search: &str) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::{Data, HashSet, Row, found_hosts, host_tree};
-    use termirust_vault::{Group, GroupId, Host, HostId, Settings};
+    use termirust_vault::{Group, GroupId, Host, HostId, Protocol, Settings};
 
     fn group(label: &str, parent: Option<GroupId>) -> Group {
         Group {
@@ -739,6 +739,7 @@ mod tests {
             id: HostId::new(),
             label: label.into(),
             address: format!("{label}.example"),
+            protocol: Protocol::Ssh,
             group,
             tags: vec!["blue".into()],
             notes: String::new(),

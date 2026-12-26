@@ -4,7 +4,7 @@ mod server;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,9 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
 use termirust_files::Policy;
 use termirust_vault::{
-    DeviceKeys, Forward, ForwardId, ForwardKind, Host, HostId, Identity, IdentityId, KnownHost,
-    KnownHostId, Result, Secret, Settings, Snippet, SnippetId, Writer,
+    DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
+    IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, Settings, Snippet, SnippetId,
+    Writer,
 };
 use zeroize::Zeroizing;
 
@@ -179,8 +180,9 @@ fn locking_hides_everything_until_the_password_is_entered(cx: &mut TestAppContex
             .detach();
     });
     cx.run_until_parked();
-    cx.update(|cx| store(cx).update(cx, |store, cx| store.lock(cx)))
-        .expect("locked");
+    cx.update(|cx| {
+        store(cx).update(cx, |store, cx| store.lock(cx)).detach();
+    });
     cx.run_until_parked();
     cx.read(|cx| assert!(data(cx).hosts.is_empty()));
     assert!(!window.shows("save", cx));
@@ -212,6 +214,7 @@ fn host(server: &Server) -> Host {
         id: HostId::new(),
         label: "test server".into(),
         address: "127.0.0.1".into(),
+        protocol: Protocol::Ssh,
         group: None,
         tags: Vec::new(),
         notes: String::new(),
@@ -534,8 +537,9 @@ fn locking_ends_what_is_still_connecting(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(tunnels::status(id, cx).is_some()));
-    cx.update(|cx| store(cx).update(cx, |store, cx| store.lock(cx)))
-        .expect("locked");
+    cx.update(|cx| {
+        store(cx).update(cx, |store, cx| store.lock(cx)).detach();
+    });
     cx.run_until_parked();
     cx.read(|cx| assert!(tunnels::status(id, cx).is_none()));
 
@@ -575,8 +579,8 @@ fn files_are_copied_and_conflicts_answered(cx: &mut TestAppContext) {
             browser.update(cx, |this, cx| this.go(Some(path), false, window, cx));
         });
         window.wait("directory", cx, |cx| {
-            let location = cx.read(|cx| browser.read(cx).location());
-            location.is_some_and(|(_, path)| path == wanted)
+            let spot = cx.read(|cx| browser.read(cx).spot());
+            spot.is_some_and(|spot| spot.directory == wanted)
         });
     };
     show(0, &from, cx);
@@ -597,4 +601,59 @@ fn files_are_copied_and_conflicts_answered(cx: &mut TestAppContext) {
         text("a (2).txt").as_deref() == Some("new")
     });
     assert_eq!(text("a.txt").as_deref(), Some("other"));
+}
+
+#[gpui_kit::test]
+fn telnet_hosts_never_skip_the_way_their_group_wants(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().expect("address").port();
+    let device = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("client");
+        let mut typed = [0; 2];
+        stream.write_all(b"login: ").expect("sent");
+        stream.read_exact(&mut typed).expect("typed");
+        typed
+    });
+    let window = open(cx);
+    let group = Group {
+        id: GroupId::new(),
+        label: "group".into(),
+        parent: None,
+        settings: Settings {
+            jump_hosts: Some(vec![HostId::new()]),
+            ..Settings::default()
+        },
+    };
+    let telnet = |group| Host {
+        id: HostId::new(),
+        label: "switch".into(),
+        address: "127.0.0.1".into(),
+        protocol: Protocol::Telnet,
+        group,
+        tags: Vec::new(),
+        notes: String::new(),
+        settings: Settings {
+            port: Some(port),
+            ..Settings::default()
+        },
+    };
+    let (direct, grouped) = (telnet(None), telnet(Some(group.id)));
+    let (direct_id, grouped_id) = (direct.id, grouped.id);
+    change(cx, move |w| {
+        w.put(&group)?;
+        w.put(&direct)?;
+        w.put(&grouped)
+    });
+    window.connect(grouped_id, cx);
+    window.wait_for("again", cx);
+    assert!(!device.is_finished());
+
+    window.connect(direct_id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("ok", cx);
+    assert_eq!(&device.join().expect("device"), b"ok");
+    // The device closed the connection. Its output stays, with a way to connect again.
+    window.wait_for_shells(0, cx);
+    assert_eq!(window.tabs(cx), 2);
 }

@@ -11,8 +11,8 @@ use termirust_ssh::{
     Prompter, Proxy, ProxyCredentials, Target,
 };
 use termirust_vault::{
-    Host, HostId, Identity, IdentityId, KnownHost, KnownHostId, ProxyKind, Result, Secret, SshKey,
-    Writer,
+    Host, HostId, Identity, IdentityId, KnownHost, KnownHostId, Protocol, ProxyKind, Result,
+    Secret, SshKey, Writer,
 };
 
 use crate::store::Data;
@@ -30,6 +30,9 @@ pub struct Route {
 /// Collects everything needed to reach a host. The error says what is missing.
 pub fn route(data: &Data, id: HostId) -> std::result::Result<Route, Msg> {
     let host = data.host(id).ok_or(Msg::ErrorHostMissing)?;
+    if host.protocol != Protocol::Ssh {
+        return Err(Msg::ErrorNotSsh);
+    }
     let settings = data.effective(host);
     let mut hosts = Vec::new();
     add_hops(data, host, &mut vec![id], &mut hosts)?;
@@ -70,6 +73,9 @@ fn add_hops<'a>(
         }
         seen.push(id);
         let jump = data.host(id).ok_or(Msg::ErrorJumpHostMissing)?;
+        if jump.protocol != Protocol::Ssh {
+            return Err(Msg::ErrorNotSsh);
+        }
         add_hops(data, jump, seen, hops)?;
         hops.push(jump);
     }
@@ -109,7 +115,7 @@ fn hop(data: &Data, host: &Host) -> Hop {
 
 fn proxy_of(proxy: &termirust_vault::Proxy) -> std::result::Result<Proxy, Msg> {
     let endpoint = Endpoint {
-        host: proxy.address.clone(),
+        host: proxy.address.trim_matches(['[', ']']).to_owned(),
         port: proxy.port,
     };
     let credentials = (!proxy.username.is_empty()).then(|| ProxyCredentials {
@@ -419,7 +425,7 @@ pub fn remember(data: &Data, answers: Vec<Remembered>) -> (Vec<Host>, Vec<Identi
         });
         let identity = &mut identities[position];
         match wanted {
-            Wanted::Username => identity.username = answer.expose().to_owned(),
+            Wanted::Username => identity.username = answer.expose().trim().to_owned(),
             Wanted::Password => identity.password = Some(answer),
             Wanted::Passphrase | Wanted::Answers => {}
         }
@@ -467,6 +473,7 @@ mod tests {
             id: HostId::new(),
             label: String::new(),
             address: address.into(),
+            protocol: Protocol::Ssh,
             group,
             tags: Vec::new(),
             notes: String::new(),
@@ -519,6 +526,8 @@ mod tests {
         data.hosts[1] = bastion.clone();
         assert!(route_to(&data, bastion.id).target.jumps.is_empty());
 
+        data.hosts[1].protocol = Protocol::Telnet;
+        assert!(matches!(route(&data, web.id), Err(Msg::ErrorNotSsh)));
         data.hosts.remove(1);
         assert!(matches!(
             route(&data, web.id),

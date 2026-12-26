@@ -1,5 +1,6 @@
 //! One side of the file view: the files of this computer or of a host.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -8,6 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui::component::dialog::DialogId;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::notification::Notification;
@@ -26,7 +28,7 @@ use crate::form::{area, text};
 use crate::i18n::{i18n, t};
 use crate::pane::Source;
 use crate::recording::local_time;
-use crate::store::data;
+use crate::store::{data, store};
 
 const ROW_HEIGHT: Pixels = px(26.);
 /// Larger texts make the editor slow.
@@ -87,6 +89,8 @@ pub struct Browser {
     /// Tells the elements of the two sides apart.
     side: usize,
     source: Option<Source>,
+    /// Counts how often something was opened, to notice that an answer is about the past.
+    visit: usize,
     state: State,
     /// Empty for the list of drives on Windows.
     path: String,
@@ -106,6 +110,17 @@ pub struct Browser {
     list_focus: FocusHandle,
     _path_events: Subscription,
     _loading: Task<()>,
+    /// Reads a file for the editor.
+    _reading: Task<()>,
+}
+
+/// A directory that was shown at some time. Dialogs and copies keep to the one they were
+/// started in, whatever is shown when they are done.
+#[derive(Clone)]
+pub struct Spot {
+    pub place: Place,
+    pub directory: String,
+    visit: usize,
 }
 
 impl EventEmitter<BrowserEvent> for Browser {}
@@ -240,6 +255,7 @@ impl Browser {
         let mut this = Self {
             side,
             source: None,
+            visit: 0,
             state: State::Empty,
             path: String::new(),
             path_input,
@@ -256,6 +272,7 @@ impl Browser {
             list_focus: cx.focus_handle(),
             _path_events: path_events,
             _loading: Task::ready(()),
+            _reading: Task::ready(()),
         };
         if let Some(source) = source {
             this.open(source, window, cx);
@@ -263,13 +280,26 @@ impl Browser {
         this
     }
 
-    /// The place and the directory that are shown.
-    pub fn location(&self) -> Option<(Place, String)> {
+    /// What is shown, unless that is the list of drives.
+    pub fn spot(&self) -> Option<Spot> {
         match &self.state {
-            State::Ready(place) if !self.path.is_empty() => {
-                Some((place.clone(), self.path.clone()))
-            }
+            State::Ready(place) if !self.path.is_empty() => Some(Spot {
+                place: place.clone(),
+                directory: self.path.clone(),
+                visit: self.visit,
+            }),
             _ => None,
+        }
+    }
+
+    fn shows(&self, spot: &Spot) -> bool {
+        self.visit == spot.visit && self.path == spot.directory
+    }
+
+    /// Shows what has changed, unless something else is shown by now.
+    pub fn refresh_at(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows(spot) {
+            self.refresh(window, cx);
         }
     }
 
@@ -295,7 +325,9 @@ impl Browser {
         self.rows.clear();
         self.selected.clear();
         self.error = None;
+        self.visit += 1;
         self._loading = Task::ready(());
+        self._reading = Task::ready(());
         match self.source {
             None => {}
             Some(Source::Local) => {
@@ -303,7 +335,7 @@ impl Browser {
                 self.go_back(window, cx);
             }
             Some(Source::Host(host)) => {
-                let dial = cx.new(|cx| Dial::new(host, window, cx));
+                let dial = cx.new(|cx| Dial::bulk(host, window, cx));
                 let events =
                     cx.subscribe_in(&dial, window, |this, _, event, window, cx| match event {
                         DialEvent::Connected(connection) => {
@@ -408,6 +440,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let used = [self.cursor, self.anchor].map(|row| self.name_at(row));
         if self.path == path {
             let names: HashSet<_> = entries.iter().map(|e| &e.name).collect();
             self.selected.retain(|name| names.contains(name));
@@ -416,13 +449,14 @@ impl Browser {
             (self.cursor, self.anchor) = (0, 0);
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+        let stayed = self.path == path;
         self.path = path;
         self.entries = entries;
         self.error = None;
         self.path_input.update(cx, |input, cx| {
             input.set_value(self.path.clone(), window, cx);
         });
-        self.arrange();
+        self.arrange(if stayed { used } else { [None, None] });
     }
 
     fn fail(&mut self, err: &Error, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,7 +486,18 @@ impl Browser {
         }
     }
 
-    fn arrange(&mut self) {
+    fn name_at(&self, row: usize) -> Option<String> {
+        self.entry(row).map(|entry| entry.name.clone())
+    }
+
+    /// Shows the entries in another order or with others among them.
+    fn rearrange(&mut self, cx: &mut Context<Self>) {
+        self.arrange([self.cursor, self.anchor].map(|row| self.name_at(row)));
+        cx.notify();
+    }
+
+    /// `used` are the entries of the cursor and the anchor, which stay on them.
+    fn arrange(&mut self, used: [Option<String>; 2]) {
         let entries = &self.entries;
         let shown = |index: &usize| self.show_hidden || !entries[*index].name.starts_with('.');
         self.rows = (0..entries.len()).filter(shown).collect();
@@ -462,8 +507,12 @@ impl Browser {
         self.selected
             .retain(|name| self.show_hidden || !name.starts_with('.'));
         let last = self.rows.len().saturating_sub(1);
-        self.cursor = self.cursor.min(last);
-        self.anchor = self.anchor.min(last);
+        let [cursor, anchor] = used.map(|name| {
+            let name = name?;
+            (0..self.rows.len()).find(|row| self.entry(*row).is_some_and(|e| e.name == name))
+        });
+        self.cursor = cursor.unwrap_or(self.cursor.min(last));
+        self.anchor = anchor.unwrap_or(self.anchor.min(last));
     }
 
     fn entry(&self, row: usize) -> Option<&Entry> {
@@ -519,6 +568,21 @@ impl Browser {
         cx.notify();
     }
 
+    /// Opens the entry that was used last, or the only one that is selected.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_selected = |row: &usize| {
+            let entry = self.entry(*row);
+            entry.is_some_and(|entry| self.selected.contains(&entry.name))
+        };
+        let row = Some(self.cursor).filter(is_selected).or_else(|| {
+            let mut rows = (0..self.rows.len()).filter(is_selected);
+            rows.next().filter(|_| rows.next().is_none())
+        });
+        if let Some(row) = row {
+            self.open_row(row, window, cx);
+        }
+    }
+
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(row) else {
             return;
@@ -569,7 +633,7 @@ impl Browser {
             }
             "home" => self.select(0, only_shift, cx),
             "end" => self.select(last, only_shift, cx),
-            "enter" if started => self.open_row(self.cursor, window, cx),
+            "enter" if started => self.open_selected(window, cx),
             "backspace" => self.go_up(window, cx),
             "f2" => self.rename(window, cx),
             "f5" => self.refresh(window, cx),
@@ -585,21 +649,25 @@ impl Browser {
     /// Runs a change and shows what has become of the directory.
     fn change<F>(
         &mut self,
-        work: impl FnOnce(Place) -> F,
+        spot: &Spot,
+        work: impl FnOnce(Spot) -> F,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) where
         F: Future<Output = Result<(), Error>> + Send + 'static,
     {
-        let State::Ready(place) = &self.state else {
-            return;
-        };
-        let done = cx.background_spawn(work(place.clone()));
+        let done = cx.background_spawn(work(spot.clone()));
+        let spot = spot.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(()) => this.refresh(window, cx),
+                    Ok(()) => this.refresh_at(&spot, window, cx),
+                    Err(err) if !this.shows(&spot) => {
+                        let text = t(file_error(&err), cx);
+                        let note = Notification::error(text).title(spot.directory.clone());
+                        window.push_notification(note, cx);
+                    }
                     Err(err) => {
                         this.fail(&err, window, cx);
                         // A part of it can have happened. Loading would remove the error.
@@ -629,21 +697,25 @@ impl Browser {
         });
     }
 
-    /// Asks for one line of text.
+    /// Asks for one line of text. The answer is for the directory that is shown now.
     fn ask(
         &mut self,
         title: Msg,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        done: impl Fn(&mut Self, &Spot, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let Some(spot) = self.spot() else {
+            return;
+        };
         let input = text(value, window, cx);
         let shown = input.clone();
         let this = cx.weak_entity();
         let done = Rc::new(done);
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, done, input) = (this.clone(), done.clone(), shown.clone());
+            let spot = spot.clone();
             dialog
                 .title(t(title, cx))
                 .child(Input::new(&shown).aria_label(t(title, cx)))
@@ -655,7 +727,7 @@ impl Browser {
                     if value.is_empty() {
                         return false;
                     }
-                    let _ = this.update(cx, |this, cx| done(this, value, window, cx));
+                    let _ = this.update(cx, |this, cx| done(this, &spot, value, window, cx));
                     true
                 })
         });
@@ -663,21 +735,17 @@ impl Browser {
     }
 
     fn create_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.location().is_none() {
-            return;
-        }
         self.ask(
             Msg::FilesNewFolder,
             "",
             window,
             cx,
-            |this, name, window, cx| {
-                let directory = this.path.clone();
-                let work = |place: Place| async move {
-                    let path = place.join(&directory, &name)?;
-                    place.create_directory(&path).await
+            |this, spot, name, window, cx| {
+                let work = |spot: Spot| async move {
+                    let path = spot.place.join(&spot.directory, &name)?;
+                    spot.place.create_directory(&path).await
                 };
-                this.change(work, window, cx);
+                this.change(spot, work, window, cx);
             },
         );
     }
@@ -701,17 +769,17 @@ impl Browser {
             &value,
             window,
             cx,
-            move |this, name, window, cx| {
-                let (directory, old) = (this.path.clone(), old.clone());
+            move |this, spot, name, window, cx| {
                 if name == old {
                     return;
                 }
-                let work = |place: Place| async move {
-                    let from = place.join(&directory, &old)?;
-                    let to = place.join(&directory, &name)?;
-                    place.rename(&from, &to).await
+                let old = old.clone();
+                let work = |spot: Spot| async move {
+                    let from = spot.place.join(&spot.directory, &old)?;
+                    let to = spot.place.join(&spot.directory, &name)?;
+                    spot.place.rename(&from, &to).await
                 };
-                this.change(work, window, cx);
+                this.change(spot, work, window, cx);
             },
         );
     }
@@ -727,27 +795,27 @@ impl Browser {
             &value,
             window,
             cx,
-            move |this, value, window, cx| {
+            move |this, spot, value, window, cx| {
                 let mode = u32::from_str_radix(&value, 8).ok();
                 let Some(mode) = mode.filter(|mode| *mode <= 0o7777) else {
                     this.error = Some(t(Msg::FilesInvalidPermissions, cx));
                     return cx.notify();
                 };
-                let (directory, name) = (this.path.clone(), name.clone());
-                let work = |place: Place| async move {
-                    let path = place.join(&directory, &name)?;
-                    place.set_permissions(&path, mode).await
+                let name = name.clone();
+                let work = |spot: Spot| async move {
+                    let path = spot.place.join(&spot.directory, &name)?;
+                    spot.place.set_permissions(&path, mode).await
                 };
-                this.change(work, window, cx);
+                this.change(spot, work, window, cx);
             },
         );
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.selected_paths();
-        if paths.is_empty() {
+        let Some(spot) = self.spot().filter(|_| !paths.is_empty()) else {
             return;
-        }
+        };
         let question = i18n(cx).text_with(Msg::FilesDeleteQuestion, "count", paths.len());
         let names = match self.single() {
             Some(entry) => entry.name.clone(),
@@ -755,7 +823,7 @@ impl Browser {
         };
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let (this, paths) = (this.clone(), paths.clone());
+            let (this, spot, paths) = (this.clone(), spot.clone(), paths.clone());
             dialog
                 .title(question.clone())
                 .description(names.clone())
@@ -765,23 +833,23 @@ impl Browser {
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let paths = paths.clone();
-                    let work = |place: Place| async move {
+                    let work = |spot: Spot| async move {
                         for path in paths {
-                            place.delete(&path).await?;
+                            spot.place.delete(&path).await?;
                         }
                         Ok(())
                     };
-                    let _ = this.update(cx, |this, cx| this.change(work, window, cx));
+                    let _ = this.update(cx, |this, cx| this.change(&spot, work, window, cx));
                     true
                 })
         });
     }
 
     fn edit(&mut self, name: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let State::Ready(place) = &self.state else {
+        let Some(spot) = self.spot() else {
             return;
         };
-        let place = place.clone();
+        let place = spot.place.clone();
         let source = place.clone();
         let file = path.clone();
         let read = cx.background_spawn(async move {
@@ -789,18 +857,21 @@ impl Browser {
             let bytes = source.read_small(&file, EDIT_LIMIT).await?;
             Ok((before, bytes))
         });
-        cx.spawn_in(window, async move |this, cx| {
+        self._reading = cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
+                // Nothing may appear above the lock screen.
+                _ if !store(cx).read(cx).is_open() => {}
                 Err(err) => this.fail(&err, window, cx),
                 Ok((before, bytes)) => match editable(bytes) {
                     Some((content, windows_lines)) => {
                         let file = OpenFile {
                             name,
                             path,
-                            place,
+                            spot,
                             before,
                             windows_lines,
+                            saving: Cell::new(false),
                         };
                         this.show_text(file, &content, window, cx);
                     }
@@ -810,8 +881,7 @@ impl Browser {
                     }
                 },
             });
-        })
-        .detach();
+        });
     }
 
     fn show_text(
@@ -826,7 +896,10 @@ impl Browser {
         let this = cx.weak_entity();
         let file = Rc::new(file);
         // Escape or a click next to the dialog must not throw the changes away.
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let id = Rc::new(Cell::new(None));
+        let opened = id.clone();
+        let dialog = window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let id = opened.clone();
             let (this, file, content) = (this.clone(), file.clone(), shown.clone());
             dialog
                 .title(file.name.clone())
@@ -834,6 +907,8 @@ impl Browser {
                 .keyboard(false)
                 .child(
                     Textarea::new(&shown)
+                        // What is typed now would get lost.
+                        .disabled(file.saving.get())
                         .h(px(460.))
                         .aria_label(file.name.clone())
                         .font_family(cx.theme().mono_font_family.clone())
@@ -843,12 +918,15 @@ impl Browser {
                 .cancel_text(t(Msg::Cancel, cx))
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    let text = content.read(cx).value().to_string();
-                    let _ = this.update(cx, |this, cx| this.save(&file, text, window, cx));
+                    if let Some(id) = id.get().filter(|_| !file.saving.replace(true)) {
+                        let text = content.read(cx).value().to_string();
+                        let _ = this.update(cx, |this, cx| this.save(&file, text, id, window, cx));
+                    }
                     // Closed when it is stored.
                     false
                 })
         });
+        id.set(Some(dialog));
         content.update(cx, |content, cx| content.focus(window, cx));
     }
 
@@ -856,6 +934,7 @@ impl Browser {
         &mut self,
         file: &Rc<OpenFile>,
         text: String,
+        dialog: DialogId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -864,7 +943,7 @@ impl Browser {
         } else {
             text
         };
-        let (place, path, before) = (file.place.clone(), file.path.clone(), file.before);
+        let (place, path, before) = (file.spot.place.clone(), file.path.clone(), file.before);
         let written = cx.background_spawn(async move {
             if version(&place, &path).await? != before {
                 return Err(Error::Changed);
@@ -872,15 +951,19 @@ impl Browser {
             let bytes = text.into_bytes();
             place.write_small(&path, bytes, EDIT_LIMIT).await
         });
+        let file = file.clone();
+        window.refresh();
         cx.spawn_in(window, async move |this, cx| {
             let result = written.await;
+            file.saving.set(false);
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
-                    window.close_dialog(cx);
+                    window.close_dialog_by_id(dialog, cx);
                     window.push_notification(Notification::success(t(Msg::Saved, cx)), cx);
-                    this.refresh(window, cx);
+                    this.refresh_at(&file.spot, window, cx);
                 }
                 Err(err) => {
+                    window.refresh();
                     let text = t(file_error(&err), cx);
                     window.push_notification(Notification::error(text), cx);
                 }
@@ -911,14 +994,11 @@ impl Browser {
         let any = !self.selected.is_empty() && !self.path.is_empty();
         let single = self.single();
         let mode = single.is_some_and(|entry| entry.metadata.permissions.is_some());
-        let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.open_row(this.cursor, window, cx);
-        };
         menu.item(item(
             Msg::Open,
             IconName::FolderOpen,
             single.is_some(),
-            open,
+            Self::open_selected,
         ))
         .item(item(
             Msg::FilesSend,
@@ -970,7 +1050,7 @@ impl Browser {
                         })
                 };
                 let local = entry(t(Msg::ThisComputer, cx), IconName::HardDrive, Source::Local);
-                let hosts = data(cx).hosts.iter().map(|host| {
+                let hosts = data(cx).ssh_hosts().map(|host| {
                     let name = host.name().to_owned().into();
                     entry(name, IconName::Server, Source::Host(host.id))
                 });
@@ -1019,8 +1099,7 @@ impl Browser {
                                 .selected(self.show_hidden)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_hidden = !this.show_hidden;
-                                    this.arrange();
-                                    cx.notify();
+                                    this.rearrange(cx);
                                 })),
                         )
                     }),
@@ -1073,8 +1152,7 @@ impl Browser {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let same = this.sort.0 == column;
                     this.sort = (column, !same || !this.sort.1);
-                    this.arrange();
-                    cx.notify();
+                    this.rearrange(cx);
                 }))
         };
         h_flex()
@@ -1284,7 +1362,7 @@ impl Browser {
 
     /// The hosts to choose from, for a side that shows nothing yet.
     fn render_choice(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hosts = data(cx).hosts.iter();
+        let hosts = data(cx).ssh_hosts();
         let hosts: Vec<_> = hosts.map(|h| (h.id, h.name().to_owned())).collect();
         let hint = if hosts.is_empty() {
             Msg::HostsEmptyTitle
@@ -1325,9 +1403,10 @@ impl Browser {
 struct OpenFile {
     name: String,
     path: String,
-    place: Place,
+    spot: Spot,
     before: Version,
     windows_lines: bool,
+    saving: Cell<bool>,
 }
 
 /// Tells whether somebody else has changed a file.

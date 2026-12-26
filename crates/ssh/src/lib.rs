@@ -112,6 +112,8 @@ pub struct Target {
     pub jumps: Vec<Hop>,
     /// Applied before the first SSH server. Further hops travel inside SSH.
     pub proxy: Option<Proxy>,
+    /// For files and port forwards, which send more at once than terminals.
+    pub bulk: bool,
 }
 
 impl Target {
@@ -124,6 +126,7 @@ impl Target {
             connect_timeout: Duration::from_secs(15),
             jumps: Vec::new(),
             proxy: None,
+            bulk: false,
         }
     }
 }

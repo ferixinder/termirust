@@ -7,8 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use termirust_vault::{
     Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
-    KnownHost, KnownHostId, Proxy, ProxyId, ProxyKind, Secret, Settings, Snippet, SnippetId,
-    SshKey,
+    KnownHost, KnownHostId, Protocol, Proxy, ProxyId, ProxyKind, Secret, Settings, Snippet,
+    SnippetId, SshKey,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -217,6 +217,7 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
     }
 
     let hosts = table("hosts");
+    let telnet_configs = table("telnet_configs");
     let tags = table("tags");
     let mut tags_of: HashMap<Uuid, Vec<String>> = HashMap::new();
     for link in table("tag_hosts").rows {
@@ -229,8 +230,12 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
     }
     for row in &hosts.rows {
         let config = source.configs.find(row.fields.get("ssh_config"));
-        if config.is_none() && matches!(row.fields.get("telnet_config"), Some(Value::Object(_))) {
-            out.skipped.telnet_hosts += 1;
+        let uses_telnet =
+            config.is_none() && matches!(row.fields.get("telnet_config"), Some(Value::Object(_)));
+        let telnet = telnet_configs.find(row.fields.get("telnet_config"));
+        // Without its settings the port would only be a guess.
+        if uses_telnet && telnet.is_none() {
+            out.skipped.unreadable += 1;
             continue;
         }
         let group = source.groups.find(row.fields.get("group"));
@@ -244,14 +249,23 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
             let mut tags = tags_of.remove(&hosts.uuid(row)).unwrap_or_default();
             tags.sort();
             tags.dedup();
+            let mut settings =
+                source.settings(config, &chain, uuid("host login", row), &mut extra)?;
+            let protocol = if uses_telnet {
+                settings.port = telnet.and_then(|config| port(config, "port"));
+                Protocol::Telnet
+            } else {
+                Protocol::Ssh
+            };
             Ok(Some(Host {
                 id: HostId::from_uuid(hosts.uuid(row)),
                 label: source.text(row, "label")?,
                 address: expand_ipv4(address),
+                protocol,
                 group: group.map(|g| GroupId::from_uuid(source.groups.uuid(g))),
                 tags,
                 notes: String::new(),
-                settings: source.settings(config, &chain, uuid("host login", row), &mut extra)?,
+                settings,
             }))
         })();
         keep(&mut out.hosts, &mut out.skipped.unreadable, host)?;
@@ -652,8 +666,10 @@ mod tests {
                     row! { local_id: 77, address: "3221226008", label: "ip", ssh_config: row! { local_id: 1003 } },
                     row! { id: 3, address: "switch", label: "", telnet_config: to(1) },
                     row! { id: 4, address: "", label: "no address" },
+                    row! { id: 5, address: "gone", label: "", telnet_config: to(2) },
                 ],
             ),
+            ("telnet_configs", vec![row! { id: 1, port: 2323 }]),
             (
                 "ssh_configs",
                 vec![
@@ -734,10 +750,14 @@ mod tests {
     #[test]
     fn everything_is_connected_the_way_termius_shows_it() {
         let import = import(&profile(), KEY).expect("imports");
-        assert_eq!(import.skipped.telnet_hosts, 1);
+        let switch = import.hosts.iter().find(|h| h.address == "switch");
+        let switch = switch.expect("switch");
+        assert_eq!(switch.protocol, Protocol::Telnet);
+        assert_eq!(switch.settings.port, Some(2323));
         assert_eq!(import.skipped.known_hosts, 2);
-        // The host without an address and the key without a private part.
-        assert_eq!(import.skipped.unreadable, 2);
+        // The host without an address, the key without a private part and the Telnet host
+        // without settings.
+        assert_eq!(import.skipped.unreadable, 3);
 
         let identity = |id: Option<IdentityId>| {
             let identity = import.identities.iter().find(|i| Some(i.id) == id);
@@ -747,7 +767,7 @@ mod tests {
             let host = import.hosts.iter().find(|h| h.address == address);
             host.expect("host")
         });
-        assert_eq!(import.hosts.len(), 2);
+        assert_eq!(import.hosts.len(), 3);
         assert_eq!(web.name(), "web.example");
         assert_eq!(web.tags, ["prod"]);
 
@@ -855,7 +875,7 @@ mod tests {
         };
         let added = import(&profile(), KEY).and_then(|i| Ok(i.save(&vault)?));
         let added = added.expect("saved");
-        assert_eq!((added.hosts, added.groups, added.keys), (2, 2, 1));
+        assert_eq!((added.hosts, added.groups, added.keys), (3, 2, 1));
 
         let mut host = vault.list::<Host>().expect("hosts").remove(0);
         host.label = "renamed".into();

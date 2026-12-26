@@ -8360,6 +8360,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "termirust-console",
  "termirust-files",
  "termirust-i18n",
  "termirust-import",
@@ -8429,6 +8430,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
+ "bytes",
  "hmac",
  "rand 0.10.5",
  "russh",
