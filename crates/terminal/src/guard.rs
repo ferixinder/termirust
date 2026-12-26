@@ -128,6 +128,7 @@ pub(crate) fn repair<T: EventListener>(term: &mut Term<T>) {
 
 /// Copies the selected text.
 pub(crate) fn copy<T: EventListener>(term: &mut Term<T>) -> Option<String> {
+    term.selection.as_ref()?;
     repair(term);
     let end = term.selection.as_ref()?.to_range(term)?.end;
     let cell = term.grid()[end].clone();
@@ -151,7 +152,7 @@ pub(crate) fn copy<T: EventListener>(term: &mut Term<T>) -> Option<String> {
 /// The side of the program's requests that the emulator cannot handle itself.
 pub(crate) trait Replies {
     /// The program starts to change the screen and wants the current one to stay visible.
-    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> Frame);
+    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> (Frame, Option<String>));
     fn update_ended(&self);
     fn color(&self, index: usize) -> Rgb;
     fn reply(&self, text: String);
@@ -257,10 +258,8 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
         if mode == NamedPrivateMode::SyncUpdate.into() {
             let term = &mut *self.term;
             self.replies.update_started(|palette| {
-                if term.selection.is_some() {
-                    repair(term);
-                }
-                frame::build(term, palette)
+                let selected = copy(term);
+                (frame::build(term, palette), selected)
             });
         }
         self.term.set_private_mode(mode);

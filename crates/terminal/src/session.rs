@@ -25,9 +25,10 @@ const OUTPUT_QUEUE: usize = 16;
 const READ_BUFFER: usize = 64 * 1024;
 /// How long parsing may keep others from using the emulator.
 const MAX_HOLD: Duration = Duration::from_millis(1);
-/// How much output is parsed between two looks at the clock. A few bytes can rewrite the
-/// whole screen, so this has to be small.
+/// The most bytes and escape sequences that are parsed between two looks at the clock. One
+/// sequence can rewrite the whole screen.
 const PARSE_STEP: usize = 128;
+const STEP_ESCAPES: usize = 4;
 /// How long a program can keep an unfinished screen from being shown.
 const MAX_UPDATE: Duration = Duration::from_millis(150);
 /// Input waiting to be sent, above which queries from the program stay unanswered. A
@@ -123,8 +124,14 @@ struct Shared {
     input: mpsc::Sender<Vec<u8>>,
     /// Bytes in `input`.
     unsent: Arc<AtomicUsize>,
-    /// What to show while the program is in the middle of an update, and until when.
-    held: Mutex<Option<(Instant, Frame)>>,
+    held: Mutex<Option<Held>>,
+}
+
+/// What to show and copy while the program is in the middle of an update.
+struct Held {
+    until: Instant,
+    frame: Frame,
+    selected: Option<String>,
 }
 
 impl Shared {
@@ -161,11 +168,16 @@ impl Replies for Shared {
         self.palette.read().indexed(index)
     }
 
-    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> Frame) {
+    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> (Frame, Option<String>)) {
         let mut held = self.held.lock();
         // Starting again does not extend an update, or it could go on forever.
         if held.is_none() {
-            *held = Some((Instant::now() + MAX_UPDATE, snapshot(&self.palette.read())));
+            let (frame, selected) = snapshot(&self.palette.read());
+            *held = Some(Held {
+                until: Instant::now() + MAX_UPDATE,
+                frame,
+                selected,
+            });
         }
     }
 
@@ -335,7 +347,7 @@ impl Session {
         {
             let mut held = self.shared.held.lock();
             match &*held {
-                Some((until, frame)) if Instant::now() < *until => return frame.clone(),
+                Some(held) if Instant::now() < held.until => return held.frame.clone(),
                 _ => *held = None,
             }
         }
@@ -435,6 +447,7 @@ impl Session {
             SelectionKind::Line => SelectionType::Lines,
         };
         term.selection = Some(Selection::new(kind, point, side(right_half)));
+        self.shared.update_ended();
     }
 
     pub fn update_selection(&self, line: usize, column: usize, right_half: bool) {
@@ -442,12 +455,19 @@ impl Session {
         let point = clamp_point(&term, line, column);
         if let Some(selection) = term.selection.as_mut() {
             selection.update(point, side(right_half));
+            self.shared.update_ended();
         }
     }
 
     pub fn selected_text(&self) -> Option<String> {
         let mut term = self.term.lock();
-        guard::copy(&mut term).filter(|s| !s.is_empty())
+        let held = self.shared.held.lock();
+        let selected = match &*held {
+            // The same text that is on the screen.
+            Some(held) if Instant::now() < held.until => held.selected.clone(),
+            _ => guard::copy(&mut term),
+        };
+        selected.filter(|s| !s.is_empty())
     }
 }
 
@@ -473,7 +493,7 @@ fn parse_loop(
     loop {
         let Some(until) = shared
             .upgrade()
-            .map(|shared| shared.held.lock().as_ref().map(|(until, _)| *until))
+            .map(|shared| shared.held.lock().as_ref().map(|held| held.until))
         else {
             return;
         };
@@ -493,7 +513,7 @@ fn parse_loop(
             let start = Instant::now();
             let mut handler = Guarded::new(&mut *term, &*shared, PARSE_STEP);
             while !rest.is_empty() && start.elapsed() < MAX_HOLD {
-                let (step, next) = rest.split_at(rest.len().min(PARSE_STEP));
+                let (step, next) = rest.split_at(step_len(rest));
                 handler.start_step();
                 parser.advance(&mut handler, step);
                 rest = next;
@@ -515,6 +535,26 @@ fn parse_loop(
         }
         shared.wake();
     }
+}
+
+/// How much of `bytes` to parse at once.
+fn step_len(bytes: &[u8]) -> usize {
+    let mut escapes = 0;
+    let mut previous = 0u8;
+    for (i, &byte) in bytes.iter().take(PARSE_STEP).enumerate() {
+        if byte == 0x1b {
+            escapes += 1;
+            if escapes > STEP_ESCAPES {
+                return i;
+            }
+        }
+        // The end of a repetition. The limit on it must not affect what comes next.
+        if byte == b'b' && previous.is_ascii_digit() {
+            return i + 1;
+        }
+        previous = byte;
+    }
+    bytes.len().min(PARSE_STEP)
 }
 
 /// Keeps the parser from collecting synchronized updates to parse them in one go.
@@ -659,6 +699,15 @@ mod tests {
     }
 
     #[test]
+    fn copying_during_an_update_gives_the_visible_text() {
+        let h = harness();
+        h.feed("shown");
+        h.session.start_selection(SelectionKind::Word, 0, 1, false);
+        h.feed("\x1b[?2026h\rother");
+        assert_eq!(h.session.selected_text().as_deref(), Some("shown"));
+    }
+
+    #[test]
     fn word_selection_returns_the_word() {
         let h = harness();
         h.feed("hello world");
@@ -741,7 +790,10 @@ mod tests {
     #[test]
     fn text_after_many_repetitions_is_kept() {
         let h = harness();
-        let frame = h.feed("x\x1b[65535b\x1b[65535b\x1b[65535b\x1b[65535b\r\nfooter");
+        // Four full lines and three more characters.
+        let frame = h.feed("\x1b[20Gx\x1b[65535b\rxxx");
+        assert_eq!(frame.cursor.map(|c| c.column), Some(3));
+        let frame = h.feed("\x1bcx\x1b[65535b\x1b[65535b\x1b[65535b\x1b[65535b\r\nfooter");
         let last = frame.runs.last().expect("text");
         assert_eq!((last.line, last.text.trim()), (3, "footer"));
     }
