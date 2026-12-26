@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 termirust-i18n = { path = "crates/i18n" }
 termirust-terminal = { path = "crates/terminal" }
+termirust-vault = { path = "crates/vault" }
 
 # GPUI is pre-1.0: gpui-kit pins the matching GPUI release, so pin the kit exactly.
 gpui-kit = "=1.1.0"
