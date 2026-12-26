@@ -10,11 +10,13 @@
 
 mod crypto;
 mod device;
+mod log;
 mod model;
 mod secret;
 mod store;
 
 pub use device::{DeviceKeys, OsKeychain};
+pub use log::{LogContent, LogWriter};
 pub use model::*;
 pub use secret::Secret;
 pub use store::{LockedVault, Opened, Vault, Writer};

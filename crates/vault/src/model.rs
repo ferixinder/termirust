@@ -68,6 +68,7 @@ ids! {
     ProxyId for Proxy = 6,
     ForwardId for Forward = 7,
     SnippetId for Snippet = 8,
+    LogId for SessionLog = 9,
 }
 
 /// Connection settings of a host or a group. `None` means "inherit from the group above".
@@ -84,6 +85,9 @@ pub struct Settings {
     pub legacy_algorithms: Option<bool>,
     pub keepalive_seconds: Option<u32>,
     pub startup_snippet: Option<SnippetId>,
+    /// Records what sessions show. The output can contain secrets, so this is off unless
+    /// the user turns it on.
+    pub log_sessions: Option<bool>,
     /// Added to the ones from the groups above; the closest value of a name wins.
     pub environment: Vec<(String, String)>,
 }
@@ -231,6 +235,18 @@ pub struct Snippet {
     pub script: String,
 }
 
+/// A recorded session. Its output is in a file of its own.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLog {
+    pub id: LogId,
+    pub host: HostId,
+    /// The host's name at that time. The log outlives the host.
+    pub name: String,
+    /// Seconds since 1970.
+    pub started: u64,
+    pub(crate) key: Secret,
+}
+
 /// The groups of a host from the closest one up to the root.
 pub fn group_chain<'a>(
     group: Option<GroupId>,
@@ -271,6 +287,7 @@ impl Settings {
             merged.legacy_algorithms = merged.legacy_algorithms.or(from.legacy_algorithms);
             merged.keepalive_seconds = merged.keepalive_seconds.or(from.keepalive_seconds);
             merged.startup_snippet = merged.startup_snippet.or(from.startup_snippet);
+            merged.log_sessions = merged.log_sessions.or(from.log_sessions);
             for (name, value) in &from.environment {
                 if !merged.environment.iter().any(|(n, _)| n == name) {
                     merged.environment.push((name.clone(), value.clone()));
