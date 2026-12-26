@@ -10,12 +10,15 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
+use termirust_files::Policy;
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Host, HostId, Identity, IdentityId, KnownHost,
     KnownHostId, Result, Secret, Settings, Snippet, SnippetId, Writer,
 };
 use zeroize::Zeroizing;
 
+use crate::files_view::FilesView;
+use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::Server;
 use crate::workspace::Workspace;
@@ -544,4 +547,54 @@ fn locking_ends_what_is_still_connecting(cx: &mut TestAppContext) {
         window.dispatch_action(Box::new(workspace::SplitRight), cx)
     });
     assert_eq!(window.tabs(cx), 0);
+}
+
+#[gpui_kit::test]
+fn files_are_copied_and_conflicts_answered(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let from = window.dir.path().join("from");
+    let to = window.dir.path().join("to");
+    for dir in [&from, &to] {
+        std::fs::create_dir(dir).expect("directory");
+    }
+    std::fs::write(from.join("a.txt"), "new").expect("file");
+    std::fs::write(to.join("a.txt"), "other").expect("file");
+
+    let mut view = None;
+    window.act(cx, |window, cx| {
+        view = Some(cx.new(|cx| FilesView::new(Some(Source::Local), window, cx)));
+    });
+    let view = view.expect("view");
+    let sides = cx.read(|cx| view.read(cx).browsers().clone());
+    let show = |side: usize, path: &std::path::Path, cx: &mut TestAppContext| {
+        let browser = sides[side].clone();
+        let path = path.to_str().expect("path").to_owned();
+        let wanted = path.clone();
+        window.act(cx, |window, cx| {
+            browser.update(cx, |this, cx| this.go(Some(path), false, window, cx));
+        });
+        window.wait("directory", cx, |cx| {
+            let location = cx.read(|cx| browser.read(cx).location());
+            location.is_some_and(|(_, path)| path == wanted)
+        });
+    };
+    show(0, &from, cx);
+    show(1, &to, cx);
+    window.act(cx, |_, cx| {
+        sides[0].update(cx, |this, cx| {
+            this.select_all(cx);
+            this.send(cx);
+        });
+    });
+    window.wait("question", cx, |cx| cx.read(|cx| view.read(cx).asks()));
+    let text = |name: &str| std::fs::read_to_string(to.join(name)).ok();
+    assert_eq!(text("a.txt").as_deref(), Some("other"));
+    window.act(cx, |_, cx| {
+        view.update(cx, |this, cx| this.answer_first(Policy::Rename, cx));
+    });
+    window.wait("second file", cx, |_| {
+        text("a (2).txt").as_deref() == Some("new")
+    });
+    assert_eq!(text("a.txt").as_deref(), Some("other"));
 }

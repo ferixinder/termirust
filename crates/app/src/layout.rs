@@ -3,6 +3,7 @@
 use gpui::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui::*;
 
+#[derive(Clone)]
 pub enum Node<T> {
     Leaf(T),
     Split {

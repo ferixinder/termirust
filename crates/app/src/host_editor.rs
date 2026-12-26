@@ -483,6 +483,13 @@ impl Render for HostEditor {
         if let (Target::Host(host), false) = (&self.target, self.is_new) {
             let id = host.id;
             buttons.push(
+                Button::new("files")
+                    .outline()
+                    .label(t(Msg::Files, cx))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Files(id))))
+                    .into_any_element(),
+            );
+            buttons.push(
                 Button::new("connect")
                     .outline()
                     .label(t(Msg::Connect, cx))

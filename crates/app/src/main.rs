@@ -1,14 +1,17 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Otherwise Windows opens a console next to the app.
+#![windows_subsystem = "windows"]
 
 // The macros re-exported by gpui-kit refer to the framework as `gpui`.
 extern crate gpui_kit as gpui;
 
 mod assets;
+mod browser;
 mod connect;
 mod credential_editors;
 mod dial;
 mod editor;
 mod explorer;
+mod files_view;
 mod form;
 mod host_editor;
 mod i18n;

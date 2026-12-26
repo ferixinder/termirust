@@ -30,6 +30,8 @@ pub enum EditorEvent {
     Saved(Item),
     Closed,
     Connect(HostId),
+    /// Shows the files of a host.
+    Files(HostId),
     /// Types a snippet into the terminal used last.
     Run(SnippetId),
 }

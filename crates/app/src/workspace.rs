@@ -17,6 +17,7 @@ use termirust_vault::{HostId, SnippetId};
 use crate::credential_editors::{IdentityEditor, KeyEditor, KnownHostView, SnippetEditor};
 use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
+use crate::files_view::FilesView;
 use crate::host_editor::HostEditor;
 use crate::i18n::{i18n, t};
 use crate::layout::Node;
@@ -106,13 +107,38 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// One or more terminals next to each other.
 struct Tab {
     id: usize,
+    content: Content,
+}
+
+enum Content {
+    Terminals(Terminals),
+    Files(Entity<FilesView>),
+}
+
+/// One or more terminals next to each other.
+struct Terminals {
     root: Node<Entity<Pane>>,
     focused: Entity<Pane>,
     /// Whether everything typed goes to all terminals.
     broadcast: bool,
+}
+
+impl Tab {
+    fn terminals(&self) -> Option<&Terminals> {
+        match &self.content {
+            Content::Terminals(terminals) => Some(terminals),
+            Content::Files(_) => None,
+        }
+    }
+
+    fn terminals_mut(&mut self) -> Option<&mut Terminals> {
+        match &mut self.content {
+            Content::Terminals(terminals) => Some(terminals),
+            Content::Files(_) => None,
+        }
+    }
 }
 
 /// The page of the selected entry.
@@ -129,6 +155,7 @@ enum Choice {
     Run(SnippetId),
     New(New),
     Terminal,
+    Files,
     Settings,
     Import,
     Lock,
@@ -336,6 +363,7 @@ impl Workspace {
                     }
                 }
                 EditorEvent::Connect(host) => this.connect(host, window, cx),
+                EditorEvent::Files(host) => this.open_files(Some(host), window, cx),
                 EditorEvent::Run(snippet) => this.run_snippet(snippet, window, cx),
             }
             cx.notify();
@@ -446,6 +474,7 @@ impl Workspace {
             command(Msg::TabNewTerminal, IconName::SquareTerminal),
             Choice::Terminal,
         ));
+        entries.push((command(Msg::Files, IconName::FolderTree), Choice::Files));
         for snippet in &data(cx).snippets {
             let item = CommandItem::new()
                 .label(snippet.label.clone())
@@ -501,6 +530,7 @@ impl Workspace {
             Choice::Run(snippet) => self.run_snippet(snippet, window, cx),
             Choice::New(new) => self.create(new, window, cx),
             Choice::Terminal => self.new_terminal(window, cx),
+            Choice::Files => self.open_files(None, window, cx),
             Choice::Settings => self.open_settings(window, cx),
             Choice::Import => self.import_termius(window, cx),
             Choice::Lock => {
@@ -521,13 +551,32 @@ impl Workspace {
             return;
         }
         let pane = self.new_pane(source, window, cx);
-        let id = self.new_id();
-        self.tabs.push(Tab {
-            id,
+        let terminals = Terminals {
             root: Node::Leaf(pane.clone()),
             focused: pane,
             broadcast: false,
-        });
+        };
+        self.push_tab(Content::Terminals(terminals), window, cx);
+    }
+
+    /// Shows this computer next to a host, or next to nothing yet.
+    pub fn open_files(
+        &mut self,
+        host: Option<HostId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let files = cx.new(|cx| FilesView::new(host.map(Source::Host), window, cx));
+        cx.observe(&files, |_, _, cx| cx.notify()).detach();
+        self.push_tab(Content::Files(files), window, cx);
+    }
+
+    fn push_tab(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.new_id();
+        self.tabs.push(Tab { id, content });
         self.activate(Some(id), window, cx);
     }
 
@@ -553,8 +602,8 @@ impl Workspace {
     }
 
     fn on_typed(&mut self, from: &Entity<Pane>, typed: &Typed, cx: &mut Context<Self>) {
-        let leaves = self.tabs.iter().filter(|tab| tab.broadcast);
-        let leaves = leaves.map(|tab| tab.root.leaves());
+        let terminals = self.tabs.iter().filter_map(Tab::terminals);
+        let leaves = terminals.filter(|t| t.broadcast).map(|t| t.root.leaves());
         let Some(panes) = leaves.into_iter().find(|panes| panes.contains(from)) else {
             return;
         };
@@ -563,38 +612,43 @@ impl Workspace {
         }
     }
 
+    fn active_terminals(&mut self) -> Option<&mut Terminals> {
+        let id = self.active?;
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
+        tab.terminals_mut()
+    }
+
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab() else {
+        let Some(terminals) = self.active_terminals() else {
             return;
         };
-        let source = tab.focused.read(cx).source();
+        let source = terminals.focused.read(cx).source();
         let pane = self.new_pane(source, window, cx);
         let split_id = self.new_id();
-        let active = self.active;
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) {
-            tab.root.split(&tab.focused, pane.clone(), axis, split_id);
-            tab.focused = pane;
+        if let Some(terminals) = self.active_terminals() {
+            let focused = &terminals.focused;
+            terminals.root.split(focused, pane.clone(), axis, split_id);
+            terminals.focused = pane;
         }
-        self.activate(active, window, cx);
+        self.activate(self.active, window, cx);
     }
 
     fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.active;
-        let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) else {
+        let Some(terminals) = self.active_terminals() else {
             return;
         };
-        let panes = tab.root.leaves();
-        let index = panes.iter().position(|pane| *pane == tab.focused);
+        let panes = terminals.root.leaves();
+        let index = panes.iter().position(|pane| *pane == terminals.focused);
         let next = index.map_or(0, |index| (index + 1) % panes.len());
-        tab.focused = panes[next].clone();
-        self.activate(active, window, cx);
+        terminals.focused = panes[next].clone();
+        self.activate(self.active, window, cx);
     }
 
     fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
-        let active = self.active;
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) {
+        if let Some(terminals) = self.active_terminals() {
             // Meaningless, and surprising after the next split.
-            tab.broadcast = !tab.broadcast && matches!(tab.root, Node::Split { .. });
+            let is_split = matches!(terminals.root, Node::Split { .. });
+            terminals.broadcast = !terminals.broadcast && is_split;
             cx.notify();
         }
     }
@@ -602,14 +656,14 @@ impl Workspace {
     /// Runs a snippet in the terminal that was used last and shows it.
     fn run_snippet(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
         let script = data(cx).snippet(id).map(|snippet| snippet.script.clone());
-        let tab = self
-            .last
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
-        let (Some(script), Some(tab)) = (script, tab) else {
+        let last = self.last.and_then(|id| {
+            let tab = self.tabs.iter().find(|tab| tab.id == id)?;
+            Some((id, tab.terminals()?.focused.clone()))
+        });
+        let (Some(script), Some((id, pane))) = (script, last) else {
             window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
             return;
         };
-        let (id, pane) = (tab.id, tab.focused.clone());
         if pane.update(cx, |pane, cx| pane.run_script(&script, cx)) {
             self.activate(Some(id), window, cx);
         } else {
@@ -622,8 +676,9 @@ impl Workspace {
         self.last = id.or(self.last);
         // The password field keeps the focus while the vault is locked.
         if self.unlock.is_none() {
-            match self.active_tab() {
-                Some(tab) => tab.focused.focus_handle(cx).focus(window, cx),
+            match self.active_tab().map(|tab| &tab.content) {
+                Some(Content::Terminals(t)) => t.focused.focus_handle(cx).focus(window, cx),
+                Some(Content::Files(files)) => files.focus_handle(cx).focus(window, cx),
                 None => self.focus.focus(window, cx),
             }
         }
@@ -632,34 +687,29 @@ impl Workspace {
 
     /// Closes one terminal, and the tab with the last one.
     fn close_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self
-            .tabs
-            .iter()
-            .position(|t| t.root.leaves().contains(pane));
-        let Some(index) = index else {
+        let split_id = self.new_id();
+        let found = self.tabs.iter_mut().find_map(|tab| {
+            let id = tab.id;
+            let terminals = tab.terminals_mut()?;
+            terminals
+                .root
+                .leaves()
+                .contains(pane)
+                .then_some((id, terminals))
+        });
+        let Some((id, terminals)) = found else {
             return;
         };
-        let split_id = self.new_id();
-        let tab = self.tabs.remove(index);
-        let Some(root) = tab.root.without(pane, split_id) else {
-            return self.after_close(tab.id, index, window, cx);
+        let Some(root) = terminals.root.clone().without(pane, split_id) else {
+            return self.close_tab(id, window, cx);
         };
         let panes = root.leaves();
-        let focused = if panes.contains(&tab.focused) {
-            tab.focused
-        } else {
-            panes[0].clone()
-        };
-        self.tabs.insert(
-            index,
-            Tab {
-                id: tab.id,
-                broadcast: tab.broadcast && panes.len() > 1,
-                root,
-                focused,
-            },
-        );
-        if self.active == Some(tab.id) {
+        terminals.root = root;
+        terminals.broadcast &= panes.len() > 1;
+        if !panes.contains(&terminals.focused) {
+            terminals.focused = panes[0].clone();
+        }
+        if self.active == Some(id) {
             self.activate(self.active, window, cx);
         }
         cx.notify();
@@ -696,7 +746,8 @@ impl Workspace {
 
     #[cfg(test)]
     pub fn shell_count(&self, cx: &App) -> usize {
-        let panes = self.tabs.iter().flat_map(|tab| tab.root.leaves());
+        let terminals = self.tabs.iter().filter_map(Tab::terminals);
+        let panes = terminals.flat_map(|terminals| terminals.root.leaves());
         panes.filter(|pane| pane.read(cx).is_running()).count()
     }
 
@@ -736,11 +787,19 @@ impl Workspace {
                     ),
                 )
                 .child(div().flex_1())
-                .children(self.active_tab().map(|tab| self.render_tab_tools(tab, cx))),
+                .children(
+                    self.active_tab()
+                        .and_then(Tab::terminals)
+                        .map(|terminals| self.render_tab_tools(terminals, cx)),
+                ),
         )
     }
 
-    fn render_tab_tools(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_tools(
+        &self,
+        terminals: &Terminals,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let tool = |id, icon, msg, action: &dyn Action| {
             Button::new(id)
                 .ghost()
@@ -761,7 +820,7 @@ impl Workspace {
             Msg::Broadcast,
             &ToggleBroadcast,
         );
-        let is_split = matches!(tab.root, Node::Split { .. });
+        let is_split = matches!(terminals.root, Node::Split { .. });
         h_flex()
             // Without this the title bar would start moving the window.
             .occlude()
@@ -771,7 +830,7 @@ impl Workspace {
             .when(is_split, |this| {
                 this.child(
                     broadcast
-                        .selected(tab.broadcast)
+                        .selected(terminals.broadcast)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_broadcast(cx))),
                 )
             })
@@ -785,16 +844,20 @@ impl Workspace {
 
     /// The terminals of a tab. With several of them a line on top marks the one in use, or
     /// all of them while they receive the same input.
-    fn render_terminals(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
-        let Node::Split { .. } = tab.root else {
-            return tab.focused.clone().into_any_element();
+    fn render_terminals(
+        &self,
+        tab_id: usize,
+        terminals: &Terminals,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Node::Split { .. } = terminals.root else {
+            return terminals.focused.clone().into_any_element();
         };
         let theme = cx.theme();
         let (focus_color, broadcast_color) = (theme.primary, theme.warning);
-        let tab_id = tab.id;
         let this = cx.weak_entity();
-        tab.root.render(&|pane: &Entity<Pane>| {
-            let color = match (tab.broadcast, *pane == tab.focused) {
+        terminals.root.render(&|pane: &Entity<Pane>| {
+            let color = match (terminals.broadcast, *pane == terminals.focused) {
                 (true, _) => broadcast_color,
                 (false, true) => focus_color,
                 (false, false) => transparent_black(),
@@ -806,8 +869,9 @@ impl Workspace {
                 .border_color(color)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            tab.focused = target.clone();
+                        let tab = this.tabs.iter_mut().find(|t| t.id == tab_id);
+                        if let Some(terminals) = tab.and_then(Tab::terminals_mut) {
+                            terminals.focused = target.clone();
                             cx.notify();
                         }
                     });
@@ -819,8 +883,13 @@ impl Workspace {
 
     fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = tab.id;
-        let pane = tab.focused.read(cx);
-        let (title, icon) = (pane.title(cx), pane.icon());
+        let (title, icon) = match &tab.content {
+            Content::Terminals(terminals) => {
+                let pane = terminals.focused.read(cx);
+                (pane.title(cx), pane.icon())
+            }
+            Content::Files(files) => (files.read(cx).title(cx), IconName::FolderTree),
+        };
         let active = self.active == Some(id);
         let theme = cx.theme();
         let hover = theme.accent;
@@ -906,7 +975,10 @@ impl Workspace {
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(tab) = self.active_tab() {
-            return self.render_terminals(tab, cx);
+            return match &tab.content {
+                Content::Terminals(terminals) => self.render_terminals(tab.id, terminals, cx),
+                Content::Files(files) => files.clone().into_any_element(),
+            };
         }
         if let Some(detail) = &self.detail {
             return detail.view.clone().into_any_element();
@@ -943,6 +1015,15 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_terminal(window, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("start-files")
+                            .outline()
+                            .icon(IconName::FolderTree)
+                            .label(t(Msg::Files, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_files(None, window, cx);
+                            })),
                     ),
             )
             .into_any_element()
@@ -956,9 +1037,13 @@ impl Workspace {
                 this.new_terminal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(tab) = this.active_tab() {
-                    let pane = tab.focused.clone();
-                    this.close_pane(&pane, window, cx);
+                let Some(tab) = this.active_tab() else {
+                    return;
+                };
+                let id = tab.id;
+                match tab.terminals().map(|terminals| terminals.focused.clone()) {
+                    Some(pane) => this.close_pane(&pane, window, cx),
+                    None => this.close_tab(id, window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {

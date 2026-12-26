@@ -209,3 +209,56 @@ log-failed = The session cannot be recorded
 log-full = The log has reached its size limit.
 log-stopped = This session is no longer being recorded
 missing-entry = Deleted entry
+
+files = Files
+this-computer = This computer
+files-choose = Choose a host
+open = Open
+ok = OK
+files-send = Copy to the other side
+files-new-folder = New folder
+files-rename = Rename
+files-permissions = Permissions
+files-invalid-permissions = Enter the permissions as an octal number, for example 644.
+files-hidden = Show hidden files
+files-up = Parent folder
+files-refresh = Refresh
+files-path = Path
+files-size = Size
+files-modified = Modified
+files-empty = This folder is empty.
+files-count = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+files-delete-question = { $count ->
+    [one] Delete { $count } item for good?
+   *[other] Delete { $count } items for good?
+}
+files-disconnected = The connection was lost.
+files-missing = The file or folder does not exist.
+files-denied = Permission denied.
+files-exists = Something with this name already exists.
+files-invalid-name = This name cannot be used.
+files-too-large = This is too large.
+files-wrong-kind = This is not a regular file or folder.
+files-changed = The file was changed by someone else in the meantime.
+files-attributes = The time or the permissions could not be kept.
+files-unsupported = The server or system does not support this.
+files-failed = The file operation failed.
+files-not-text = This is not a text file that can be edited here.
+copy-done = { $count ->
+    [one] { $count } file copied
+   *[other] { $count } files copied
+}
+copy-skipped = { $count } skipped
+copy-cancelled = Cancelled
+copy-failed = Failed
+copy-exists = This file already exists.
+copy-partial = A part of this file is left from an earlier attempt.
+copy-overwrite = Overwrite
+copy-keep-both = Keep both
+copy-skip = Skip
+copy-resume = Resume
+copy-for-all = For all
+files-no-sftp = The server does not offer SFTP.
