@@ -179,15 +179,15 @@ impl Vault {
     }
 
     /// Runs several changes as one: either all of them are stored or none.
-    pub fn write(&self, change: impl FnOnce(&Writer<'_>) -> Result<()>) -> Result<()> {
+    pub fn write<R>(&self, change: impl FnOnce(&Writer<'_>) -> Result<R>) -> Result<R> {
         let mut db = self.inner.db.lock();
         let tx = db.transaction()?;
-        change(&Writer {
+        let result = change(&Writer {
             vault: self,
             tx: &tx,
         })?;
         tx.commit()?;
-        Ok(())
+        Ok(result)
     }
 
     fn decrypt<T: Record>(
@@ -227,6 +227,18 @@ impl Writer<'_> {
         let context = self.vault.context(T::KIND, id.as_bytes(), revision, now);
         let data = self.vault.key.seal(&to_json(record)?, &context)?;
         self.store(id, T::KIND, revision, now, Some(data))
+    }
+
+    /// Adds a record unless one with its id exists. Returns whether it was added.
+    pub fn add<T: Record>(&self, record: &T) -> Result<bool> {
+        let exists = self
+            .tx
+            .prepare_cached("SELECT 1 FROM records WHERE id = ?1 AND data IS NOT NULL")?
+            .exists([record.uuid().as_bytes()])?;
+        if !exists {
+            self.put(record)?;
+        }
+        Ok(!exists)
     }
 
     /// Keeps an empty row, so that syncing can tell other devices about the deletion.
@@ -475,6 +487,19 @@ mod tests {
     }
 
     #[test]
+    fn adding_does_not_replace_but_restores() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        let mut a = host("a");
+        assert!(vault.write(|w| w.add(&a)).expect("stored"));
+        a.label = "b".into();
+        assert!(!vault.write(|w| w.add(&a)).expect("skipped"));
+        assert_eq!(vault.list::<Host>().expect("list")[0].label, "a");
+        vault.delete::<Host>(a.id.uuid()).expect("deleted");
+        assert!(vault.write(|w| w.add(&a)).expect("stored"));
+    }
+
+    #[test]
     fn file_contains_no_plaintext() {
         let f = Fixture::new();
         let vault = f.unlocked();
@@ -500,7 +525,7 @@ mod tests {
     fn failed_changes_leave_nothing_behind() {
         let f = Fixture::new();
         let vault = f.unlocked();
-        let result = vault.write(|w| {
+        let result: Result<()> = vault.write(|w| {
             w.put(&host("a"))?;
             Err(Error::NotFound)
         });
