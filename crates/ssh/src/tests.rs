@@ -582,6 +582,58 @@ async fn encrypted_key_and_wrong_passphrase() {
         .expect("prompted passphrase");
 }
 
+/// The public test key of the ssh-key crate, written by puttygen with CRLF line ends.
+#[tokio::test]
+async fn putty_keys() {
+    let public = "AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti";
+    let key = PublicKey::from_openssh(&format!("ssh-ed25519 {public}")).expect("public key");
+    let plain = "PuTTY-User-Key-File-3: ssh-ed25519
+Encryption: none
+Comment: user@example.com
+Public-Lines: 2
+AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF
+Sqti
+Private-Lines: 1
+AAAAILYGwiLRDBba4WxwpNRRc0cuxhfgXGVpINJuVsCPtZHt
+Private-MAC: 94140d0344fad6aa1bf7b71e9c93db11ccac8a232f8a51e11c024869d608c82d
+";
+    let encrypted = "PuTTY-User-Key-File-3: ssh-ed25519
+Encryption: aes256-cbc
+Comment: user@example.com
+Public-Lines: 2
+AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF
+Sqti
+Key-Derivation: Argon2id
+Argon2-Memory: 8192
+Argon2-Passes: 34
+Argon2-Parallelism: 1
+Argon2-Salt: 63d1d43f7bf7700720496646a2f5ec17
+Private-Lines: 1
+DyWtExZ3dxFutnb12tIwXBC6kWdozrvP+r6faHKBGDb4+qEar9XBiC0BmGySMHUi
+Private-MAC: 52fd00d4ef47ebc506e4e709486c0c6bc0606e24fe2c6cb1b3d168f4da238a66
+";
+    let server = TestServer::start(
+        ServerState {
+            auth_key: Some(key),
+            ..ServerState::default()
+        },
+        &[MethodKind::PublicKey],
+    )
+    .await;
+    let auth = |text: &str, passphrase: Option<&str>| Auth::Key {
+        private_key: Secret::new(text.replace('\n', "\r\n")),
+        passphrase: passphrase.map(secret),
+        certificate: None,
+    };
+    login(&server, auth(plain, None)).await.expect("plain key");
+    login(&server, auth(encrypted, Some("123")))
+        .await
+        .expect("encrypted key");
+    // Asks for the passphrase, and gets a wrong one.
+    let wrong = login(&server, auth(encrypted, None)).await;
+    assert_eq!(wrong.err(), Some(Error::WrongPassphrase));
+}
+
 #[tokio::test]
 async fn openssh_user_certificate() {
     let ca = key(Algorithm::Ed25519);
