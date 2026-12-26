@@ -5,7 +5,8 @@ use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
-    Error, GroupId, HostId, IdentityId, KeyId, KnownHostId, Result, SnippetId, Writer,
+    Error, ForwardId, GroupId, HostId, IdentityId, KeyId, KnownHostId, LogId, ProxyId, Result,
+    SnippetId, Writer,
 };
 
 use crate::i18n::{i18n, t};
@@ -20,12 +21,17 @@ pub enum Item {
     Key(KeyId),
     Snippet(SnippetId),
     KnownHost(KnownHostId),
+    Forward(ForwardId),
+    Proxy(ProxyId),
+    Log(LogId),
 }
 
 pub enum EditorEvent {
     Saved(Item),
     Closed,
     Connect(HostId),
+    /// Types a snippet into the terminal used last.
+    Run(SnippetId),
 }
 
 pub trait Editor: Render + EventEmitter<EditorEvent> {
@@ -110,4 +116,41 @@ pub fn delete_button<E: Editor>(
             });
         })
         .into_any_element()
+}
+
+macro_rules! editor {
+    ($name:ident) => {
+        impl EventEmitter<EditorEvent> for $name {}
+
+        impl Editor for $name {
+            fn set_error(&mut self, error: Option<SharedString>) {
+                self.error = error;
+            }
+        }
+    };
+}
+
+pub(crate) use editor;
+
+/// A name for the heading, or the text for new records.
+pub fn heading(name: &str, is_new: bool, new: Msg, cx: &App) -> SharedString {
+    if is_new {
+        t(new, cx)
+    } else {
+        name.to_owned().into()
+    }
+}
+
+pub fn buttons<E: Editor>(
+    is_new: bool,
+    save: fn(&mut E, &mut Context<E>),
+    delete: fn(&mut E, &mut Context<E>),
+    cx: &Context<E>,
+) -> Vec<AnyElement> {
+    let mut buttons = Vec::new();
+    if !is_new {
+        buttons.push(delete_button(cx, delete));
+    }
+    buttons.push(save_button(cx, save));
+    buttons
 }

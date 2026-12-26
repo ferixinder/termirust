@@ -6,48 +6,15 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{Identity, IdentityId, KeyId, KnownHost, Secret, Snippet, SnippetId, SshKey};
 
-use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
+use crate::editor::{
+    Editor, EditorEvent, Item, buttons, commit, delete_button, editor, heading, reject,
+};
 use crate::form::{
     Choices, area, choices, chosen, field, input, page, password, password_input, row, select,
     text, textarea, value,
 };
 use crate::i18n::{i18n, t};
 use crate::store::data;
-
-macro_rules! editor {
-    ($name:ident) => {
-        impl EventEmitter<EditorEvent> for $name {}
-
-        impl Editor for $name {
-            fn set_error(&mut self, error: Option<SharedString>) {
-                self.error = error;
-            }
-        }
-    };
-}
-
-/// A name for the heading, or the text for new records.
-fn heading(name: &str, is_new: bool, new: Msg, cx: &App) -> SharedString {
-    if is_new {
-        t(new, cx)
-    } else {
-        name.to_owned().into()
-    }
-}
-
-fn buttons<E: Editor>(
-    is_new: bool,
-    save: fn(&mut E, &mut Context<E>),
-    delete: fn(&mut E, &mut Context<E>),
-    cx: &Context<E>,
-) -> Vec<AnyElement> {
-    let mut buttons = Vec::new();
-    if !is_new {
-        buttons.push(delete_button(cx, delete));
-    }
-    buttons.push(save_button(cx, save));
-    buttons
-}
 
 pub struct IdentityEditor {
     identity: Identity,
@@ -399,11 +366,20 @@ impl Render for SnippetEditor {
             ]),
             textarea(Msg::SnippetScript, &self.script, 280., cx),
         ];
+        let mut buttons = buttons(self.is_new, Self::save, Self::delete, cx);
+        if !self.is_new {
+            let id = self.snippet.id;
+            let run = Button::new("run")
+                .outline()
+                .label(t(Msg::Run, cx))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Run(id))));
+            buttons.insert(1, run.into_any_element());
+        }
         page(
             "snippet-form",
             heading(&self.snippet.label, self.is_new, Msg::SnippetNew, cx),
             None,
-            buttons(self.is_new, Self::save, Self::delete, cx),
+            buttons,
             self.error.clone(),
             content.map(Div::into_any_element),
             cx,

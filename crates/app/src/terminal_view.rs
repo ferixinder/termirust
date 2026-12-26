@@ -39,8 +39,17 @@ pub fn init(cx: &mut App) {
 
 pub enum TerminalEvent {
     TitleChanged,
+    /// The user entered something.
+    Typed(Typed),
     /// The program ended, with its exit code if there is one.
     Ended(Option<u32>),
+}
+
+#[derive(Clone)]
+pub enum Typed {
+    Key(String, TermModifiers),
+    Text(String),
+    Paste(String),
 }
 
 /// Where the grid was last drawn, for turning mouse positions into cells.
@@ -120,11 +129,36 @@ impl TerminalView {
     }
 
     fn send_key(&mut self, key: &str, modifiers: TermModifiers, cx: &mut Context<Self>) -> bool {
-        let handled = self.session.key(key, modifiers);
+        self.enter(Typed::Key(key.to_owned(), modifiers), cx)
+    }
+
+    /// Returns `false` when a key produces plain text instead, which arrives separately.
+    fn enter(&mut self, typed: Typed, cx: &mut Context<Self>) -> bool {
+        let handled = self.receive(&typed, cx);
         if handled {
-            cx.notify();
+            cx.emit(TerminalEvent::Typed(typed));
         }
         handled
+    }
+
+    /// Takes input that was typed into another terminal.
+    pub fn receive(&mut self, typed: &Typed, cx: &mut Context<Self>) -> bool {
+        match typed {
+            Typed::Key(key, modifiers) => {
+                if !self.session.key(key, *modifiers) {
+                    return false;
+                }
+            }
+            Typed::Text(text) => self.session.input(text),
+            Typed::Paste(text) => self.session.paste(text),
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn run(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.session.run(script);
+        cx.notify();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -162,8 +196,7 @@ impl TerminalView {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.session.paste(&text);
-            cx.notify();
+            self.enter(Typed::Paste(text), cx);
         }
     }
 
@@ -433,7 +466,7 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.composing.clear();
         if !text.is_empty() {
-            self.session.input(text);
+            self.enter(Typed::Text(text.to_owned()), cx);
         }
         cx.notify();
     }

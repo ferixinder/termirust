@@ -8,6 +8,7 @@ use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::notification::Notification;
 use gpui::component::spinner::Spinner;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_ssh::{Connection, Error, Peer, Progress, Target};
@@ -43,6 +44,8 @@ pub struct Dial {
     state: State,
     /// What is happening right now.
     status: SharedString,
+    /// What the server wants to say before the login.
+    banner: SharedString,
     /// Hosts of the current attempt, in the order they are reached.
     hosts: Vec<HostId>,
     /// Stored when they turned out to be right.
@@ -139,6 +142,7 @@ impl Dial {
             name: name.unwrap_or_default().into(),
             state: State::Working,
             status: SharedString::default(),
+            banner: SharedString::default(),
             hosts: Vec::new(),
             remembered: Vec::new(),
             focus: cx.focus_handle(),
@@ -151,6 +155,7 @@ impl Dial {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remembered.clear();
         self.status = SharedString::default();
+        self.banner = SharedString::default();
         self.set_state(State::Working, window, cx);
         // Dropping the old tasks also ends an attempt that is still running.
         self._tasks = match route(data(cx), self.host) {
@@ -212,6 +217,11 @@ impl Dial {
 
     fn on_progress(&mut self, progress: &Progress, cx: &mut Context<Self>) {
         let (msg, peer) = match progress {
+            Progress::Banner(_, text) => {
+                self.banner = text.trim().to_owned().into();
+                cx.notify();
+                return;
+            }
             Progress::Connecting(peer) => (Msg::ConnectingTo, peer),
             Progress::Authenticating(peer) | Progress::Connected(peer) => (Msg::SigningInTo, peer),
         };
@@ -326,7 +336,7 @@ impl Render for Dial {
                 card(IconName::Server, self.name.clone(), content, cx)
             }
         };
-        div()
+        v_flex()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -336,6 +346,22 @@ impl Render for Dial {
                     this.start(window, cx);
                 }
             }))
-            .child(content)
+            .when(!self.banner.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("banner")
+                        .flex_shrink_0()
+                        .w_full()
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(self.banner.clone()),
+                )
+            })
+            .child(content.flex_1().min_h_0())
     }
 }

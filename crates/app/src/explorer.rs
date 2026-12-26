@@ -11,11 +11,14 @@ use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::{GroupId, HostId};
+use termirust_vault::{ForwardId, GroupId, HostId, SnippetId};
 
 use crate::editor::Item;
 use crate::i18n::t;
+use crate::network_editors::{forward_summary, proxy_name};
+use crate::recording::local_time;
 use crate::store::{Data, data, store};
+use crate::tunnels::{Status, status, tunnels};
 
 const ROW_HEIGHT: Pixels = px(30.);
 
@@ -24,15 +27,19 @@ pub enum Section {
     Hosts,
     Credentials,
     Snippets,
+    Network,
     KnownHosts,
+    Logs,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Hosts,
         Self::Credentials,
         Self::Snippets,
+        Self::Network,
         Self::KnownHosts,
+        Self::Logs,
     ];
 
     pub fn title(self) -> Msg {
@@ -40,7 +47,9 @@ impl Section {
             Self::Hosts => Msg::NavHosts,
             Self::Credentials => Msg::NavCredentials,
             Self::Snippets => Msg::NavSnippets,
+            Self::Network => Msg::NavNetwork,
             Self::KnownHosts => Msg::NavKnownHosts,
+            Self::Logs => Msg::NavLogs,
         }
     }
 
@@ -49,7 +58,9 @@ impl Section {
             Self::Hosts => IconName::Server,
             Self::Credentials => IconName::KeyRound,
             Self::Snippets => IconName::Braces,
+            Self::Network => IconName::ArrowLeftRight,
             Self::KnownHosts => IconName::FingerprintPattern,
+            Self::Logs => IconName::ScrollText,
         }
     }
 
@@ -59,7 +70,8 @@ impl Section {
             Self::Hosts => &[New::Host, New::Group],
             Self::Credentials => &[New::Identity, New::Key],
             Self::Snippets => &[New::Snippet],
-            Self::KnownHosts => &[],
+            Self::Network => &[New::Forward, New::Proxy],
+            Self::KnownHosts | Self::Logs => &[],
         }
     }
 
@@ -68,7 +80,9 @@ impl Section {
             Self::Hosts => (Msg::HostsEmptyTitle, Msg::HostsEmptyBody),
             Self::Credentials => (Msg::CredentialsEmptyTitle, Msg::CredentialsEmptyBody),
             Self::Snippets => (Msg::SnippetsEmptyTitle, Msg::SnippetsEmptyBody),
+            Self::Network => (Msg::NetworkEmptyTitle, Msg::NetworkEmptyBody),
             Self::KnownHosts => (Msg::KnownHostsEmptyTitle, Msg::KnownHostsEmptyBody),
+            Self::Logs => (Msg::LogsEmptyTitle, Msg::LogsEmptyBody),
         }
     }
 }
@@ -80,6 +94,20 @@ pub enum New {
     Identity,
     Key,
     Snippet,
+    Forward,
+    Proxy,
+}
+
+impl New {
+    pub const ALL: [Self; 7] = [
+        Self::Host,
+        Self::Group,
+        Self::Identity,
+        Self::Key,
+        Self::Snippet,
+        Self::Forward,
+        Self::Proxy,
+    ];
 }
 
 impl New {
@@ -90,6 +118,8 @@ impl New {
             Self::Identity => Msg::IdentityNew,
             Self::Key => Msg::KeyNew,
             Self::Snippet => Msg::SnippetNew,
+            Self::Forward => Msg::ForwardNew,
+            Self::Proxy => Msg::ProxyNew,
         }
     }
 
@@ -100,6 +130,8 @@ impl New {
             Self::Identity => IconName::User,
             Self::Key => IconName::KeyRound,
             Self::Snippet => IconName::Braces,
+            Self::Forward => IconName::ArrowLeftRight,
+            Self::Proxy => IconName::Globe,
         }
     }
 }
@@ -107,6 +139,8 @@ impl New {
 pub enum ExplorerEvent {
     Open(Item),
     Connect(HostId),
+    Run(SnippetId),
+    Toggle(ForwardId),
     New(New),
     ImportTermius,
 }
@@ -128,7 +162,7 @@ pub struct Explorer {
     collapsed: HashSet<GroupId>,
     selected: Option<Item>,
     rows: Vec<Row>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
@@ -138,6 +172,7 @@ impl Explorer {
         let search = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = [
             cx.observe(&store(cx), |this, _, cx| this.rebuild(cx)),
+            cx.observe(&tunnels(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event, cx| match event {
                 InputEvent::Change => this.rebuild(cx),
                 InputEvent::PressEnter { .. } => this.open_first(cx),
@@ -191,7 +226,9 @@ impl Explorer {
                 credentials(data, &search, t(Msg::Identities, cx), t(Msg::Keys, cx))
             }
             Section::Snippets => snippets(data, &search),
+            Section::Network => network(data, &search, t(Msg::Forwards, cx), t(Msg::Proxies, cx)),
             Section::KnownHosts => known_hosts(data, &search),
+            Section::Logs => logs(data, &search),
         };
         cx.notify();
     }
@@ -225,6 +262,8 @@ impl Explorer {
         match item {
             Item::Host(id) if clicks == 2 => cx.emit(ExplorerEvent::Connect(id)),
             Item::Group(id) if clicks == 2 => self.toggle(id, cx),
+            Item::Snippet(id) if clicks == 2 => cx.emit(ExplorerEvent::Run(id)),
+            Item::Forward(id) if clicks == 2 => cx.emit(ExplorerEvent::Toggle(id)),
             item if clicks == 1 => self.open(item, cx),
             _ => {}
         }
@@ -286,7 +325,7 @@ impl Explorer {
     fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let (accent, radius, muted) = (theme.sidebar_accent, theme.radius, theme.muted_foreground);
-        let primary = theme.primary;
+        let (primary, success, danger) = (theme.primary, theme.success, theme.danger);
         range
             .filter_map(|index| self.rows.get(index).cloned().map(|row| (index, row)))
             .map(|(index, row)| {
@@ -309,6 +348,19 @@ impl Explorer {
                     Item::Key(_) => IconName::KeyRound,
                     Item::Snippet(_) => IconName::Braces,
                     Item::KnownHost(_) => IconName::FingerprintPattern,
+                    Item::Forward(_) => IconName::ArrowLeftRight,
+                    Item::Proxy(_) => IconName::Globe,
+                    Item::Log(_) => IconName::ScrollText,
+                };
+                let icon_color = match item {
+                    Item::Forward(id) => match status(id, cx) {
+                        Some(Status::Active { .. }) => success,
+                        Some(Status::Failed(_)) => danger,
+                        Some(Status::Starting) => primary,
+                        None => muted,
+                    },
+                    _ if selected => primary,
+                    _ => muted,
                 };
                 let content = h_flex()
                     .id(("row", index))
@@ -333,11 +385,7 @@ impl Explorer {
                                 .bg(primary),
                         )
                     })
-                    .child(Icon::new(icon).small().text_color(if selected {
-                        primary
-                    } else {
-                        muted
-                    }))
+                    .child(Icon::new(icon).small().text_color(icon_color))
                     .child(
                         div()
                             .min_w_0()
@@ -573,7 +621,6 @@ fn credentials(
     keys: SharedString,
 ) -> Vec<Row> {
     let found = |text: &str| text.to_lowercase().contains(search);
-    let mut rows = Vec::new();
     let logins = data
         .identities
         .iter()
@@ -591,10 +638,48 @@ fn credentials(
         .iter()
         .filter(|k| found(&k.label))
         .map(|k| row(Item::Key(k.id), &k.label, ""));
-    for (title, entries) in [
-        (identities, logins.collect::<Vec<_>>()),
-        (keys, ssh_keys.collect()),
-    ] {
+    with_headings([(identities, logins.collect()), (keys, ssh_keys.collect())])
+}
+
+fn network(
+    data: &Data,
+    search: &str,
+    forward_title: SharedString,
+    proxy_title: SharedString,
+) -> Vec<Row> {
+    let found = |text: &str| text.to_lowercase().contains(search);
+    let forwards = data.forwards.iter().filter_map(|forward| {
+        let summary = forward_summary(forward);
+        let row = if forward.label.is_empty() {
+            row(Item::Forward(forward.id), &summary, "")
+        } else {
+            row(Item::Forward(forward.id), &forward.label, summary)
+        };
+        (found(&row.title) || found(&row.detail)).then_some(row)
+    });
+    let proxies = data.proxies.iter().filter_map(|proxy| {
+        let name = proxy_name(proxy);
+        found(&name).then(|| row(Item::Proxy(proxy.id), &name, ""))
+    });
+    with_headings([
+        (forward_title, forwards.collect()),
+        (proxy_title, proxies.collect()),
+    ])
+}
+
+fn logs(data: &Data, search: &str) -> Vec<Row> {
+    let found = data
+        .logs
+        .iter()
+        .filter(|log| log.name.to_lowercase().contains(search));
+    found
+        .map(|log| row(Item::Log(log.id), &log.name, local_time(log.started)))
+        .collect()
+}
+
+fn with_headings(parts: [(SharedString, Vec<Row>); 2]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (title, entries) in parts {
         if !entries.is_empty() {
             rows.push(heading(title));
             rows.extend(entries);

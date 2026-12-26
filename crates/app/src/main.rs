@@ -12,8 +12,11 @@ mod explorer;
 mod form;
 mod host_editor;
 mod i18n;
+mod layout;
+mod network_editors;
 mod pane;
 mod question;
+mod recording;
 mod settings;
 mod settings_page;
 mod store;
@@ -21,6 +24,7 @@ mod terminal_view;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tunnels;
 mod unlock;
 mod workspace;
 
@@ -55,6 +59,7 @@ fn main() {
             i18n::init(cx);
             theme::init(cx);
             store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
+            tunnels::init(cx);
             terminal_view::init(cx);
             workspace::init(cx);
             cx.on_window_closed(|cx, _| {
