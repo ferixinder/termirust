@@ -14,6 +14,7 @@ base64 = "0.22"
 hmac = "0.13"
 russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa"] }
 sha1 = "0.11"
+socket2 = "0.6"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 zeroize = "1"

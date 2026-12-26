@@ -68,6 +68,7 @@ struct Prompts {
     statuses: Mutex<Vec<(usize, HostKeyStatus)>>,
     passphrase: Option<&'static str>,
     interactive: AtomicUsize,
+    delay: Duration,
 }
 
 impl Prompts {
@@ -77,6 +78,7 @@ impl Prompts {
             statuses: Mutex::default(),
             passphrase: Some(PASSWORD),
             interactive: AtomicUsize::new(0),
+            delay: Duration::ZERO,
         })
     }
 }
@@ -104,17 +106,28 @@ impl Prompter for Prompts {
         &self,
         prompt: InteractivePrompt,
     ) -> PromptFuture<'_, Option<Vec<Secret>>> {
+        assert_eq!(prompt.name, "test challenge");
+        assert_eq!(prompt.instructions, "two\nfields");
         assert_eq!(prompt.questions.len(), 2);
+        assert_eq!(prompt.questions[0].text, "Password");
+        assert_eq!(prompt.questions[1].text, "ü".repeat(512));
         assert!(!prompt.questions[0].echo);
         assert!(prompt.questions[1].echo);
         self.interactive.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { Some(vec![secret(PASSWORD), secret(USER)]) })
+        Box::pin(async {
+            tokio::time::sleep(self.delay).await;
+            Some(vec![secret(PASSWORD), secret(USER)])
+        })
     }
 }
 
 #[derive(Default)]
 struct ServerState {
     auth_attempts: AtomicUsize,
+    disconnect_auth: bool,
+    challenge_size: Option<usize>,
+    challenge_delay: Duration,
+    end_session: bool,
     auth_key: Option<PublicKey>,
     rsa_hash: Option<HashAlg>,
     ca: Option<PublicKey>,
@@ -196,7 +209,14 @@ struct ServerHandler {
 impl server::Handler for ServerHandler {
     type Error = russh::Error;
 
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(Some(format!("\x1b[31mHello\u{202e}\n{}", "b".repeat(5000))))
+    }
+
     async fn auth_none(&mut self, _: &str) -> Result<ServerAuth, Self::Error> {
+        if self.state.disconnect_auth {
+            return Err(russh::Error::Disconnect);
+        }
         self.state.auth_attempts.fetch_add(1, Ordering::Relaxed);
         Ok(ServerAuth::reject())
     }
@@ -260,13 +280,24 @@ impl server::Handler for ServerHandler {
         _: &str,
         response: Option<server::Response<'a>>,
     ) -> Result<ServerAuth, Self::Error> {
+        if let Some(count) = self.state.challenge_size {
+            tokio::time::sleep(self.state.challenge_delay).await;
+            return Ok(ServerAuth::Partial {
+                name: Cow::Borrowed("repeat"),
+                instructions: Cow::Borrowed(""),
+                prompts: Cow::Owned(vec![(Cow::Borrowed("answer"), false); count]),
+            });
+        }
         let Some(mut response) = response else {
             return Ok(ServerAuth::Partial {
-                name: Cow::Borrowed("test challenge"),
-                instructions: Cow::Borrowed("two fields"),
+                name: Cow::Borrowed("\x1b[31mtest\x1b[0m \u{61c}challenge\u{200f}\n"),
+                instructions: Cow::Borrowed("two\r\n\u{2066}fields\u{2069}\x7f"),
                 prompts: Cow::Owned(vec![
-                    (Cow::Borrowed("Password"), false),
-                    (Cow::Borrowed("User"), true),
+                    (
+                        Cow::Borrowed("\x1b]0;secret\x07Pass\u{9b}32mword\u{202e}"),
+                        false,
+                    ),
+                    (Cow::Owned("ü".repeat(800)), true),
                 ]),
             });
         };
@@ -358,6 +389,16 @@ impl server::Handler for ServerHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
+        if self.state.end_session {
+            for _ in 0..4 {
+                session.data(id, b"tail".as_slice())?;
+                session.extended_data(id, 1, b"tail".as_slice())?;
+            }
+            session.exit_status_request(id, 23)?;
+            session.eof(id)?;
+            session.close(id)?;
+            return session.disconnect(russh::Disconnect::ByApplication, "", "");
+        }
         if self.state.flood {
             let handle = session.handle();
             let state = self.state.clone();
@@ -401,7 +442,11 @@ impl server::Handler for ServerHandler {
         session.data(id, command.to_vec())?;
         session.extended_data(id, 1, b"stderr".as_slice())?;
         session.exit_status_request(id, 13)?;
-        session.close(id)
+        session.close(id)?;
+        if self.state.end_session {
+            session.disconnect(russh::Disconnect::ByApplication, "", "")?;
+        }
+        Ok(())
     }
 
     async fn subsystem_request(
@@ -572,16 +617,69 @@ async fn openssh_user_certificate() {
 async fn keyboard_interactive_echo_flags() {
     let server =
         TestServer::start(ServerState::default(), &[MethodKind::KeyboardInteractive]).await;
-    let prompts = Prompts::new(false);
-    connect(
-        target(server.address, Auth::KeyboardInteractive),
+    let mut prompts = Prompts::new(false);
+    Arc::get_mut(&mut prompts).expect("unique prompts").delay = Duration::from_millis(1200);
+    let mut config = target(server.address, Auth::KeyboardInteractive);
+    config.connect_timeout = Duration::from_secs(1);
+    let (progress, events) = async_channel::unbounded();
+    let _connection = connect(
+        config,
         Arc::new(vec![server.record(false)]),
         prompts.clone(),
-        None,
+        Some(progress),
     )
     .await
     .expect("keyboard-interactive accepted");
+    let banner = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        Progress::Banner(peer, text) if peer.is_destination => Some(text),
+        _ => None,
+    });
+    assert_eq!(banner, Some(format!("Hello\n{}", "b".repeat(4090))));
     assert_eq!(prompts.interactive.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn interactive_bounds_empty_rounds_prompt_count_and_total_wait() {
+    for (size, delay, error) in [
+        (0, 0, Error::Protocol),
+        (33, 0, Error::Protocol),
+        (0, 150, Error::Timeout),
+    ] {
+        let state = ServerState {
+            challenge_size: Some(size),
+            challenge_delay: Duration::from_millis(delay),
+            ..Default::default()
+        };
+        let server = TestServer::start(state, &[MethodKind::KeyboardInteractive]).await;
+        let mut config = target(server.address, Auth::KeyboardInteractive);
+        config.connect_timeout = Duration::from_secs(1);
+        let result = tokio::time::timeout(
+            TEST_TIMEOUT,
+            connect(
+                config,
+                Arc::new(vec![server.record(false)]),
+                Prompts::new(false),
+                None,
+            ),
+        )
+        .await
+        .expect("bounded challenge");
+        assert_eq!(result.err(), Some(error));
+    }
+}
+
+#[tokio::test]
+async fn disconnect_during_auth_is_not_a_password_failure() {
+    let state = ServerState {
+        disconnect_auth: true,
+        ..Default::default()
+    };
+    let server = TestServer::start(state, &[MethodKind::Password]).await;
+    assert_eq!(
+        login(&server, password()).await.err(),
+        Some(Error::Disconnected)
+    );
+    assert_eq!(Error::from(russh::Error::RecvError), Error::Disconnected);
 }
 
 #[tokio::test]
@@ -636,7 +734,7 @@ async fn host_key_trust_and_revocation_before_any_credentials() {
 }
 
 #[tokio::test]
-async fn rekey_checks_current_revocation() {
+async fn rekey_checks_current_revocation_and_replacement() {
     struct Vault(Mutex<Vec<KnownHost>>);
     impl KnownHosts for Vault {
         fn entries(&self, _: &Endpoint) -> Vec<KnownHost> {
@@ -644,26 +742,32 @@ async fn rekey_checks_current_revocation() {
         }
     }
     let server = TestServer::start(ServerState::default(), &[MethodKind::Password]).await;
-    let vault = Arc::new(Vault(Mutex::new(vec![server.record(false)])));
-    let connection = connect(
-        target(server.address, password()),
-        vault.clone(),
-        Prompts::new(false),
-        None,
-    )
-    .await
-    .expect("connection");
-    vault.0.lock().expect("vault").push(server.record(true));
-    let handle = connection.0.link.handle.clone();
-    run(async move { Ok(handle.rekey_soon().await?) })
+    for revoked in [false, true] {
+        let vault = Arc::new(Vault(Mutex::new(vec![server.record(false)])));
+        let connection = connect(
+            target(server.address, password()),
+            vault.clone(),
+            Prompts::new(false),
+            None,
+        )
         .await
-        .expect("rekey");
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, connection.closed())
+        .expect("connection");
+        let mut replacement = server.record(revoked);
+        if !revoked {
+            replacement.key = key(Algorithm::Ed25519).public_key().clone();
+        }
+        *vault.0.lock().expect("vault") = vec![replacement];
+        let handle = connection.0.link.handle.clone();
+        run(async move { Ok(handle.rekey_soon().await?) })
             .await
-            .expect("closure"),
-        Error::HostKeyRejected
-    );
+            .expect("rekey");
+        assert_eq!(
+            tokio::time::timeout(TEST_TIMEOUT, connection.closed())
+                .await
+                .expect("closure"),
+            Error::HostKeyRejected
+        );
+    }
 }
 
 #[tokio::test]
@@ -692,6 +796,17 @@ async fn jump_hosts_check_both_keys_and_relay() {
         .await
         .expect("exec through jump");
     assert_eq!(output.stdout, b"via jump");
+    let clone = connection.clone();
+    let forward = clone.forward_dynamic(bind()).await.expect("listener");
+    let events = forward.events();
+    connection.disconnect().await.expect("disconnect");
+    assert_eq!(clone.closed().await, Error::Disconnected);
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while events.recv().await.expect("listener event") != ForwardEvent::Stopped {}
+    })
+    .await
+    .expect("listener stopped");
+    assert!(TcpStream::connect(forward.address()).await.is_err());
 }
 
 #[test]
@@ -896,8 +1011,7 @@ async fn shell_echo_resize_exit_and_closed_writer() {
     assert_eq!(
         tokio::time::timeout(TEST_TIMEOUT, status)
             .await
-            .expect("exit")
-            .expect("status"),
+            .expect("exit"),
         Some(7)
     );
     assert_eq!(
@@ -961,11 +1075,78 @@ async fn unread_shell_flood_stops_at_the_window() {
     assert_eq!(
         tokio::time::timeout(TEST_TIMEOUT, status)
             .await
-            .expect("exit")
-            .expect("status"),
+            .expect("exit"),
         None
     );
     eventually(|| server.state.closed_channels.load(Ordering::Relaxed) == 1).await;
+}
+
+#[tokio::test]
+async fn failed_writes_do_not_cut_off_received_data() {
+    let (writer, broken) = tokio::io::duplex(16);
+    drop(broken);
+    let (reader, mut peer) = tokio::io::duplex(16);
+    let (mut session, socket) = tokio::io::duplex(16);
+    let (_stop, stopped) = watch::channel(());
+    let (_closed, closed) = watch::channel(None);
+    let bridge = tokio::spawn(crate::connect::bridge(
+        Box::new(tokio::io::join(reader, writer)),
+        socket,
+        stopped,
+        closed,
+    ));
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        // More than the pipe holds, so this ends after the failed write.
+        session.write_all(&[0; 64]).await.expect("still drained");
+        peer.write_all(b"last").await.expect("peer data");
+        let mut bytes = [0; 4];
+        session.read_exact(&mut bytes).await.expect("delivered");
+        assert_eq!(&bytes, b"last");
+        session.shutdown().await.expect("shutdown");
+        bridge.await.expect("bridge ended");
+    })
+    .await
+    .expect("bridge kept running");
+}
+
+#[tokio::test]
+async fn final_packets_survive_transport_shutdown_and_stalled_reader() {
+    let state = ServerState {
+        end_session: true,
+        ..Default::default()
+    };
+    let server = TestServer::start(state, &[MethodKind::Password]).await;
+    let connection = login(&server, password()).await.expect("login");
+    let (mut shell, status) = connection
+        .open_shell(TermSize::default())
+        .await
+        .expect("shell");
+    tokio::time::timeout(TEST_TIMEOUT, connection.closed())
+        .await
+        .expect("closed");
+    (shell.resize)(TermSize::default());
+    assert_eq!(
+        tokio::time::timeout(TEST_TIMEOUT, status)
+            .await
+            .expect("status"),
+        Some(23)
+    );
+    let output = tokio::task::spawn_blocking(move || {
+        let mut output = Vec::new();
+        shell.reader.read_to_end(&mut output).expect("read");
+        output
+    })
+    .await
+    .expect("reader");
+    assert_eq!(output, b"tail".repeat(8));
+
+    let connection = login(&server, password()).await.expect("login");
+    let output = connection
+        .exec("done", 64)
+        .await
+        .expect("completed command");
+    assert_eq!(output.stdout, b"done");
+    assert_eq!(output.exit_status, Some(13));
 }
 
 #[tokio::test]
@@ -1033,6 +1214,112 @@ async fn keepalive_detects_a_blackholed_connection() {
             .expect("closed"),
         Error::Timeout
     );
+    tokio::time::timeout(TEST_TIMEOUT, connection.0.link.stop.closed())
+        .await
+        .expect("bridge released while connection still held");
+}
+
+#[tokio::test]
+async fn ipv6_wildcard_excludes_ipv4() {
+    let any = std::net::Ipv6Addr::UNSPECIFIED;
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    assert!(!forward::matches_bind(
+        any.into(),
+        local.to_ipv6_mapped().into()
+    ));
+    assert!(forward::matches_bind(
+        any.into(),
+        std::net::Ipv6Addr::LOCALHOST.into()
+    ));
+    if TcpListener::bind("[::1]:0").await.is_err() {
+        return;
+    }
+    let server = TestServer::start(ServerState::default(), &[MethodKind::Password]).await;
+    let connection = login(&server, password()).await.expect("login");
+    let listener = connection
+        .forward_dynamic((any, 0).into())
+        .await
+        .expect("IPv6");
+    let port = listener.address().port();
+    let _ipv4 = TcpListener::bind((local, port))
+        .await
+        .expect("IPv4 port still free");
+    TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port))
+        .await
+        .expect("IPv6 client");
+}
+
+#[tokio::test]
+async fn cancelling_socks_success_closes_channel() {
+    let server = TestServer::start(ServerState::default(), &[MethodKind::Password]).await;
+    let connection = login(&server, password()).await.expect("login");
+    let target = TcpListener::bind(BIND).await.expect("target");
+    let port = target.local_addr().expect("address").port();
+    run(async move {
+        let channel = connection
+            .0
+            .link
+            .handle
+            .channel_open_direct_tcpip("127.0.0.1", port.into(), "127.0.0.1", 0)
+            .await?;
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        tokio::select! {
+            _ = forward::socks_reply(&mut writer, Ok(channel)) => panic!("reply should stall"),
+            byte = reader.read_u8() => assert_eq!(byte.expect("first byte"), 5),
+        }
+        eventually(|| server.state.closed_channels.load(Ordering::Relaxed) == 1).await;
+        Ok(())
+    })
+    .await
+    .expect("SOCKS cancellation");
+}
+
+#[tokio::test]
+async fn agent_binding_only_allows_success_or_explicit_refusal() {
+    let server = TestServer::start(ServerState::default(), &[MethodKind::Password]).await;
+    let connection = login(&server, password()).await.expect("login");
+    let binding = connection
+        .0
+        .link
+        .handle
+        .agent_session_binding()
+        .expect("binding");
+    for (response, expected) in [
+        (&[0, 0, 0, 1, 6][..], Ok(())),
+        (&[0, 0, 0, 1, 5], Ok(())),
+        (&[255; 4], Err(Error::AgentUnavailable)),
+        (&[0, 0, 0, 1], Err(Error::Timeout)),
+    ] {
+        let (client, mut fake) = tokio::io::duplex(4096);
+        fake.write_all(response).await.expect("fake reply");
+        let mut agent = russh::keys::agent::client::AgentClient::connect(client).dynamic();
+        let result = crate::runtime::deadline(
+            Duration::from_millis(100),
+            auth::bind_agent(&mut agent, binding, true),
+        )
+        .await;
+        assert_eq!(result, expected);
+    }
+}
+
+#[tokio::test]
+async fn proxy_shutdown_closes_child_stdin() {
+    let proxy = Proxy::Command {
+        program: if cfg!(windows) { "sort.exe" } else { "sort" }.into(),
+        args: vec![],
+    };
+    let mut io = proxy::open(Some(proxy), &endpoint(bind()))
+        .await
+        .expect("sort process");
+    io.write_all(b"line\n").await.expect("input");
+    io.shutdown().await.expect("shutdown");
+    assert!(io.write_all(b"more").await.is_err());
+    let mut output = String::new();
+    tokio::time::timeout(TEST_TIMEOUT, io.read_to_string(&mut output))
+        .await
+        .expect("process saw EOF")
+        .expect("output");
+    assert_eq!(output.trim(), "line");
 }
 
 #[tokio::test]

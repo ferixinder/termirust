@@ -104,7 +104,8 @@ pub struct Target {
     pub agent_forwarding: bool,
     pub environment: Vec<(String, String)>,
     /// Deadline for reaching and key-exchanging with each hop, excluding UI prompts.
-    /// Authentication I/O also uses this deadline per operation.
+    /// Authentication I/O uses this deadline per operation, including all
+    /// rounds of one keyboard-interactive exchange, excluding UI prompts.
     pub connect_timeout: Duration,
     /// In traversal order. Each jump uses its own authentication and trust policy.
     pub jumps: Vec<Hop>,
@@ -172,6 +173,8 @@ pub trait Prompter: Send + Sync + 'static {
 pub enum Progress {
     Connecting(Peer),
     Authenticating(Peer),
+    /// Server-provided authentication notice, with terminal controls removed.
+    Banner(Peer, String),
     Connected(Peer),
 }
 
@@ -214,10 +217,15 @@ impl From<russh::Error> for Error {
     fn from(error: russh::Error) -> Self {
         match error {
             russh::Error::UnknownKey => Self::HostKeyRejected,
+            russh::Error::NoAuthMethod => Self::AuthFailed {
+                remaining: Vec::new(),
+            },
+            russh::Error::HUP => Self::Disconnected,
             russh::Error::KeepaliveTimeout | russh::Error::InactivityTimeout => Self::Timeout,
-            russh::Error::Disconnect | russh::Error::SendError | russh::Error::IO(_) => {
-                Self::Disconnected
-            }
+            russh::Error::Disconnect
+            | russh::Error::RecvError
+            | russh::Error::SendError
+            | russh::Error::IO(_) => Self::Disconnected,
             _ => Self::Protocol,
         }
     }
