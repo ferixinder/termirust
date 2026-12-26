@@ -8365,6 +8365,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-files"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "futures-util",
+ "rand 0.10.5",
+ "rustix",
+ "tempfile",
+ "termirust-ssh",
+ "thiserror 2.0.24",
+ "tokio",
+]
+
+[[package]]
 name = "termirust-i18n"
 version = "0.1.0"
 dependencies = [

@@ -7,7 +7,8 @@ use tokio::task::AbortHandle;
 
 use crate::Error;
 
-pub(crate) fn runtime() -> Result<&'static Runtime, Error> {
+/// The runtime that all SSH work runs on, for crates that build on this one.
+pub fn runtime() -> Result<&'static Runtime, Error> {
     static RUNTIME: OnceLock<Result<Runtime, Error>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
