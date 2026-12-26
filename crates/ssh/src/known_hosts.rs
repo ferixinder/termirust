@@ -10,6 +10,7 @@ use crate::{Endpoint, Error};
 /// Lookup used during initial exchange and every rekey. Implementations may
 /// return every record or filter candidates without losing wildcard results.
 pub trait KnownHosts: Send + Sync + 'static {
+    /// Called on the SSH runtime. Return cached records without blocking.
     fn entries(&self, endpoint: &Endpoint) -> Vec<KnownHost>;
 }
 

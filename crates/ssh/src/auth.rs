@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
+use russh::keys::agent::{AgentIdentity, AgentSessionBinding};
 use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use tokio::time::Instant;
 
 use crate::connect::Handler;
 use crate::runtime::deadline;
@@ -34,6 +35,18 @@ pub(crate) async fn open_agent() -> Result<Agent, Error> {
     Err(Error::AgentUnavailable)
 }
 
+pub(crate) async fn bind_agent(
+    agent: &mut Agent,
+    binding: &AgentSessionBinding,
+    forwarding: bool,
+) -> Result<(), Error> {
+    match agent.bind_session(binding, forwarding).await {
+        // Older agents reject the extension with a complete failure frame.
+        Ok(()) | Err(russh::keys::Error::AgentFailure) => Ok(()),
+        Err(_) => Err(Error::AgentUnavailable),
+    }
+}
+
 pub(crate) async fn authenticate(
     handle: &mut Handle<Handler>,
     peer: &Peer,
@@ -47,6 +60,7 @@ pub(crate) async fn authenticate(
     })
     .await?;
     let mut credential_error = None;
+    let mut rsa_hashes = None;
     for method in methods {
         let AuthResult::Failure {
             remaining_methods, ..
@@ -63,7 +77,13 @@ pub(crate) async fn authenticate(
             continue;
         }
         let attempt = match method {
-            Auth::Agent => deadline(timeout, agent_auth(handle, &peer.username, legacy)).await,
+            Auth::Agent => {
+                deadline(
+                    timeout,
+                    agent_auth(handle, &peer.username, legacy, &mut rsa_hashes),
+                )
+                .await
+            }
             Auth::Key {
                 private_key,
                 passphrase,
@@ -74,7 +94,14 @@ pub(crate) async fn authenticate(
                     Ok(key) => {
                         deadline(
                             timeout,
-                            key_auth(handle, &peer.username, key, certificate, legacy),
+                            key_auth(
+                                handle,
+                                &peer.username,
+                                key,
+                                certificate,
+                                legacy,
+                                &mut rsa_hashes,
+                            ),
                         )
                         .await
                     }
@@ -126,6 +153,58 @@ pub(crate) async fn authenticate(
     }
 }
 
+/// Limit UTF-8 bytes after removing terminal sequences and directional controls.
+pub(crate) fn display_text(input: &str, limit: usize, multiline: bool) -> String {
+    let mut output = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let control = if ch == '\x1b' {
+            match chars.next() {
+                Some(c @ '@'..='_') => char::from(c as u8 + 0x40),
+                Some(' '..='/') => {
+                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                    chars.next_if(|c| ('0'..='~').contains(c));
+                    continue;
+                }
+                _ => continue,
+            }
+        } else {
+            ch
+        };
+        match control {
+            '\u{9b}' => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            '\u{90}' | '\u{98}' | '\u{9d}'..='\u{9f}' => {
+                while let Some(c) = chars.next() {
+                    if matches!(c, '\x07' | '\u{9c}')
+                        || c == '\x1b' && chars.next_if_eq(&'\\').is_some()
+                    {
+                        break;
+                    }
+                }
+            }
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {}
+            c if c.is_control() && !(multiline && c == '\n') => {}
+            c => {
+                if output.len() + c.len_utf8() > limit {
+                    break;
+                }
+                output.push(c);
+            }
+        }
+    }
+    output
+}
+
 async fn interactive(
     handle: &mut Handle<Handler>,
     peer: &Peer,
@@ -133,13 +212,19 @@ async fn interactive(
     timeout: Duration,
 ) -> Result<AuthResult, Error> {
     use KeyboardInteractiveAuthResponse as Response;
-    let mut response = deadline(timeout, async {
+    let mut remaining = timeout;
+    let mut rounds = 0;
+    let mut start = Instant::now();
+    let mut response = deadline(remaining, async {
         Ok(handle
             .authenticate_keyboard_interactive_start(&peer.username, None)
             .await?)
     })
     .await?;
     loop {
+        remaining = remaining
+            .checked_sub(start.elapsed())
+            .ok_or(Error::Timeout)?;
         response = match response {
             Response::Success => return Ok(AuthResult::Success),
             Response::Failure {
@@ -156,19 +241,23 @@ async fn interactive(
                 instructions,
                 prompts,
             } => {
+                rounds += 1;
                 let count = prompts.len();
+                if rounds > 16 || count > 32 {
+                    return Err(Error::Protocol);
+                }
                 let answers = if count == 0 {
                     Vec::new()
                 } else {
                     prompter
                         .keyboard_interactive(InteractivePrompt {
                             peer: peer.clone(),
-                            name,
-                            instructions,
+                            name: display_text(&name, 256, false),
+                            instructions: display_text(&instructions, 4096, true),
                             questions: prompts
                                 .into_iter()
                                 .map(|prompt| Question {
-                                    text: prompt.prompt,
+                                    text: display_text(&prompt.prompt, 1024, false),
                                     echo: prompt.echo,
                                 })
                                 .collect(),
@@ -179,13 +268,14 @@ async fn interactive(
                 if answers.len() != count {
                     return Err(Error::Protocol);
                 }
-                deadline(timeout, async {
-                    let answers = answers
-                        .iter()
-                        .map(|value| value.expose().to_owned())
-                        .collect();
+                let responses = answers
+                    .into_iter()
+                    .map(|value| value.expose().to_owned())
+                    .collect();
+                start = Instant::now();
+                deadline(remaining, async {
                     Ok(handle
-                        .authenticate_keyboard_interactive_respond(answers)
+                        .authenticate_keyboard_interactive_respond(responses)
                         .await?)
                 })
                 .await?
@@ -201,13 +291,14 @@ async fn load_key(
     peer: &Peer,
 ) -> Result<Arc<PrivateKey>, Error> {
     let (text, unencrypted) = tokio::task::spawn_blocking(move || {
-        let key = russh::keys::decode_secret_key(text.expose(), None).map_err(|error| {
+        let pem = text.expose().trim();
+        let key = russh::keys::decode_secret_key(pem, None).map_err(|error| {
             use russh::keys::Error as KeyError;
             if matches!(
                 error,
                 KeyError::KeyIsEncrypted | KeyError::SshKey(russh::keys::ssh_key::Error::Encrypted)
-            ) || (text.expose().starts_with("PuTTY-User-Key-File-")
-                && text.expose().lines().nth(1) == Some("Encryption: aes256-cbc"))
+            ) || (pem.starts_with("PuTTY-User-Key-File-")
+                && pem.lines().nth(1) == Some("Encryption: aes256-cbc"))
             {
                 Error::WrongPassphrase
             } else {
@@ -231,7 +322,7 @@ async fn load_key(
             .ok_or(Error::Cancelled)?,
     };
     tokio::task::spawn_blocking(move || {
-        russh::keys::decode_secret_key(text.expose(), Some(passphrase.expose()))
+        russh::keys::decode_secret_key(text.expose().trim(), Some(passphrase.expose()))
             .map(Arc::new)
             .map_err(|_| Error::WrongPassphrase)
     })
@@ -243,17 +334,23 @@ async fn hashes(
     handle: &Handle<Handler>,
     algorithm: Algorithm,
     legacy: bool,
+    cached: &mut Option<Vec<Option<HashAlg>>>,
 ) -> Result<Vec<Option<HashAlg>>, Error> {
     if !algorithm.is_rsa() {
         return Ok(vec![None]);
     }
-    Ok(match handle.best_supported_rsa_hash().await? {
+    if let Some(hashes) = cached {
+        return Ok(hashes.clone());
+    }
+    let hashes = match handle.best_supported_rsa_hash().await? {
         Some(Some(hash)) => vec![Some(hash)],
         Some(None) if legacy => vec![None],
         Some(None) => Vec::new(),
         None if legacy => vec![Some(HashAlg::Sha512), Some(HashAlg::Sha256), None],
         None => vec![Some(HashAlg::Sha512), Some(HashAlg::Sha256)],
-    })
+    };
+    *cached = Some(hashes.clone());
+    Ok(hashes)
 }
 
 async fn key_auth(
@@ -262,6 +359,7 @@ async fn key_auth(
     key: Arc<PrivateKey>,
     certificate: Option<String>,
     legacy: bool,
+    rsa_hashes: &mut Option<Vec<Option<HashAlg>>>,
 ) -> Result<Option<AuthResult>, Error> {
     let certificate = certificate
         .map(|text| Certificate::from_openssh(&text).map_err(|_| Error::KeyUnreadable))
@@ -275,7 +373,7 @@ async fn key_auth(
         }
     }
     let mut result = None;
-    for hash in hashes(handle, key.algorithm(), legacy).await? {
+    for hash in hashes(handle, key.algorithm(), legacy, rsa_hashes).await? {
         let key = PrivateKeyWithHashAlg::new(key.clone(), hash);
         let reply = match &certificate {
             Some(cert) => {
@@ -307,18 +405,19 @@ async fn agent_auth(
     handle: &mut Handle<Handler>,
     username: &str,
     legacy: bool,
+    rsa_hashes: &mut Option<Vec<Option<HashAlg>>>,
 ) -> Result<Option<AuthResult>, Error> {
     let mut agent = open_agent().await?;
     if let Some(binding) = handle.agent_session_binding() {
-        // Older agents do not implement the OpenSSH session-bind extension.
-        let _ = agent.bind_session(binding, false).await;
+        bind_agent(&mut agent, binding, false).await?;
     }
     let identities = agent
         .request_identities()
         .await
         .map_err(|_| Error::AgentUnavailable)?;
     let mut result = None;
-    for identity in identities {
+    let mut refused = false;
+    'identity: for identity in identities {
         let algorithm = identity.public_key().algorithm();
         let certificate = match &identity {
             AgentIdentity::Certificate { certificate, .. } => Some(certificate),
@@ -330,7 +429,7 @@ async fn agent_auth(
         {
             continue;
         }
-        for hash in hashes(handle, algorithm.clone(), legacy).await? {
+        for hash in hashes(handle, algorithm.clone(), legacy, rsa_hashes).await? {
             let reply = match &identity {
                 AgentIdentity::PublicKey { key, .. } => {
                     handle
@@ -347,19 +446,24 @@ async fn agent_auth(
                         )
                         .await
                 }
-            }
-            .map_err(|_| {
-                if handle.is_closed() {
-                    Error::Disconnected
-                } else {
-                    Error::AgentUnavailable
+            };
+            let reply = match reply {
+                Ok(reply) => reply,
+                Err(russh::AgentAuthError::Key(russh::keys::Error::AgentFailure)) => {
+                    refused = true;
+                    continue 'identity;
                 }
-            })?;
+                Err(russh::AgentAuthError::Send(_)) => return Err(Error::Disconnected),
+                Err(_) => return Err(Error::AgentUnavailable),
+            };
             if finished_key_attempt(&reply) {
                 return Ok(Some(reply));
             }
             result = Some(reply);
         }
+    }
+    if refused && result.is_none() {
+        return Err(Error::AgentUnavailable);
     }
     Ok(result)
 }

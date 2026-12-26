@@ -8402,6 +8402,7 @@ dependencies = [
  "rand 0.10.5",
  "russh",
  "sha1",
+ "socket2",
  "termirust-terminal",
  "thiserror 2.0.24",
  "tokio",

@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use russh::Channel;
 use russh::client::{ChannelOpenHandle, Msg};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use socket2::{Domain, Socket, Type};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot, watch};
 
+use crate::connect::{GRACE, wait_closed};
 use crate::proxy;
 use crate::runtime::{deadline, run, runtime};
 use crate::{Connection, Endpoint, Error};
@@ -127,7 +129,7 @@ impl Connection {
             if connection.0.link.handle.is_closed() {
                 return Err(Error::Disconnected);
             }
-            let listener = TcpListener::bind(bind).await.map_err(|_| Error::Forward)?;
+            let listener = bind_listener(bind).map_err(|_| Error::Forward)?;
             let (forward, stopped) =
                 new_forward(listener.local_addr().map_err(|_| Error::Forward)?);
             tokio::spawn(listen(
@@ -157,6 +159,20 @@ impl Connection {
         });
         result.await.map_err(|_| Error::Disconnected)?
     }
+}
+
+fn bind_listener(bind: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(bind), Type::STREAM, None)?;
+    if bind.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    // On Windows this option would let two listeners share a port.
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&bind.into())?;
+    socket.listen(1024)?;
+    TcpListener::from_std(socket.into())
 }
 
 async fn listen(
@@ -194,6 +210,7 @@ async fn listen(
             let _permit = permit;
             tokio::select! {
                 _ = stopped.changed() => {},
+                _ = drained(&connection.0.link.closed) => {},
                 result = outgoing(socket, origin, &connection, target, &state) => {
                     if let Err(error) = result {
                         state.report(ForwardEvent::Error(error));
@@ -231,17 +248,28 @@ async fn outgoing(
             .await?)
     })
     .await;
-    if dynamic {
-        let reply = if channel.is_ok() {
-            SOCKS_SUCCESS
-        } else {
-            SOCKS_FAILURE
-        };
-        socket.write_all(&reply).await.map_err(|_| Error::Forward)?;
-    }
-    let channel = channel?;
+    let stream = if dynamic {
+        socks_reply(&mut socket, channel).await?
+    } else {
+        channel?.into_stream()
+    };
     let _active = Active::start(state);
-    relay(socket, channel).await
+    relay(socket, stream).await
+}
+
+pub(super) async fn socks_reply(
+    socket: &mut (impl AsyncWrite + Unpin),
+    channel: Result<Channel<Msg>, Error>,
+) -> Result<russh::ChannelStream<Msg>, Error> {
+    // A raw Channel would leak if the SOCKS reply failed or was cancelled.
+    let stream = channel.map(Channel::into_stream);
+    let reply = if stream.is_ok() {
+        SOCKS_SUCCESS
+    } else {
+        SOCKS_FAILURE
+    };
+    socket.write_all(&reply).await.map_err(|_| Error::Forward)?;
+    stream
 }
 
 async fn socks_request(socket: &mut TcpStream) -> Result<Endpoint, Error> {
@@ -273,8 +301,14 @@ async fn socks_request(socket: &mut TcpStream) -> Result<Endpoint, Error> {
     request.await.map_err(|_| Error::Forward)
 }
 
-async fn relay(mut socket: TcpStream, channel: Channel<Msg>) -> Result<(), Error> {
-    tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream())
+/// Lets data received before the session ended reach local sockets.
+async fn drained(closed: &watch::Receiver<Option<Error>>) {
+    wait_closed(closed.clone()).await;
+    tokio::time::sleep(GRACE).await;
+}
+
+async fn relay(mut socket: TcpStream, mut channel: russh::ChannelStream<Msg>) -> Result<(), Error> {
+    tokio::io::copy_bidirectional(&mut socket, &mut channel)
         .await
         .map(|_| ())
         .map_err(|_| Error::Forward)
@@ -294,6 +328,14 @@ struct Route {
     state: Arc<State>,
     stopped: watch::Receiver<()>,
     timeout: Duration,
+    closed: watch::Receiver<Option<Error>>,
+}
+
+pub(super) fn matches_bind(bind: IpAddr, address: IpAddr) -> bool {
+    bind == address
+        || bind.is_unspecified()
+            && bind.is_ipv4() == address.is_ipv4()
+            && address == address.to_canonical()
 }
 
 impl Routes {
@@ -313,10 +355,7 @@ impl Routes {
         // Prefer a confirmed exact route, then a confirmed wildcard route.
         let route = entries
             .iter()
-            .filter(|route| {
-                let bind = route.requested.ip();
-                bind == address || bind.is_unspecified() && bind.is_ipv4() == address.is_ipv4()
-            })
+            .filter(|route| matches_bind(route.requested.ip(), address))
             .filter(|route| route.stopped.has_changed().is_ok())
             .filter_map(|route| {
                 let assigned = *route.assigned.borrow();
@@ -352,6 +391,7 @@ impl Route {
             let mut stopped = self.stopped.clone();
             tokio::select! {
                 _ = stopped.changed() => {},
+                _ = drained(&self.closed) => {},
                 result = self.relay(port, channel, reply) => {
                     if let Err(error) = result {
                         self.state.report(ForwardEvent::Error(error));
@@ -382,7 +422,7 @@ impl Route {
         let socket = deadline(self.timeout, proxy::tcp(&self.destination)).await?;
         reply.accept().await;
         let _active = Active::start(&self.state);
-        relay(socket, channel).await
+        relay(socket, channel.into_stream()).await
     }
 }
 
@@ -407,6 +447,7 @@ async fn remote(
         state: forward.state.clone(),
         stopped: stopped.clone(),
         timeout: connection.0.timeout,
+        closed: connection.0.link.closed.clone(),
     });
     let setup = deadline(connection.0.timeout, async {
         {

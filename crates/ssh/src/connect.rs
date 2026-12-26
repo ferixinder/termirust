@@ -5,16 +5,20 @@ use russh::client::{self, ChannelOpenHandle, DisconnectReason, Handle, RekeyServ
 use russh::keys::agent::AgentSessionBinding;
 use russh::keys::{Algorithm, HashAlg, PublicKeyOrCertificate};
 use russh::{Channel, cipher, kex, mac};
+use tokio::io::{AsyncWriteExt, DuplexStream, copy, sink};
 use tokio::sync::{oneshot, watch};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
-use crate::auth::{authenticate, open_agent};
+use crate::auth::{authenticate, bind_agent, display_text, open_agent};
 use crate::forward::Routes;
 use crate::known_hosts;
 use crate::runtime::{deadline, run};
 use crate::{
     Error, Hop, HostKeyPrompt, HostKeyStatus, KnownHosts, Peer, Progress, Prompter, Target, proxy,
 };
+
+/// How long buffered data may still move after a session has ended.
+pub(crate) const GRACE: Duration = Duration::from_secs(1);
 
 /// An authenticated, multiplexed SSH transport. Clones and live channels keep
 /// the transport and its jump hosts alive.
@@ -38,6 +42,31 @@ pub(crate) struct Link {
 }
 
 impl Connection {
+    /// Requests SSH shutdown for all clones, from the destination back to the first jump.
+    /// Force-closes a transport if it cannot shut down within the connection timeout.
+    pub async fn disconnect(&self) -> Result<(), Error> {
+        let connection = self.clone();
+        run(async move {
+            let mut result = Ok(());
+            for link in std::iter::once(&connection.0.link).chain(connection.0.jumps.iter().rev()) {
+                let shutdown = deadline(connection.0.timeout, async {
+                    // This only fails when the session has already ended.
+                    let _ = link
+                        .handle
+                        .disconnect(russh::Disconnect::ByApplication, "", "")
+                        .await;
+                    link.stop.closed().await;
+                    Ok(())
+                })
+                .await;
+                link.stop.send_replace(());
+                result = result.and(shutdown);
+            }
+            result
+        })
+        .await
+    }
+
     /// Waits for an SSH shutdown, a transport failure, or a keepalive timeout.
     pub async fn closed(&self) -> Error {
         let reason = wait_closed(self.0.link.closed.clone()).await;
@@ -121,15 +150,21 @@ async fn connect_inner(
             known_hosts.clone(),
             prompter.clone(),
             timeout.saturating_sub(start.elapsed()),
+            progress.clone(),
         )
         .await?;
         report(&progress, Progress::Authenticating(peer.clone()));
         let handle = Arc::get_mut(&mut link.handle).ok_or(Error::Protocol)?;
-        tokio::select! {
+        let reply = tokio::select! {
             biased;
-            reply = authenticate(handle, &peer, hop.auth, hop.legacy_algorithms, prompter.as_ref(), timeout) => reply?,
             reason = wait_closed(link.closed.clone()) => return Err(reason),
+            reply = authenticate(handle, &peer, hop.auth, hop.legacy_algorithms, prompter.as_ref(), timeout) => reply,
+        };
+        // russh closes the request queue before publishing the disconnect reason.
+        if handle.is_closed() {
+            return Err(wait_closed(link.closed.clone()).await);
         }
+        reply?;
         report(&progress, Progress::Connected(peer));
         links.push(link);
     }
@@ -195,15 +230,16 @@ fn configuration(hop: &Hop, keepalive: Option<Duration>, known: &dyn KnownHosts)
 }
 
 async fn establish(
-    mut stream: proxy::Stream,
+    stream: proxy::Stream,
     config: client::Config,
     peer: Peer,
     known_hosts: Arc<dyn KnownHosts>,
     prompter: Arc<dyn Prompter>,
     timeout: Duration,
+    progress: Option<async_channel::Sender<Progress>>,
 ) -> Result<Link, Error> {
-    let (stop, mut stopped) = watch::channel(());
-    let (socket, mut bridge) = tokio::io::duplex(32 * 1024);
+    let (stop, stopped) = watch::channel(());
+    let (socket, socket_bridge) = tokio::io::duplex(32 * 1024);
     let (closed_tx, closed) = watch::channel(None);
     let (prompt_started, prompt_notice) = oneshot::channel();
     let routes = Arc::new(Routes::default());
@@ -214,18 +250,15 @@ async fn establish(
         known_hosts,
         prompter,
         closed: closed_tx,
+        progress,
+        banner_budget: 4096,
         stopped: stopped.clone(),
         prompt_started: Some(prompt_started),
         routes: routes.clone(),
         agent_shells: agent_shells.clone(),
         binding: binding.clone(),
     };
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = stopped.changed() => {},
-            _ = tokio::io::copy_bidirectional(&mut bridge, &mut stream) => {},
-        }
-    });
+    tokio::spawn(bridge(stream, socket_bridge, stopped, closed.clone()));
     let attempt = client::connect_stream(Arc::new(config), socket, handler);
     tokio::pin!(attempt);
     let handle = tokio::select! {
@@ -245,11 +278,48 @@ async fn establish(
     })
 }
 
+/// Copies between russh and the transport until the session or its owner ends it.
+pub(crate) async fn bridge(
+    stream: proxy::Stream,
+    socket: DuplexStream,
+    mut stopped: watch::Receiver<()>,
+    closed: watch::Receiver<Option<Error>>,
+) {
+    let (mut outgoing, mut incoming) = tokio::io::split(socket);
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    // Ends when russh shuts down its writer, after flushing its last packets.
+    let send = async {
+        if copy(&mut outgoing, &mut writer).await.is_err() {
+            // Keep russh going. It may still have to read what the peer sent.
+            let _ = copy(&mut outgoing, &mut sink()).await;
+        }
+        let _ = writer.shutdown().await;
+    };
+    tokio::pin!(send);
+    let receive = async {
+        let _ = copy(&mut reader, &mut incoming).await;
+        let _ = incoming.shutdown().await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        _ = stopped.changed() => {},
+        _ = &mut send => {},
+        _ = receive => {},
+        // Don't wait for a dead peer to take the last packets.
+        _ = wait_closed(closed) => {
+            let _ = timeout(GRACE, send).await;
+        },
+    }
+}
+
 pub(crate) struct Handler {
     peer: Peer,
     known_hosts: Arc<dyn KnownHosts>,
     prompter: Arc<dyn Prompter>,
     closed: watch::Sender<Option<Error>>,
+    progress: Option<async_channel::Sender<Progress>>,
+    /// A server may send any number of banners, so this caps their total size.
+    banner_budget: usize,
     stopped: watch::Receiver<()>,
     prompt_started: Option<oneshot::Sender<()>>,
     routes: Arc<Routes>,
@@ -271,7 +341,9 @@ impl Handler {
         if status == HostKeyStatus::Revoked {
             return Err(Error::HostKeyRejected);
         }
-        if status == HostKeyStatus::Known || previous == Some(presented) {
+        if status == HostKeyStatus::Known
+            || status == HostKeyStatus::Unknown && previous == Some(presented)
+        {
             return Ok(true);
         }
         if let Some(previous) = previous
@@ -307,6 +379,15 @@ impl Handler {
 
 impl client::Handler for Handler {
     type Error = Error;
+
+    async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<(), Error> {
+        let text = display_text(banner, self.banner_budget, true);
+        if !text.is_empty() {
+            self.banner_budget -= text.len();
+            report(&self.progress, Progress::Banner(self.peer.clone(), text));
+        }
+        Ok(())
+    }
 
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Error> {
         self.verify(key, None).await
@@ -352,17 +433,21 @@ impl client::Handler for Handler {
         let binding = self.binding.clone();
         let mut stopped = self.stopped.clone();
         let mut shells = self.agent_shells.subscribe();
+        let closed = self.closed.subscribe();
         tokio::spawn(async move {
             let relay = async {
                 let Ok(mut agent) = deadline(Duration::from_secs(5), open_agent()).await else {
                     return;
                 };
-                if let Some(binding) = binding.get() {
-                    let _ = tokio::time::timeout(
+                if let Some(binding) = binding.get()
+                    && deadline(
                         Duration::from_secs(5),
-                        agent.bind_session(binding, true),
+                        bind_agent(&mut agent, binding, true),
                     )
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
                 reply.accept().await;
                 let _ = tokio::io::copy_bidirectional(
@@ -374,6 +459,7 @@ impl client::Handler for Handler {
             tokio::select! {
                 biased;
                 _ = shells.wait_for(|count| *count == 0) => {},
+                _ = wait_closed(closed) => {},
                 _ = stopped.changed() => {},
                 _ = relay => {},
             }

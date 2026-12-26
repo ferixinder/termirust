@@ -23,9 +23,11 @@ pub(crate) async fn tcp(endpoint: &Endpoint) -> Result<TcpStream, Error> {
     if addresses.is_empty() {
         return Err(Error::Dns);
     }
-    TcpStream::connect(addresses.as_slice())
+    let socket = TcpStream::connect(addresses.as_slice())
         .await
-        .map_err(|_| Error::Connect)
+        .map_err(|_| Error::Connect)?;
+    socket.set_nodelay(true).map_err(|_| Error::Connect)?;
+    Ok(socket)
 }
 
 pub(crate) async fn open(proxy: Option<Proxy>, endpoint: &Endpoint) -> Result<Stream, Error> {
@@ -74,7 +76,7 @@ pub(crate) async fn open(proxy: Option<Proxy>, endpoint: &Endpoint) -> Result<St
             let stdin = child.stdin.take().ok_or(Error::Proxy)?;
             let stdout = child.stdout.take().ok_or(Error::Proxy)?;
             Ok(Box::new(CommandIo {
-                stdin,
+                stdin: Some(stdin),
                 stdout,
                 _child: child,
             }))
@@ -83,7 +85,7 @@ pub(crate) async fn open(proxy: Option<Proxy>, endpoint: &Endpoint) -> Result<St
 }
 
 struct CommandIo {
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     _child: Child,
 }
@@ -104,15 +106,21 @@ impl AsyncWrite for CommandIo {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.stdin).poll_write(cx, bytes)
+        let stdin = self.stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        Pin::new(stdin).poll_write(cx, bytes)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stdin).poll_flush(cx)
+        match &mut self.stdin {
+            Some(stdin) => Pin::new(stdin).poll_flush(cx),
+            None => Poll::Ready(Ok(())),
+        }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stdin).poll_shutdown(cx)
+        std::task::ready!(self.as_mut().poll_flush(cx))?;
+        self.stdin.take();
+        Poll::Ready(Ok(()))
     }
 }
 

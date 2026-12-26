@@ -7,14 +7,25 @@ use russh::client;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use termirust_terminal::{Backend, TermSize};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::connect::wait_closed;
 use crate::proxy::Stream;
 use crate::runtime::{deadline, run, runtime};
 use crate::{Connection, Error};
 
 /// Resolves to the server's exit status, if one was sent.
-pub type ExitStatus = oneshot::Receiver<Option<u32>>;
+pub struct ExitStatus(oneshot::Receiver<Option<u32>>);
+
+impl Future for ExitStatus {
+    type Output = Option<u32>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0)
+            .poll(cx)
+            .map(|result| result.unwrap_or_default())
+    }
+}
 
 pub struct ExecOutput {
     pub stdout: Vec<u8>,
@@ -84,7 +95,7 @@ impl Connection {
             let timeout = connection.0.timeout;
             let (channel, agent) = deadline(timeout, prepare_shell(&connection, size)).await?;
             let (exit, status) = oneshot::channel();
-            let (read, reader) = async_channel::bounded(2);
+            let (read, reader) = mpsc::channel(3);
             let (writer, write) = async_channel::bounded(1);
             let (resize, sizes) = watch::channel(size);
             let closed = connection.0.link.closed.clone();
@@ -101,7 +112,7 @@ impl Connection {
                     resize.send_replace(size);
                 }),
             };
-            Ok((backend, status))
+            Ok((backend, ExitStatus(status)))
         })
         .await
     }
@@ -122,7 +133,8 @@ impl Connection {
                 let channel = open.channel()?;
                 channel.exec(true, command).await?;
                 confirm(channel).await?;
-                channel.eof().await?;
+                // A short-lived command may already have closed the channel.
+                let _ = channel.eof().await;
                 Ok(open)
             })
             .await?;
@@ -140,7 +152,7 @@ impl Connection {
                         output.exit_status = Some(exit_status);
                         continue;
                     }
-                    ChannelMsg::Close => break,
+                    ChannelMsg::Close => return Ok(output),
                     _ => continue,
                 };
                 let remaining = limit.saturating_sub(output.stdout.len() + output.stderr.len());
@@ -292,7 +304,7 @@ struct WriteRequest {
 async fn shell_task(
     channel: ClientChannel,
     agent: Option<AgentAccess>,
-    output: async_channel::Sender<Vec<u8>>,
+    output: mpsc::Sender<Vec<u8>>,
     input: async_channel::Receiver<WriteRequest>,
     sizes: watch::Receiver<TermSize>,
     exit: oneshot::Sender<Option<u32>>,
@@ -300,11 +312,15 @@ async fn shell_task(
 ) {
     let (mut read, write) = channel.split();
     let mut status = None;
+    let mut dropped = sizes.clone();
     tokio::select! {
-        _ = shell_read(&mut read, output, &mut status) => {},
-        _ = shell_write(&write, input) => {},
-        _ = resize(&write, sizes) => {},
-        _ = crate::connect::wait_closed(closed) => {},
+        _ = shell_read(&mut read, output, &mut status, closed) => {},
+        _ = dropped.wait_for(|_| false) => {},
+        // Failed writes must not cancel queued output or the exit status.
+        _ = async {
+            tokio::join!(shell_write(&write, input), resize(&write, sizes));
+            std::future::pending::<()>().await;
+        } => {},
     }
     drop(agent);
     let _ = exit.send(status);
@@ -313,20 +329,41 @@ async fn shell_task(
 
 async fn shell_read(
     read: &mut ChannelReadHalf,
-    output: async_channel::Sender<Vec<u8>>,
+    output: mpsc::Sender<Vec<u8>>,
     status: &mut Option<u32>,
+    closed: watch::Receiver<Option<Error>>,
 ) {
+    // Reserve one slot for the finite tail left in russh at disconnect.
+    // This lets us reach ExitStatus even if the terminal stops reading.
+    let Ok(last) = output.reserve().await else {
+        return;
+    };
+    let disconnected = wait_closed(closed);
+    tokio::pin!(disconnected);
+    let mut tail = Vec::new();
     while let Some(msg) = read.wait().await {
         match msg {
             ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                if output.send(data.to_vec()).await.is_err() {
-                    break;
+                if tail.is_empty() {
+                    tokio::select! {
+                        biased;
+                        slot = output.reserve() => match slot {
+                            Ok(slot) => slot.send(data.to_vec()),
+                            Err(_) => break,
+                        },
+                        _ = &mut disconnected => tail.extend_from_slice(&data),
+                    }
+                } else {
+                    tail.extend_from_slice(&data);
                 }
             }
             ChannelMsg::ExitStatus { exit_status } => *status = Some(exit_status),
             ChannelMsg::Close => break,
             _ => {}
         }
+    }
+    if !tail.is_empty() {
+        last.send(tail);
     }
 }
 
@@ -341,34 +378,24 @@ async fn shell_write(
         let _ = request.done.try_send(());
     }
     let _ = write.eof().await;
-    std::future::pending::<()>().await;
 }
 
 async fn resize(write: &ChannelWriteHalf<client::Msg>, mut sizes: watch::Receiver<TermSize>) {
-    // A stalled write must not stop noticing when the resize callback is dropped.
-    let mut dropped = sizes.clone();
-    let changes = async {
-        loop {
-            let size = *sizes.borrow_and_update();
-            let (cols, rows, width, height) = dimensions(size);
-            if write
-                .window_change(cols, rows, width, height)
-                .await
-                .is_err()
-                || sizes.changed().await.is_err()
-            {
-                return;
-            }
+    while sizes.changed().await.is_ok() {
+        let size = *sizes.borrow_and_update();
+        let (cols, rows, width, height) = dimensions(size);
+        if write
+            .window_change(cols, rows, width, height)
+            .await
+            .is_err()
+        {
+            break;
         }
-    };
-    tokio::select! {
-        _ = changes => {},
-        _ = dropped.wait_for(|_| false) => {},
     }
 }
 
 struct ShellReader {
-    reader: async_channel::Receiver<Vec<u8>>,
+    reader: mpsc::Receiver<Vec<u8>>,
     remaining: Vec<u8>,
     offset: usize,
 }
@@ -379,7 +406,7 @@ impl Read for ShellReader {
             return Ok(0);
         }
         while self.offset == self.remaining.len() {
-            let Ok(bytes) = self.reader.recv_blocking() else {
+            let Some(bytes) = self.reader.blocking_recv() else {
                 return Ok(0);
             };
             self.remaining = bytes;
