@@ -1,0 +1,160 @@
+use std::io::{self, Write};
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{Error, Result, Secret};
+
+const NONCE: usize = 24;
+
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Random)?;
+    Ok(bytes)
+}
+
+/// A 256-bit key that is wiped when dropped.
+#[derive(Clone)]
+pub(crate) struct Key(Zeroizing<[u8; 32]>);
+
+impl Key {
+    pub fn generate() -> Result<Self> {
+        Ok(Self(Zeroizing::new(random()?)))
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        Some(Self(Zeroizing::new(bytes.try_into().ok()?)))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    fn cipher(&self) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305::new(&(*self.0).into())
+    }
+
+    /// Returns `nonce | ciphertext`. `context` is authenticated but not stored.
+    pub fn seal(&self, plaintext: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+        let nonce: [u8; NONCE] = random()?;
+        let payload = Payload {
+            msg: plaintext,
+            aad: context,
+        };
+        let sealed = self
+            .cipher()
+            .encrypt(&XNonce::from(nonce), payload)
+            .map_err(|_| Error::Damaged)?;
+        Ok([nonce.as_slice(), &sealed].concat())
+    }
+
+    /// Returns `None` when the key or context is wrong or the data was changed.
+    pub fn open(&self, sealed: &[u8], context: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let (nonce, msg) = sealed.split_first_chunk::<NONCE>()?;
+        let payload = Payload { msg, aad: context };
+        self.cipher()
+            .decrypt(&XNonce::from(*nonce), payload)
+            .ok()
+            .map(Zeroizing::new)
+    }
+}
+
+/// Settings of the password derivation, stored next to the wrapped key so they can be
+/// raised later without breaking old vaults.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Kdf {
+    salt: [u8; 16],
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+}
+
+impl Kdf {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            salt: random()?,
+            // RFC 9106's second recommended option: 64 MiB, 3 passes, 4 lanes.
+            memory_kib: 64 * 1024,
+            passes: 3,
+            lanes: 4,
+        })
+    }
+
+    pub fn derive(&self, password: &Secret) -> Result<Key> {
+        // The settings come from the file, so refuse absurd values before allocating.
+        if self.memory_kib > 1024 * 1024 || self.passes > 64 || self.lanes > 64 {
+            return Err(Error::Damaged);
+        }
+        let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
+            .map_err(|_| Error::Damaged)?;
+        let mut key = Zeroizing::new([0; 32]);
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(password.expose().as_bytes(), &self.salt, key.as_mut())
+            .map_err(|_| Error::Damaged)?;
+        Ok(Key(key))
+    }
+}
+
+/// Serializes without leaving copies of the plaintext behind when the buffer grows.
+pub(crate) fn to_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
+    struct Buffer(Zeroizing<Vec<u8>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let needed = self.0.len() + bytes.len();
+            if needed > self.0.capacity() {
+                let mut bigger = Vec::with_capacity(needed.next_power_of_two());
+                bigger.extend_from_slice(&self.0);
+                self.0.zeroize();
+                *self.0 = bigger;
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut buffer = Buffer(Zeroizing::new(Vec::with_capacity(1024)));
+    serde_json::to_writer(&mut buffer, value).map_err(|_| Error::Damaged)?;
+    Ok(buffer.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sealed_data_is_bound_to_key_and_context() {
+        let key = Key::generate().expect("key");
+        let sealed = key.seal(b"data", b"context").expect("sealed");
+        assert_eq!(
+            key.open(&sealed, b"context").expect("opens").as_slice(),
+            b"data"
+        );
+        assert!(key.open(&sealed, b"other").is_none());
+        assert!(
+            Key::generate()
+                .expect("key")
+                .open(&sealed, b"context")
+                .is_none()
+        );
+        let mut changed = sealed.clone();
+        *changed.last_mut().expect("not empty") ^= 1;
+        assert!(key.open(&changed, b"context").is_none());
+        assert!(key.open(b"short", b"context").is_none());
+        assert_ne!(sealed, key.seal(b"data", b"context").expect("sealed"));
+    }
+
+    #[test]
+    fn long_values_survive_buffer_growth() {
+        let text = "ş".repeat(5000);
+        let json = to_json(&text).expect("json");
+        assert_eq!(serde_json::from_slice::<String>(&json).expect("text"), text);
+    }
+}
