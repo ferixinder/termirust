@@ -8353,6 +8353,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "gpui-kit",
+ "jiff 1.1.1",
  "rand 0.10.5",
  "russh",
  "serde",

@@ -3,21 +3,23 @@
 mod server;
 
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
 use termirust_vault::{
-    DeviceKeys, Host, HostId, KnownHost, KnownHostId, Result, Secret, Settings, Snippet, SnippetId,
-    Writer,
+    DeviceKeys, Forward, ForwardId, ForwardKind, Host, HostId, Identity, IdentityId, KnownHost,
+    KnownHostId, Result, Secret, Settings, Snippet, SnippetId, Writer,
 };
 use zeroize::Zeroizing;
 
 use crate::store::{State, data, store};
 use crate::tests::server::Server;
 use crate::workspace::Workspace;
-use crate::{i18n, settings, store, terminal_view, theme, workspace};
+use crate::{i18n, settings, store, terminal_view, theme, tunnels, workspace};
 
 #[derive(Default)]
 struct MemoryKeys(Mutex<HashMap<String, Vec<u8>>>);
@@ -41,7 +43,7 @@ impl DeviceKeys for MemoryKeys {
 struct Window {
     handle: AnyWindowHandle,
     workspace: Entity<Workspace>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn open(cx: &mut TestAppContext) -> Window {
@@ -55,6 +57,7 @@ fn open(cx: &mut TestAppContext) -> Window {
         i18n::init(cx);
         theme::init(cx);
         store::init(Arc::new(MemoryKeys::default()), cx);
+        tunnels::init(cx);
         terminal_view::init(cx);
         workspace::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
@@ -70,7 +73,7 @@ fn open(cx: &mut TestAppContext) -> Window {
     Window {
         handle,
         workspace,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -125,6 +128,12 @@ impl Window {
 
     fn wait_for(&self, id: &'static str, cx: &mut TestAppContext) {
         self.wait(id, cx, |cx| self.shows(id, cx));
+    }
+
+    fn wait_for_shells(&self, count: usize, cx: &mut TestAppContext) {
+        self.wait("shell", cx, |cx| {
+            cx.read(|cx| self.workspace.read(cx).shell_count(cx)) == count
+        });
     }
 
     fn shows(&self, id: &'static str, cx: &mut TestAppContext) -> bool {
@@ -308,4 +317,151 @@ fn changed_host_keys_need_consent(cx: &mut TestAppContext) {
     window.click("refuse", cx);
     window.wait_for("again", cx);
     cx.read(|cx| assert!(data(cx).known_hosts == [old]));
+}
+
+/// A host that connects without questions.
+fn known_host(
+    server: &Server,
+    cx: &mut TestAppContext,
+    adjust: impl FnOnce(&mut Settings),
+) -> HostId {
+    let login = Identity {
+        id: IdentityId::new(),
+        label: String::new(),
+        username: server::USER.into(),
+        password: Some(Secret::new(server::PASSWORD)),
+        key: None,
+    };
+    let mut host = host(server);
+    host.settings.identity = Some(login.id);
+    adjust(&mut host.settings);
+    let known = KnownHost {
+        id: KnownHostId::new(),
+        address: host.address.clone(),
+        port: server.port,
+        key: server.key.clone(),
+    };
+    let id = host.id;
+    change(cx, move |w| {
+        w.put(&login)?;
+        w.put(&known)?;
+        w.put(&host)
+    });
+    id
+}
+
+#[gpui_kit::test]
+fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    let typed = |text: &str| {
+        let count = |c| server.typed().matches(c).count();
+        text.chars().map(count).collect::<Vec<_>>()
+    };
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(2, cx);
+    assert_eq!(window.tabs(cx), 1);
+
+    // The new terminal has the focus and gets the input alone.
+    window.input("a", cx);
+    window.wait("input", cx, |_| server.typed() == "a");
+    window.click("broadcast", cx);
+    window.input("b", cx);
+    window.wait("shared input", cx, |_| typed("ab") == [1, 2]);
+    window.click("broadcast", cx);
+    window.input("c", cx);
+    window.wait("input", cx, |_| typed("abc") == [1, 2, 1]);
+
+    // Closing one leaves the other one, which gets the focus.
+    window.press("enter", cx);
+    window.input("exit", cx);
+    window.press("enter", cx);
+    window.wait_for_shells(1, cx);
+    assert_eq!(window.tabs(cx), 1);
+    window.input("exit", cx);
+    window.press("enter", cx);
+    window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+}
+
+#[gpui_kit::test]
+fn sessions_are_recorded_only_when_wanted(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let silent = known_host(&server, cx, |_| {});
+    window.connect(silent, cx);
+    window.wait_for_shells(1, cx);
+    window.input("exit", cx);
+    window.press("enter", cx);
+    window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+    cx.read(|cx| assert!(data(cx).logs.is_empty()));
+
+    let host = known_host(&server, cx, |settings| settings.log_sessions = Some(true));
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.input("exit", cx);
+    window.press("enter", cx);
+    window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+    let log = cx.read(|cx| data(cx).logs.first().cloned().expect("log"));
+    assert!(log.host == host);
+    let dir = window.dir.path().join("logs");
+    window.wait("complete log", cx, |_| {
+        let content = log.read(&dir).expect("log");
+        content.complete && content.output.starts_with(b"exit")
+    });
+}
+
+#[gpui_kit::test]
+fn port_forwards_run_without_a_terminal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let forward = Forward {
+        id: ForwardId::new(),
+        label: String::new(),
+        host: known_host(&server, cx, |_| {}),
+        kind: ForwardKind::Local,
+        bind_address: String::new(),
+        bind_port: 0,
+        target_address: "echo.example".into(),
+        target_port: 7,
+    };
+    let id = forward.id;
+    change(cx, move |w| w.put(&forward));
+    let toggle = |cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| {
+            tunnels::tunnels(cx).update(cx, |this, cx| this.toggle(id, window, cx));
+        });
+    };
+    toggle(cx);
+    let mut address = None;
+    window.wait("forward", cx, |cx| {
+        cx.read(|cx| {
+            if let Some(tunnels::Status::Active { address: at, .. }) = tunnels::status(id, cx) {
+                address = Some(*at);
+            }
+        });
+        address.is_some()
+    });
+    let address = address.expect("address");
+    assert!(address.ip().is_loopback());
+    let mut client = TcpStream::connect(address).expect("connected");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    client.write_all(b"ping").expect("sent");
+    let mut answer = [0; 4];
+    client.read_exact(&mut answer).expect("answer");
+    assert_eq!(&answer, b"ping");
+    assert_eq!(window.tabs(cx), 0);
+
+    toggle(cx);
+    window.wait("end of the forward", cx, |_| {
+        TcpStream::connect(address).is_err()
+    });
+    cx.read(|cx| assert!(tunnels::status(id, cx).is_none()));
 }

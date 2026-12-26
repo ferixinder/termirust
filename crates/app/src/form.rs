@@ -47,9 +47,32 @@ pub fn choices<T: Clone + PartialEq + 'static>(
         value: Some(value),
         title: title.into(),
     }));
+    list(entries, &selected, window, cx)
+}
+
+/// A drop-down list in which something is always selected.
+pub fn options<T: Clone + PartialEq + 'static>(
+    items: impl IntoIterator<Item = (T, String)>,
+    selected: &T,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Choices<T>> {
+    let entries = items.into_iter().map(|(value, title)| Choice {
+        value,
+        title: title.into(),
+    });
+    list(entries.collect(), selected, window, cx)
+}
+
+fn list<T: Clone + PartialEq + 'static>(
+    entries: Vec<Choice<T>>,
+    selected: &T,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Choices<T>> {
     let index = entries
         .iter()
-        .position(|entry| entry.value == selected)
+        .position(|entry| entry.value == *selected)
         .unwrap_or(0);
     let searchable = entries.len() > 8;
     cx.new(|cx| {
@@ -63,6 +86,10 @@ pub fn chosen<T: Clone + PartialEq + 'static>(
     cx: &App,
 ) -> Option<T> {
     choices.read(cx).selected_value().cloned().flatten()
+}
+
+pub fn picked<T: Clone + PartialEq + 'static>(choices: &Entity<Choices<T>>, cx: &App) -> Option<T> {
+    choices.read(cx).selected_value().cloned()
 }
 
 pub fn text(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
@@ -163,14 +190,12 @@ pub fn section(title: Msg, hint: Option<Msg>, cx: &App) -> Div {
         )
 }
 
-/// The frame all detail pages share: a heading with buttons above a scrolling form.
-pub fn page(
-    id: &'static str,
+/// The heading with buttons that all detail pages share.
+pub fn frame(
     title: SharedString,
     subtitle: Option<SharedString>,
     buttons: impl IntoIterator<Item = AnyElement>,
     error: Option<SharedString>,
-    content: impl IntoIterator<Item = AnyElement>,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
@@ -218,14 +243,26 @@ pub fn page(
                     .child(error),
             )
         })
-        .child(
-            div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
-                v_flex()
-                    .max_w(px(680.))
-                    .px_6()
-                    .py_5()
-                    .gap_5()
-                    .children(content),
-            ),
-        )
+}
+
+/// A page with a scrolling form.
+pub fn page(
+    id: &'static str,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    buttons: impl IntoIterator<Item = AnyElement>,
+    error: Option<SharedString>,
+    content: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
+    frame(title, subtitle, buttons, error, cx).child(
+        div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
+            v_flex()
+                .max_w(px(680.))
+                .px_6()
+                .py_5()
+                .gap_5()
+                .children(content),
+        ),
+    )
 }

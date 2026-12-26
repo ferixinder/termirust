@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui::*;
 use termirust_vault::{
     DeviceKeys, Error, Forward, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
-    KnownHost, LockedVault, Opened, OsKeychain, Proxy, ProxyId, Result, Secret, Settings, Snippet,
-    SnippetId, SshKey, Vault, Writer, group_chain,
+    KnownHost, LockedVault, Opened, OsKeychain, Proxy, ProxyId, Result, Secret, SessionLog,
+    Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
 };
 
 use crate::settings;
@@ -21,6 +21,7 @@ pub struct Data {
     pub proxies: Vec<Proxy>,
     pub snippets: Vec<Snippet>,
     pub forwards: Vec<Forward>,
+    pub logs: Vec<SessionLog>,
 }
 
 impl Data {
@@ -34,12 +35,16 @@ impl Data {
             proxies: vault.list()?,
             snippets: vault.list()?,
             forwards: vault.list()?,
+            logs: vault.list()?,
         };
+        data.logs.sort_by_key(|log| std::cmp::Reverse(log.started));
         data.hosts.sort_by_cached_key(|h| h.name().to_lowercase());
         data.groups.sort_by_cached_key(|g| g.label.to_lowercase());
         data.identities
             .sort_by_cached_key(|i| i.label.to_lowercase());
         data.keys.sort_by_cached_key(|k| k.label.to_lowercase());
+        data.proxies.sort_by_cached_key(|p| p.label.to_lowercase());
+        data.forwards.sort_by_cached_key(|f| f.label.to_lowercase());
         data.known_hosts
             .sort_by(|a, b| (&a.address, a.port).cmp(&(&b.address, b.port)));
         data.snippets

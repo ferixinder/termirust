@@ -6,8 +6,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
-    Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, Secret, Settings, SnippetId,
-    group_chain,
+    Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, ProxyId, Secret, Settings,
+    SnippetId, group_chain,
 };
 
 use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
@@ -16,6 +16,7 @@ use crate::form::{
     text, textarea, value,
 };
 use crate::i18n::{i18n, t};
+use crate::network_editors::proxy_name;
 use crate::store::{Data, data};
 
 enum Target {
@@ -39,8 +40,10 @@ pub struct HostEditor {
     password: Entity<InputState>,
     key: Entity<Choices<Option<KeyId>>>,
     jump_host: Entity<Choices<Option<HostId>>>,
+    proxy: Entity<Choices<Option<ProxyId>>>,
     agent_forwarding: Entity<Choices<Option<bool>>>,
     legacy_algorithms: Entity<Choices<Option<bool>>>,
+    log_sessions: Entity<Choices<Option<bool>>>,
     keepalive: Entity<InputState>,
     snippet: Entity<Choices<Option<SnippetId>>>,
     environment: Entity<TextareaState>,
@@ -136,6 +139,8 @@ impl HostEditor {
             .map(|s| (s.id, s.label.clone()))
             .collect();
 
+        let proxies: Vec<_> = all.proxies.iter().map(|p| (p.id, proxy_name(p))).collect();
+
         let switch = [(true, t(Msg::On, cx)), (false, t(Msg::Off, cx))]
             .map(|(value, title)| (value, title.to_string()));
         let inherited = t(Msg::Inherited, cx);
@@ -164,17 +169,22 @@ impl HostEditor {
             jump_host: choices(
                 hosts,
                 inherited.clone(),
-                settings
-                    .jump_hosts
-                    .as_ref()
-                    .and_then(|j| j.first().copied()),
+                settings.jump_hosts.as_ref().and_then(|j| j.last().copied()),
                 window,
                 cx,
             ),
+            proxy: choices(proxies, inherited.clone(), settings.proxy, window, cx),
             agent_forwarding: choices(
                 switch.clone(),
                 inherited.clone(),
                 settings.agent_forwarding,
+                window,
+                cx,
+            ),
+            log_sessions: choices(
+                switch.clone(),
+                inherited.clone(),
+                settings.log_sessions,
                 window,
                 cx,
             ),
@@ -231,6 +241,15 @@ impl HostEditor {
             Target::Host(host) => host.group,
             Target::Group(group) => group.parent,
         }
+    }
+
+    /// Imported hosts can have several in a row, of which the page shows the last one. They
+    /// stay as they are until another one is chosen.
+    fn jump_hosts(&self, cx: &App) -> Option<Vec<HostId>> {
+        let chosen = chosen(&self.jump_host, cx)?;
+        let old = self.old_settings().jump_hosts.clone();
+        let old = old.filter(|hosts| hosts.last() == Some(&chosen));
+        Some(old.unwrap_or_else(|| vec![chosen]))
     }
 
     fn old_settings(&self) -> &Settings {
@@ -297,13 +316,14 @@ impl HostEditor {
         let settings = Settings {
             port,
             identity: shared.or(login.as_ref().map(|i| i.id)),
-            jump_hosts: chosen(&self.jump_host, cx).map(|host| vec![host]),
+            jump_hosts: self.jump_hosts(cx),
+            proxy: chosen(&self.proxy, cx),
             agent_forwarding: chosen(&self.agent_forwarding, cx),
             legacy_algorithms: chosen(&self.legacy_algorithms, cx),
+            log_sessions: chosen(&self.log_sessions, cx),
             keepalive_seconds,
             startup_snippet: chosen(&self.snippet, cx),
             environment,
-            ..self.old_settings().clone()
         };
         let unused = own.filter(|_| login.is_none());
 
@@ -509,7 +529,11 @@ impl Render for HostEditor {
         let connection = section(Msg::Connection, None, cx)
             .child(row([
                 select(Msg::JumpHost, &self.jump_host, cx),
+                select(Msg::Proxy, &self.proxy, cx),
+            ]))
+            .child(row([
                 select(Msg::StartupSnippet, &self.snippet, cx),
+                select(Msg::LogSessions, &self.log_sessions, cx),
             ]))
             .child(row([
                 select(Msg::AgentForwarding, &self.agent_forwarding, cx),

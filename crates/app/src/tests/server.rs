@@ -13,6 +13,8 @@ pub const PASSWORD: &str = "correct horse";
 
 pub struct Server {
     pub port: u16,
+    /// As in the known hosts.
+    pub key: String,
     /// Everything typed into its shells.
     pub typed: Arc<Mutex<Vec<u8>>>,
     _runtime: Runtime,
@@ -22,6 +24,8 @@ impl Server {
     pub fn start() -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
+        let public = key.public_key().to_openssh().expect("public key");
+        let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
         let mut config = server::Config::default();
         config.keys = vec![key];
         let config = Arc::new(config);
@@ -35,6 +39,7 @@ impl Server {
             while let Ok((socket, _)) = listener.accept().await {
                 let handler = Handler {
                     typed: shared.clone(),
+                    line: Vec::new(),
                 };
                 let config = config.clone();
                 tokio::spawn(async move {
@@ -46,6 +51,7 @@ impl Server {
         });
         Self {
             port,
+            key: public,
             typed,
             _runtime: runtime,
         }
@@ -58,6 +64,8 @@ impl Server {
 
 struct Handler {
     typed: Arc<Mutex<Vec<u8>>>,
+    /// The same for this connection only.
+    line: Vec<u8>,
 }
 
 impl server::Handler for Handler {
@@ -78,6 +86,25 @@ impl server::Handler for Handler {
         _: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
+        Ok(())
+    }
+
+    /// Every forwarded connection ends at an echo service.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        _: &str,
+        _: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        tokio::spawn(async move {
+            let (mut reader, mut writer) = tokio::io::split(channel.into_stream());
+            let _ = tokio::io::copy(&mut reader, &mut writer).await;
+        });
         Ok(())
     }
 
@@ -110,12 +137,12 @@ impl server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.data(id, data.to_vec())?;
-        let mut typed = self.typed.lock().expect("lock");
-        typed.extend(data);
-        if typed.ends_with(b"exit\r") {
+        self.typed.lock().expect("lock").extend(data);
+        self.line.extend(data);
+        if self.line.ends_with(b"exit\r") {
             session.exit_status_request(id, 0)?;
             session.close(id)?;
-        } else if typed.ends_with(b"crash\r") {
+        } else if self.line.ends_with(b"crash\r") {
             return Err(russh::Error::Disconnect);
         }
         Ok(())

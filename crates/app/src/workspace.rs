@@ -12,17 +12,22 @@ use gpui::component::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::HostId;
+use termirust_vault::{HostId, SnippetId};
 
 use crate::credential_editors::{IdentityEditor, KeyEditor, KnownHostView, SnippetEditor};
 use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
 use crate::host_editor::HostEditor;
 use crate::i18n::{i18n, t};
+use crate::layout::Node;
+use crate::network_editors::{ForwardEditor, ProxyEditor};
 use crate::pane::{Pane, PaneEvent, Source};
+use crate::recording::{self, LogView};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{State, data, store};
+use crate::terminal_view::Typed;
 use crate::theme;
+use crate::tunnels::tunnels;
 use crate::unlock::Unlock;
 
 actions!(
@@ -32,7 +37,11 @@ actions!(
         CloseTab,
         OpenPalette,
         TogglePanel,
-        OpenSettings
+        OpenSettings,
+        SplitRight,
+        SplitDown,
+        NextPane,
+        ToggleBroadcast
     ]
 );
 
@@ -40,15 +49,49 @@ const CONTEXT: &str = "Workspace";
 
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
-    let [new, close, palette, panel, settings] = ["cmd-t", "cmd-w", "cmd-k", "cmd-b", "cmd-,"];
+    let [
+        new,
+        close,
+        palette,
+        panel,
+        settings,
+        right,
+        down,
+        next,
+        broadcast,
+    ] = [
+        "cmd-t",
+        "cmd-w",
+        "cmd-k",
+        "cmd-b",
+        "cmd-,",
+        "cmd-d",
+        "cmd-shift-d",
+        "cmd-]",
+        "cmd-shift-i",
+    ];
     // Shells use the plain Ctrl combinations themselves.
     #[cfg(not(target_os = "macos"))]
-    let [new, close, palette, panel, settings] = [
+    let [
+        new,
+        close,
+        palette,
+        panel,
+        settings,
+        right,
+        down,
+        next,
+        broadcast,
+    ] = [
         "ctrl-shift-t",
         "ctrl-shift-w",
         "ctrl-shift-p",
         "ctrl-shift-b",
         "ctrl-,",
+        "ctrl-shift-d",
+        "ctrl-shift-s",
+        "ctrl-shift-n",
+        "ctrl-shift-i",
     ];
     cx.bind_keys([
         KeyBinding::new(new, NewTerminal, Some(CONTEXT)),
@@ -56,12 +99,20 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(palette, OpenPalette, Some(CONTEXT)),
         KeyBinding::new(panel, TogglePanel, Some(CONTEXT)),
         KeyBinding::new(settings, OpenSettings, Some(CONTEXT)),
+        KeyBinding::new(right, SplitRight, Some(CONTEXT)),
+        KeyBinding::new(down, SplitDown, Some(CONTEXT)),
+        KeyBinding::new(next, NextPane, Some(CONTEXT)),
+        KeyBinding::new(broadcast, ToggleBroadcast, Some(CONTEXT)),
     ]);
 }
 
+/// One or more terminals next to each other.
 struct Tab {
-    view: Entity<Pane>,
-    _events: Subscription,
+    id: usize,
+    root: Node<Entity<Pane>>,
+    focused: Entity<Pane>,
+    /// Whether everything typed goes to all terminals.
+    broadcast: bool,
 }
 
 /// The page of the selected entry.
@@ -75,6 +126,7 @@ struct Detail {
 #[derive(Clone, Copy)]
 enum Choice {
     Connect(HostId),
+    Run(SnippetId),
     New(New),
     Terminal,
     Settings,
@@ -87,8 +139,12 @@ pub struct Workspace {
     panel_visible: bool,
     detail: Option<Detail>,
     tabs: Vec<Tab>,
-    /// The terminal in front, or `None` for the detail page.
-    active: Option<EntityId>,
+    /// The tab in front, or `None` for the detail page.
+    active: Option<usize>,
+    /// The tab that was in front most recently.
+    last: Option<usize>,
+    /// Never used twice, so that nothing remembers the size of something else.
+    next_id: usize,
     /// Shown instead of everything else while the vault is not open.
     unlock: Option<Entity<Unlock>>,
     importing: bool,
@@ -116,6 +172,8 @@ impl Workspace {
             detail: None,
             tabs: Vec::new(),
             active: None,
+            last: None,
+            next_id: 0,
             unlock: Some(cx.new(|cx| Unlock::new(window, cx))),
             importing: false,
             focus,
@@ -148,6 +206,10 @@ impl Workspace {
         match *event {
             ExplorerEvent::Open(item) => self.open(item, window, cx),
             ExplorerEvent::Connect(host) => self.connect(host, window, cx),
+            ExplorerEvent::Run(snippet) => self.run_snippet(snippet, window, cx),
+            ExplorerEvent::Toggle(forward) => {
+                tunnels(cx).update(cx, |tunnels, cx| tunnels.toggle(forward, window, cx));
+            }
             ExplorerEvent::New(new) => self.create(new, window, cx),
             ExplorerEvent::ImportTermius => self.import_termius(window, cx),
         }
@@ -190,6 +252,24 @@ impl Workspace {
                     self.show_editor(editor, window, cx);
                 }
             }
+            Item::Forward(id) => {
+                if let Some(forward) = find(&all.forwards, |f| f.id == id) {
+                    let editor = cx.new(|cx| ForwardEditor::new(Some(forward), None, window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Proxy(id) => {
+                if let Some(proxy) = find(&all.proxies, |p| p.id == id) {
+                    let editor = cx.new(|cx| ProxyEditor::new(Some(proxy), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Log(id) => {
+                if let Some(log) = recording::find(id, cx) {
+                    let view = cx.new(|cx| LogView::new(log, window, cx));
+                    self.show_editor(view, window, cx);
+                }
+            }
             Item::KnownHost(id) => {
                 if let Some(known) = find(&all.known_hosts, |k| k.id == id) {
                     let view = cx.new(|_| KnownHostView::new(known));
@@ -224,6 +304,14 @@ impl Workspace {
                 let editor = cx.new(|cx| SnippetEditor::new(None, window, cx));
                 self.show_editor(editor, window, cx);
             }
+            New::Forward => {
+                let editor = cx.new(|cx| ForwardEditor::new(None, None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Proxy => {
+                let editor = cx.new(|cx| ProxyEditor::new(None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
         }
     }
 
@@ -248,6 +336,7 @@ impl Workspace {
                     }
                 }
                 EditorEvent::Connect(host) => this.connect(host, window, cx),
+                EditorEvent::Run(snippet) => this.run_snippet(snippet, window, cx),
             }
             cx.notify();
         });
@@ -357,7 +446,14 @@ impl Workspace {
             command(Msg::TabNewTerminal, IconName::SquareTerminal),
             Choice::Terminal,
         ));
-        for new in [New::Host, New::Group, New::Identity, New::Key, New::Snippet] {
+        for snippet in &data(cx).snippets {
+            let item = CommandItem::new()
+                .label(snippet.label.clone())
+                .icon(IconName::Braces)
+                .keywords([snippet.package.clone()]);
+            entries.push((item, Choice::Run(snippet.id)));
+        }
+        for new in New::ALL {
             entries.push((command(new.title(), new.icon()), Choice::New(new)));
         }
         entries.push((
@@ -402,6 +498,7 @@ impl Workspace {
     fn run(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
             Choice::Connect(host) => self.connect(host, window, cx),
+            Choice::Run(snippet) => self.run_snippet(snippet, window, cx),
             Choice::New(new) => self.create(new, window, cx),
             Choice::Terminal => self.new_terminal(window, cx),
             Choice::Settings => self.open_settings(window, cx),
@@ -423,39 +520,170 @@ impl Workspace {
         if self.unlock.is_some() {
             return;
         }
-        let view = cx.new(|cx| Pane::new(source, window, cx));
-        let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
-            PaneEvent::Changed => cx.notify(),
-            PaneEvent::Closed => this.close(view.entity_id(), window, cx),
-        });
-        let id = view.entity_id();
+        let pane = self.new_pane(source, window, cx);
+        let id = self.new_id();
         self.tabs.push(Tab {
-            view,
-            _events: events,
+            id,
+            root: Node::Leaf(pane.clone()),
+            focused: pane,
+            broadcast: false,
         });
         self.activate(Some(id), window, cx);
     }
 
-    fn activate(&mut self, id: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn new_pane(
+        &self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        let pane = cx.new(|cx| Pane::new(source, window, cx));
+        cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+            PaneEvent::Changed => cx.notify(),
+            PaneEvent::Typed(typed) => this.on_typed(pane, typed, cx),
+            PaneEvent::Closed => this.close_pane(pane, window, cx),
+        })
+        .detach();
+        pane
+    }
+
+    fn on_typed(&mut self, from: &Entity<Pane>, typed: &Typed, cx: &mut Context<Self>) {
+        let leaves = self.tabs.iter().filter(|tab| tab.broadcast);
+        let leaves = leaves.map(|tab| tab.root.leaves());
+        let Some(panes) = leaves.into_iter().find(|panes| panes.contains(from)) else {
+            return;
+        };
+        for pane in panes.iter().filter(|pane| *pane != from) {
+            pane.update(cx, |pane, cx| pane.receive(typed, cx));
+        }
+    }
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let source = tab.focused.read(cx).source();
+        let pane = self.new_pane(source, window, cx);
+        let split_id = self.new_id();
+        let active = self.active;
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) {
+            tab.root.split(&tab.focused, pane.clone(), axis, split_id);
+            tab.focused = pane;
+        }
+        self.activate(active, window, cx);
+    }
+
+    fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active;
+        let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) else {
+            return;
+        };
+        let panes = tab.root.leaves();
+        let index = panes.iter().position(|pane| *pane == tab.focused);
+        let next = index.map_or(0, |index| (index + 1) % panes.len());
+        tab.focused = panes[next].clone();
+        self.activate(active, window, cx);
+    }
+
+    fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
+        let active = self.active;
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| Some(tab.id) == active) {
+            // Meaningless, and surprising after the next split.
+            tab.broadcast = !tab.broadcast && matches!(tab.root, Node::Split { .. });
+            cx.notify();
+        }
+    }
+
+    /// Runs a snippet in the terminal that was used last and shows it.
+    fn run_snippet(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
+        let script = data(cx).snippet(id).map(|snippet| snippet.script.clone());
+        let tab = self
+            .last
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let (Some(script), Some(tab)) = (script, tab) else {
+            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
+            return;
+        };
+        let (id, pane) = (tab.id, tab.focused.clone());
+        if pane.update(cx, |pane, cx| pane.run_script(&script, cx)) {
+            self.activate(Some(id), window, cx);
+        } else {
+            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
+        }
+    }
+
+    fn activate(&mut self, id: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.active = id;
+        self.last = id.or(self.last);
         // The password field keeps the focus while the vault is locked.
         if self.unlock.is_none() {
-            match self.active_view() {
-                Some(view) => view.read(cx).focus_handle(cx).focus(window, cx),
+            match self.active_tab() {
+                Some(tab) => tab.focused.focus_handle(cx).focus(window, cx),
                 None => self.focus.focus(window, cx),
             }
         }
         cx.notify();
     }
 
-    fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|t| t.view.entity_id() == id) else {
+    /// Closes one terminal, and the tab with the last one.
+    fn close_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self
+            .tabs
+            .iter()
+            .position(|t| t.root.leaves().contains(pane));
+        let Some(index) = index else {
             return;
         };
-        self.tabs.remove(index);
+        let split_id = self.new_id();
+        let tab = self.tabs.remove(index);
+        let Some(root) = tab.root.without(pane, split_id) else {
+            return self.after_close(tab.id, index, window, cx);
+        };
+        let panes = root.leaves();
+        let focused = if panes.contains(&tab.focused) {
+            tab.focused
+        } else {
+            panes[0].clone()
+        };
+        self.tabs.insert(
+            index,
+            Tab {
+                id: tab.id,
+                broadcast: tab.broadcast && panes.len() > 1,
+                root,
+                focused,
+            },
+        );
+        if self.active == Some(tab.id) {
+            self.activate(self.active, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.tabs.remove(index);
+            self.after_close(id, index, window, cx);
+        }
+    }
+
+    fn after_close(
+        &mut self,
+        id: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.tabs.get(index).or(self.tabs.last()).map(|t| t.id);
+        if self.last == Some(id) {
+            self.last = next;
+        }
         if self.active == Some(id) {
-            let next = self.tabs.get(index).or(self.tabs.last());
-            let next = next.map(|t| t.view.entity_id());
             self.activate(next, window, cx);
         }
         cx.notify();
@@ -466,12 +694,15 @@ impl Workspace {
         self.tabs.len()
     }
 
-    fn active_view(&self) -> Option<Entity<Pane>> {
+    #[cfg(test)]
+    pub fn shell_count(&self, cx: &App) -> usize {
+        let panes = self.tabs.iter().flat_map(|tab| tab.root.leaves());
+        panes.filter(|pane| pane.read(cx).is_running()).count()
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
         let id = self.active?;
-        self.tabs
-            .iter()
-            .find(|t| t.view.entity_id() == id)
-            .map(|t| t.view.clone())
+        self.tabs.iter().find(|t| t.id == id)
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -503,13 +734,92 @@ impl Workspace {
                                 this.new_terminal(window, cx);
                             })),
                     ),
-                ),
+                )
+                .child(div().flex_1())
+                .children(self.active_tab().map(|tab| self.render_tab_tools(tab, cx))),
         )
     }
 
+    fn render_tab_tools(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tool = |id, icon, msg, action: &dyn Action| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip_with_action(t(msg, cx), action, Some(CONTEXT))
+        };
+        let right = tool(
+            "split-right",
+            IconName::Columns2,
+            Msg::SplitRight,
+            &SplitRight,
+        );
+        let down = tool("split-down", IconName::Rows2, Msg::SplitDown, &SplitDown);
+        let broadcast = tool(
+            "broadcast",
+            IconName::Radio,
+            Msg::Broadcast,
+            &ToggleBroadcast,
+        );
+        let is_split = matches!(tab.root, Node::Split { .. });
+        h_flex()
+            // Without this the title bar would start moving the window.
+            .occlude()
+            .flex_shrink_0()
+            .pr_2()
+            .gap_1()
+            .when(is_split, |this| {
+                this.child(
+                    broadcast
+                        .selected(tab.broadcast)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_broadcast(cx))),
+                )
+            })
+            .child(right.on_click(cx.listener(|this, _, window, cx| {
+                this.split(Axis::Horizontal, window, cx);
+            })))
+            .child(down.on_click(cx.listener(|this, _, window, cx| {
+                this.split(Axis::Vertical, window, cx);
+            })))
+    }
+
+    /// The terminals of a tab. With several of them a line on top marks the one in use, or
+    /// all of them while they receive the same input.
+    fn render_terminals(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+        let Node::Split { .. } = tab.root else {
+            return tab.focused.clone().into_any_element();
+        };
+        let theme = cx.theme();
+        let (focus_color, broadcast_color) = (theme.primary, theme.warning);
+        let tab_id = tab.id;
+        let this = cx.weak_entity();
+        tab.root.render(&|pane: &Entity<Pane>| {
+            let color = match (tab.broadcast, *pane == tab.focused) {
+                (true, _) => broadcast_color,
+                (false, true) => focus_color,
+                (false, false) => transparent_black(),
+            };
+            let (this, target) = (this.clone(), pane.clone());
+            v_flex()
+                .size_full()
+                .border_t_2()
+                .border_color(color)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.focused = target.clone();
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(pane.clone())
+                .into_any_element()
+        })
+    }
+
     fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let id = tab.view.entity_id();
-        let pane = tab.view.read(cx);
+        let id = tab.id;
+        let pane = tab.focused.read(cx);
         let (title, icon) = (pane.title(cx), pane.icon());
         let active = self.active == Some(id);
         let theme = cx.theme();
@@ -546,7 +856,7 @@ impl Workspace {
                     .accessibility_label(t(Msg::TabClose, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close(id, window, cx);
+                        this.close_tab(id, window, cx);
                     })),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(Some(id), window, cx)))
@@ -595,8 +905,8 @@ impl Workspace {
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(view) = self.active_view() {
-            return view.into_any_element();
+        if let Some(tab) = self.active_tab() {
+            return self.render_terminals(tab, cx);
         }
         if let Some(detail) = &self.detail {
             return detail.view.clone().into_any_element();
@@ -607,7 +917,12 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(t(Msg::Start, cx)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(t(Msg::StartHint, cx)),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -665,9 +980,22 @@ impl Render for Workspace {
                 this.new_terminal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(id) = this.active {
-                    this.close(id, window, cx);
+                if let Some(tab) = this.active_tab() {
+                    let pane = tab.focused.clone();
+                    this.close_pane(&pane, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split(Axis::Horizontal, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split(Axis::Vertical, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| {
+                this.focus_next_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| {
+                this.toggle_broadcast(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 this.open_palette(window, cx);
