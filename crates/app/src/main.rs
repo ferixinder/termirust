@@ -4,12 +4,16 @@
 extern crate gpui_kit as gpui;
 
 mod assets;
+mod connect;
 mod credential_editors;
+mod dial;
 mod editor;
 mod explorer;
 mod form;
 mod host_editor;
 mod i18n;
+mod pane;
+mod question;
 mod settings;
 mod settings_page;
 mod store;

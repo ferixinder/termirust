@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use gpui::*;
 use termirust_vault::{
-    DeviceKeys, Error, Forward, Group, GroupId, Host, Identity, IdentityId, KnownHost, LockedVault,
-    Opened, OsKeychain, Result, Secret, Settings, Snippet, SshKey, Vault, Writer, group_chain,
+    DeviceKeys, Error, Forward, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
+    KnownHost, LockedVault, Opened, OsKeychain, Proxy, ProxyId, Result, Secret, Settings, Snippet,
+    SnippetId, SshKey, Vault, Writer, group_chain,
 };
 
 use crate::settings;
@@ -17,6 +18,7 @@ pub struct Data {
     pub identities: Vec<Identity>,
     pub keys: Vec<SshKey>,
     pub known_hosts: Vec<KnownHost>,
+    pub proxies: Vec<Proxy>,
     pub snippets: Vec<Snippet>,
     pub forwards: Vec<Forward>,
 }
@@ -29,6 +31,7 @@ impl Data {
             identities: vault.list()?,
             keys: vault.list()?,
             known_hosts: vault.list()?,
+            proxies: vault.list()?,
             snippets: vault.list()?,
             forwards: vault.list()?,
         };
@@ -50,6 +53,48 @@ impl Data {
 
     pub fn identity(&self, id: IdentityId) -> Option<&Identity> {
         self.identities.iter().find(|i| i.id == id)
+    }
+
+    pub fn host(&self, id: HostId) -> Option<&Host> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+
+    pub fn key(&self, id: KeyId) -> Option<&SshKey> {
+        self.keys.iter().find(|k| k.id == id)
+    }
+
+    pub fn proxy(&self, id: ProxyId) -> Option<&Proxy> {
+        self.proxies.iter().find(|p| p.id == id)
+    }
+
+    pub fn snippet(&self, id: SnippetId) -> Option<&Snippet> {
+        self.snippets.iter().find(|s| s.id == id)
+    }
+
+    /// How to log in to a host. Fields left empty in a host's own login come from its
+    /// groups.
+    pub fn login(&self, host: &Host) -> Login {
+        let mut login = Login::default();
+        let groups = group_chain(host.group, |id| self.group(id));
+        let settings = [&host.settings]
+            .into_iter()
+            .chain(groups.into_iter().map(|g| &g.settings));
+        for identity in settings.filter_map(|s| self.identity(s.identity?)) {
+            // A password belongs to its username, so another one does not get it.
+            let same_user = login.username.is_empty() || login.username == identity.username;
+            if login.username.is_empty() {
+                login.username.clone_from(&identity.username);
+            }
+            if same_user && login.password.is_none() {
+                login.password.clone_from(&identity.password);
+            }
+            login.key = login.key.or(identity.key);
+            // Saved logins are complete.
+            if !identity.label.is_empty() {
+                break;
+            }
+        }
+        login
     }
 
     /// The settings of a host including everything it inherits from its groups.
@@ -74,6 +119,13 @@ impl Data {
             .filter(|s| s.identity == Some(id))
             .count()
     }
+}
+
+#[derive(Default)]
+pub struct Login {
+    pub username: String,
+    pub password: Option<Secret>,
+    pub key: Option<KeyId>,
 }
 
 pub enum State {

@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 termirust-i18n = { path = "crates/i18n" }
 termirust-import = { path = "crates/import" }
+termirust-ssh = { path = "crates/ssh" }
 termirust-terminal = { path = "crates/terminal" }
 termirust-vault = { path = "crates/vault" }
 

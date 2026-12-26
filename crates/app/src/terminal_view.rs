@@ -1,15 +1,12 @@
 use std::ops::Range;
 
-use gpui::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui::prelude::FluentBuilder as _;
+use gpui::component::{ActiveTheme as _, v_flex};
 use gpui::*;
-use termirust_i18n::Msg;
 use termirust_terminal::{
     Cursor, CursorStyle, Modifiers as TermModifiers, Palette, Rgb, Run, Scroll, SelectionKind,
-    Session, SessionEvent, TermSize, local,
+    Session, SessionEvent, TermSize,
 };
 
-use crate::i18n::{i18n, t};
 use crate::theme::terminal_palette;
 
 actions!(
@@ -20,7 +17,7 @@ actions!(
 const CONTEXT: &str = "Terminal";
 const FONT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(19.);
-const SCROLLBACK: usize = 10_000;
+pub const SCROLLBACK: usize = 10_000;
 
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
@@ -42,8 +39,8 @@ pub fn init(cx: &mut App) {
 
 pub enum TerminalEvent {
     TitleChanged,
-    /// The program ended normally and the tab can go away.
-    Closed,
+    /// The program ended, with its exit code if there is one.
+    Ended(Option<u32>),
 }
 
 /// Where the grid was last drawn, for turning mouse positions into cells.
@@ -57,8 +54,6 @@ pub struct TerminalView {
     session: Session,
     palette: Palette,
     title: Option<SharedString>,
-    /// Set when the program failed, so its last output stays readable.
-    exited: Option<Option<u32>>,
     /// Text an input method is still composing.
     composing: String,
     layout: Layout,
@@ -78,26 +73,7 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    /// Opens a terminal with the user's shell.
-    pub fn local(cx: &App) -> Task<anyhow::Result<Entity<Self>>> {
-        let palette = terminal_palette(cx);
-        cx.spawn(async move |cx| {
-            let shell = palette.clone();
-            // Starting a process can take a while, for example when a virus scanner looks at it.
-            let started = cx.background_spawn(async move {
-                local::spawn(
-                    &local::Shell::default(),
-                    TermSize::default(),
-                    shell,
-                    SCROLLBACK,
-                )
-            });
-            let (session, events) = started.await?;
-            Ok(cx.new(|cx| Self::new(session, events, palette, cx)))
-        })
-    }
-
-    fn new(
+    pub fn new(
         session: Session,
         events: async_channel::Receiver<SessionEvent>,
         palette: Palette,
@@ -107,7 +83,6 @@ impl TerminalView {
             session,
             palette,
             title: None,
-            exited: None,
             composing: String::new(),
             layout: Layout::default(),
             selecting: false,
@@ -126,8 +101,8 @@ impl TerminalView {
         }
     }
 
-    pub fn title(&self, cx: &App) -> SharedString {
-        self.title.clone().unwrap_or_else(|| t(Msg::Terminal, cx))
+    pub fn title(&self) -> Option<SharedString> {
+        self.title.clone()
     }
 
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
@@ -139,8 +114,7 @@ impl TerminalView {
                 cx.emit(TerminalEvent::TitleChanged);
             }
             SessionEvent::Bell => return,
-            SessionEvent::Exited(Some(0)) => cx.emit(TerminalEvent::Closed),
-            SessionEvent::Exited(code) => self.exited = Some(code),
+            SessionEvent::Exited(code) => cx.emit(TerminalEvent::Ended(code)),
         }
         cx.notify();
     }
@@ -524,11 +498,6 @@ impl Render for TerminalView {
         )
         .size_full();
 
-        let exit_message = self.exited.map(|code| match code {
-            Some(code) => i18n(cx).text_with(Msg::TerminalExited, "code", code),
-            None => i18n(cx).text(Msg::TerminalExitedUnknown),
-        });
-        let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(color(terminal_palette(cx).background))
@@ -564,17 +533,5 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .child(grid),
             )
-            .when_some(exit_message, |this, message| {
-                this.child(
-                    h_flex()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .bg(theme.sidebar)
-                        .text_sm()
-                        .child(message),
-                )
-            })
     }
 }

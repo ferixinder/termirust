@@ -1,14 +1,21 @@
 //! Uses the whole window without a screen.
 
+mod server;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, TestAppContext, WindowOptions};
-use termirust_vault::{DeviceKeys, Result, Secret};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
+use termirust_vault::{
+    DeviceKeys, Host, HostId, KnownHost, KnownHostId, Result, Secret, Settings, Snippet, SnippetId,
+    Writer,
+};
 use zeroize::Zeroizing;
 
 use crate::store::{State, data, store};
+use crate::tests::server::Server;
 use crate::workspace::Workspace;
 use crate::{i18n, settings, store, terminal_view, theme, workspace};
 
@@ -33,12 +40,15 @@ impl DeviceKeys for MemoryKeys {
 
 struct Window {
     handle: AnyWindowHandle,
+    workspace: Entity<Workspace>,
     _dir: tempfile::TempDir,
 }
 
 fn open(cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().to_owned();
+    let created = Arc::new(Mutex::new(None));
+    let slot = created.clone();
     cx.update(|cx| {
         gpui_kit::init(cx);
         settings::init(Some(path), cx);
@@ -47,14 +57,21 @@ fn open(cx: &mut TestAppContext) -> Window {
         store::init(Arc::new(MemoryKeys::default()), cx);
         terminal_view::init(cx);
         workspace::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Workspace::new(window, cx))
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(window, cx));
+            *slot.lock().expect("lock") = Some(workspace.clone());
+            workspace
         })
         .detach();
     });
     cx.run_until_parked();
     let handle = cx.update(|cx| cx.windows()[0]);
-    Window { handle, _dir: dir }
+    let workspace = created.lock().expect("lock").take().expect("workspace");
+    Window {
+        handle,
+        workspace,
+        _dir: dir,
+    }
 }
 
 impl Window {
@@ -74,6 +91,40 @@ impl Window {
             })
             .expect("window is open");
         cx.run_until_parked();
+    }
+
+    fn press(&self, key: &str, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    fn connect(&self, host: HostId, cx: &mut TestAppContext) {
+        let workspace = self.workspace.clone();
+        self.act(cx, |window, cx| {
+            workspace.update(cx, |this, cx| this.connect(host, window, cx));
+        });
+    }
+
+    fn tabs(&self, cx: &TestAppContext) -> usize {
+        cx.read(|cx| self.workspace.read(cx).tab_count())
+    }
+
+    /// The network runs outside of the test's executor.
+    fn wait(
+        &self,
+        what: &str,
+        cx: &mut TestAppContext,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let start = Instant::now();
+        while !done(cx) {
+            assert!(start.elapsed() < Duration::from_secs(15), "no {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    fn wait_for(&self, id: &'static str, cx: &mut TestAppContext) {
+        self.wait(id, cx, |cx| self.shows(id, cx));
     }
 
     fn shows(&self, id: &'static str, cx: &mut TestAppContext) -> bool {
@@ -130,4 +181,131 @@ fn locking_hides_everything_until_the_password_is_entered(cx: &mut TestAppContex
     window.click("unlock", cx);
     cx.read(|cx| assert_eq!(data(cx).hosts.len(), 1));
     assert!(!window.shows("unlock", cx));
+}
+
+fn change(
+    cx: &mut TestAppContext,
+    change: impl FnOnce(&Writer<'_>) -> Result<()> + Send + 'static,
+) {
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |store, cx| store.change(cx, change))
+            .detach();
+    });
+    cx.run_until_parked();
+}
+
+fn host(server: &Server) -> Host {
+    Host {
+        id: HostId::new(),
+        label: "test server".into(),
+        address: "127.0.0.1".into(),
+        group: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        settings: Settings {
+            port: Some(server.port),
+            ..Settings::default()
+        },
+    }
+}
+
+#[gpui_kit::test]
+fn connecting_asks_once_and_remembers(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let snippet = Snippet {
+        id: SnippetId::new(),
+        label: "start".into(),
+        package: String::new(),
+        script: "hello\n".into(),
+    };
+    let mut host = host(&server);
+    host.settings.startup_snippet = Some(snippet.id);
+    let id = host.id;
+    change(cx, move |w| {
+        w.put(&snippet)?;
+        w.put(&host)
+    });
+
+    window.connect(id, cx);
+    // The username, then the server's key, then the password.
+    window.wait_for("keep", cx);
+    window.press("ctrl-a", cx);
+    window.input(server::USER, cx);
+    window.click("keep", cx);
+    window.press("enter", cx);
+    window.wait("host key question", cx, |cx| {
+        window.shows("answer", cx) && !window.shows("keep", cx)
+    });
+    cx.read(|cx| assert!(data(cx).known_hosts.is_empty()));
+    window.click("answer", cx);
+    window.wait_for("keep", cx);
+    window.input(server::PASSWORD, cx);
+    window.click("keep", cx);
+    window.press("enter", cx);
+    window.wait("startup snippet", cx, |_| server.typed() == "hello\r");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let data = data(cx);
+        assert_eq!(data.known_hosts.len(), 1);
+        assert_eq!(data.known_hosts[0].port, server.port);
+        let login = data.login(data.host(id).expect("host"));
+        assert_eq!(login.username, server::USER);
+        let password = login.password.expect("saved password");
+        assert_eq!(password.expose(), server::PASSWORD);
+    });
+
+    // The terminal has the focus. A shell that ends normally closes its tab.
+    window.input("exit", cx);
+    window.press("enter", cx);
+    window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+
+    // Nothing is asked again.
+    server.typed.lock().expect("lock").clear();
+    window.connect(id, cx);
+    window.wait("second connection", cx, |cx| {
+        assert!(!window.shows("answer", cx));
+        server.typed() == "hello\r"
+    });
+
+    // After a lost connection the output stays until the user reconnects.
+    window.input("crash", cx);
+    window.press("enter", cx);
+    window.wait_for("again", cx);
+    server.typed.lock().expect("lock").clear();
+    window.press("enter", cx);
+    window.wait("reconnection", cx, |_| server.typed() == "hello\r");
+    assert_eq!(window.tabs(cx), 1);
+}
+
+#[gpui_kit::test]
+fn changed_host_keys_need_consent(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = host(&server);
+    let id = host.id;
+    let old = KnownHost {
+        id: KnownHostId::new(),
+        address: host.address.clone(),
+        port: server.port,
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ"
+            .into(),
+    };
+    let known = old.clone();
+    change(cx, move |w| {
+        w.put(&known)?;
+        w.put(&host)
+    });
+    window.connect(id, cx);
+    window.wait_for("keep", cx);
+    window.press("enter", cx);
+    window.wait("host key question", cx, |cx| {
+        window.shows("answer", cx) && !window.shows("keep", cx)
+    });
+    window.click("refuse", cx);
+    window.wait_for("again", cx);
+    cx.read(|cx| assert!(data(cx).known_hosts == [old]));
 }
