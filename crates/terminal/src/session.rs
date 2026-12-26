@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -11,7 +11,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll as GridScroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Osc52, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Processor, Timeout};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use crate::frame::{self, Frame};
@@ -23,11 +23,13 @@ use crate::palette::{Palette, Rgb};
 /// down instead of growing memory.
 const OUTPUT_QUEUE: usize = 16;
 const READ_BUFFER: usize = 64 * 1024;
-/// How much output is parsed before others get a chance to use the emulator.
-const PARSE_SLICE: usize = 4 * 1024;
-/// Characters a slice may print in addition to its length, by repeating them. Enough to
-/// fill the screen many times.
-const MAX_REPEATED: usize = 256 * 1024;
+/// How long parsing may keep others from using the emulator.
+const MAX_HOLD: Duration = Duration::from_millis(1);
+/// How much output is parsed between two looks at the clock. A few bytes can rewrite the
+/// whole screen, so this has to be small.
+const PARSE_STEP: usize = 128;
+/// How long a program can keep an unfinished screen from being shown.
+const MAX_UPDATE: Duration = Duration::from_millis(150);
 /// Input waiting to be sent, above which queries from the program stay unanswered. A
 /// program that asks but never reads would otherwise fill the memory.
 const MAX_UNSENT: usize = 1024 * 1024;
@@ -121,6 +123,8 @@ struct Shared {
     input: mpsc::Sender<Vec<u8>>,
     /// Bytes in `input`.
     unsent: Arc<AtomicUsize>,
+    /// What to show while the program is in the middle of an update, and until when.
+    held: Mutex<Option<(Instant, Frame)>>,
 }
 
 impl Shared {
@@ -155,6 +159,18 @@ impl Shared {
 impl Replies for Shared {
     fn color(&self, index: usize) -> Rgb {
         self.palette.read().indexed(index)
+    }
+
+    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> Frame) {
+        let mut held = self.held.lock();
+        // Starting again does not extend an update, or it could go on forever.
+        if held.is_none() {
+            *held = Some((Instant::now() + MAX_UPDATE, snapshot(&self.palette.read())));
+        }
+    }
+
+    fn update_ended(&self) {
+        *self.held.lock() = None;
     }
 
     fn reply(&self, text: String) {
@@ -222,6 +238,7 @@ impl Session {
             events,
             input,
             unsent: Arc::default(),
+            held: Mutex::new(None),
         });
         let config = Config {
             scrolling_history: scrollback,
@@ -315,6 +332,13 @@ impl Session {
         self.shared.dirty.store(false, Ordering::Release);
         self.shared.bell.store(false, Ordering::Release);
         let mut term = self.term.lock();
+        {
+            let mut held = self.shared.held.lock();
+            match &*held {
+                Some((until, frame)) if Instant::now() < *until => return frame.clone(),
+                _ => *held = None,
+            }
+        }
         if term.selection.is_some() {
             guard::repair(&mut term);
         }
@@ -336,6 +360,7 @@ impl Session {
         let previous = std::mem::replace(&mut *self.shared.size.lock(), size);
         if previous != size {
             self.term.lock().resize(size);
+            self.shared.update_ended();
             // Fails only when the thread panicked; the old size stays usable.
             let _ = self.resize.send(size);
         }
@@ -422,8 +447,7 @@ impl Session {
 
     pub fn selected_text(&self) -> Option<String> {
         let mut term = self.term.lock();
-        guard::repair(&mut term);
-        term.selection_to_string().filter(|s| !s.is_empty())
+        guard::copy(&mut term).filter(|s| !s.is_empty())
     }
 }
 
@@ -444,55 +468,71 @@ fn parse_loop(
     term: Weak<Mutex<Term<Listener>>>,
     shared: Weak<Shared>,
 ) {
-    let mut parser: Processor = Processor::new();
+    let mut parser = Processor::<NoBuffer>::new();
     let mut limit = OscLimit::default();
     loop {
-        // During a synchronized update the parser holds output back. Release it at the
-        // deadline in case the program never ends the update.
-        let chunk = match parser.sync_timeout().sync_timeout() {
-            Some(deadline) => {
-                output.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            }
-            None => output.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        let (Some(term), Some(shared)) = (term.upgrade(), shared.upgrade()) else {
+        let Some(until) = shared
+            .upgrade()
+            .map(|shared| shared.held.lock().as_ref().map(|(until, _)| *until))
+        else {
             return;
         };
-        let mut parse = |bytes: Option<&[u8]>| {
-            let mut term = term.lock();
-            let held_back = parser.sync_bytes_count();
-            let mut handler = Guarded {
-                term: &mut *term,
-                replies: &*shared,
-                budget: bytes.map_or(0, <[u8]>::len) + held_back + MAX_REPEATED,
+        let chunk = match until {
+            // The program may never end the update.
+            Some(until) => output.recv_timeout(until.saturating_duration_since(Instant::now())),
+            None => output.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let bytes = chunk.as_deref().map(|bytes| limit.filter(bytes));
+        let mut rest = bytes.as_deref().unwrap_or_default();
+        while !rest.is_empty() {
+            // Upgraded each time, so that closing the session does not wait for the rest.
+            let (Some(term), Some(shared)) = (term.upgrade(), shared.upgrade()) else {
+                return;
             };
-            match bytes {
-                Some(bytes) => parser.advance(&mut handler, bytes),
-                None => parser.stop_sync(&mut handler),
+            let mut term = term.lock();
+            let start = Instant::now();
+            let mut handler = Guarded::new(&mut *term, &*shared, PARSE_STEP);
+            while !rest.is_empty() && start.elapsed() < MAX_HOLD {
+                let (step, next) = rest.split_at(rest.len().min(PARSE_STEP));
+                handler.start_step();
+                parser.advance(&mut handler, step);
+                rest = next;
             }
             // A drawing UI thread must not lose the race for the lock over and over.
             MutexGuard::unlock_fair(term);
+        }
+        let Some(shared) = shared.upgrade() else {
+            return;
         };
-        match &chunk {
-            Ok(bytes) => {
-                let bytes = limit.filter(bytes);
-                bytes
-                    .chunks(PARSE_SLICE)
-                    .for_each(|slice| parse(Some(slice)));
+        match chunk {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => shared.update_ended(),
+            Err(RecvTimeoutError::Disconnected) => {
+                shared.update_ended();
+                shared.wake();
+                return;
             }
-            Err(_) => parse(None),
         }
         shared.wake();
-        if chunk == Err(RecvTimeoutError::Disconnected) {
-            return;
-        }
+    }
+}
+
+/// Keeps the parser from collecting synchronized updates to parse them in one go.
+/// [`Shared::held`] hides unfinished updates instead.
+#[derive(Default)]
+struct NoBuffer;
+
+impl Timeout for NoBuffer {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     struct ChannelReader(mpsc::Receiver<Vec<u8>>);
 
@@ -608,6 +648,17 @@ mod tests {
     }
 
     #[test]
+    fn only_finished_updates_are_shown() {
+        let h = harness();
+        h.feed("old");
+        // The second update has already begun when the first one is drawn.
+        let frame = h.feed("\x1b[?2026h\rnew\x1b[?2026l\x1b[?2026h\rbad");
+        assert_eq!(frame.runs[0].text.trim(), "new");
+        let frame = h.feed("\rend\x1b[?2026l");
+        assert_eq!(frame.runs[0].text.trim(), "end");
+    }
+
+    #[test]
     fn word_selection_returns_the_word() {
         let h = harness();
         h.feed("hello world");
@@ -681,6 +732,47 @@ mod tests {
         h.session.update_selection(1, 1, true);
         let copied = h.session.selected_text();
         assert_eq!(copied.as_deref().map(str::trim), Some("78世"));
+        // Ends on the empty cell in front of the wrapped character.
+        h.session.update_selection(0, 19, true);
+        let copied = h.session.selected_text();
+        assert_eq!(copied.as_deref().map(str::trim), Some("78世"));
+    }
+
+    #[test]
+    fn text_after_many_repetitions_is_kept() {
+        let h = harness();
+        let frame = h.feed("x\x1b[65535b\x1b[65535b\x1b[65535b\x1b[65535b\r\nfooter");
+        let last = frame.runs.last().expect("text");
+        assert_eq!((last.line, last.text.trim()), (3, "footer"));
+    }
+
+    #[test]
+    fn long_lines_of_one_character_are_complete() {
+        let h = harness();
+        // Without repetitions, so nothing may be left out.
+        let frame = h.feed(&"x".repeat(20 * 1000 + 7));
+        assert_eq!(frame.cursor.map(|c| c.column), Some(7));
+    }
+
+    #[test]
+    fn heavy_output_leaves_the_emulator_available() {
+        for heavy in ["\x1b[65535b", "\x1b#8", "\x1b[?2026h\x1b[?2026l"] {
+            let h = harness();
+            h.session.resize(TermSize {
+                columns: 200,
+                lines: 60,
+                ..TermSize::default()
+            });
+            let flood = format!("x{}", heavy.repeat(60_000 / heavy.len()));
+            h.output.send(flood.into_bytes()).expect("reader is alive");
+            let start = Instant::now();
+            for _ in 0..20 {
+                h.session.key("a", Modifiers::default());
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Generous: the tests also run unoptimised and on slow machines.
+            assert!(start.elapsed() < Duration::from_secs(5), "{heavy:?}");
+        }
     }
 
     #[test]

@@ -12,10 +12,13 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
-    KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, PrivateMode, Rgb,
-    ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
+    KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, NamedPrivateMode,
+    PrivateMode, Rgb, ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
 };
 use unicode_width::UnicodeWidthChar as _;
+
+use crate::frame::{self, Frame};
+use crate::palette::Palette;
 
 /// Longer than any operating system command (OSC) that is supported.
 const MAX_OSC: usize = 64 * 1024;
@@ -123,19 +126,69 @@ pub(crate) fn repair<T: EventListener>(term: &mut Term<T>) {
     }
 }
 
-/// Answers to queries from the program.
+/// Copies the selected text.
+pub(crate) fn copy<T: EventListener>(term: &mut Term<T>) -> Option<String> {
+    repair(term);
+    let end = term.selection.as_ref()?.to_range(term)?.end;
+    let cell = term.grid()[end].clone();
+    if !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+        return term.selection_to_string();
+    }
+    // A wide character did not fit here and is on the next line. The emulator would look
+    // for it on the line before.
+    let next = &term.grid()[end.line + 1i32][Column(0)];
+    let mut wide = next.clone();
+    if !next.flags.contains(Flags::WIDE_CHAR) {
+        wide.c = ' ';
+    }
+    wide.flags = cell.flags - Flags::LEADING_WIDE_CHAR_SPACER;
+    term.grid_mut()[end] = wide;
+    let text = term.selection_to_string();
+    term.grid_mut()[end] = cell;
+    text
+}
+
+/// The side of the program's requests that the emulator cannot handle itself.
 pub(crate) trait Replies {
+    /// The program starts to change the screen and wants the current one to stay visible.
+    fn update_started(&self, snapshot: impl FnOnce(&Palette) -> Frame);
+    fn update_ended(&self);
     fn color(&self, index: usize) -> Rgb;
     fn reply(&self, text: String);
 }
 
 /// The emulator behind the limits.
 pub(crate) struct Guarded<'a, T, R> {
-    pub(crate) term: &'a mut Term<T>,
-    pub(crate) replies: &'a R,
-    /// How many more characters may be printed. A few bytes can ask for a character to be
-    /// repeated 65535 times, which would block everything waiting for the emulator.
-    pub(crate) budget: usize,
+    term: &'a mut Term<T>,
+    replies: &'a R,
+    /// The last character and how often it was printed in this step.
+    last: char,
+    count: usize,
+    max_count: usize,
+}
+
+/// Lines that may be filled with one character per step.
+const MIN_REPEATED_LINES: usize = 32;
+
+impl<'a, T: EventListener, R: Replies> Guarded<'a, T, R> {
+    /// `step` is the most bytes that are parsed after each [`Self::start_step`].
+    pub(crate) fn new(term: &'a mut Term<T>, replies: &'a R, step: usize) -> Self {
+        // A few bytes can ask for a character to be repeated 65535 times. Beyond a full
+        // screen that only costs time. Adding `step` keeps characters that were really
+        // sent.
+        let max_count = step + term.columns() * term.screen_lines().max(MIN_REPEATED_LINES);
+        Self {
+            term,
+            replies,
+            last: '\0',
+            count: 0,
+            max_count,
+        }
+    }
+
+    pub(crate) fn start_step(&mut self) {
+        self.count = 0;
+    }
 }
 
 macro_rules! forward {
@@ -151,10 +204,14 @@ macro_rules! forward {
 impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
     #[inline]
     fn input(&mut self, c: char) {
-        let Some(budget) = self.budget.checked_sub(1) else {
+        if c != self.last {
+            self.last = c;
+            self.count = 0;
+        }
+        self.count += 1;
+        if self.count > self.max_count {
             return;
-        };
-        self.budget = budget;
+        }
         if c.width() == Some(0) {
             let grid = self.term.grid();
             let cursor = &grid.cursor;
@@ -194,6 +251,26 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
         self.replies.reply(format!(
             "\x1b]{prefix};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{terminator}"
         ));
+    }
+
+    fn set_private_mode(&mut self, mode: PrivateMode) {
+        if mode == NamedPrivateMode::SyncUpdate.into() {
+            let term = &mut *self.term;
+            self.replies.update_started(|palette| {
+                if term.selection.is_some() {
+                    repair(term);
+                }
+                frame::build(term, palette)
+            });
+        }
+        self.term.set_private_mode(mode);
+    }
+
+    fn unset_private_mode(&mut self, mode: PrivateMode) {
+        if mode == NamedPrivateMode::SyncUpdate.into() {
+            self.replies.update_ended();
+        }
+        self.term.unset_private_mode(mode);
     }
 
     forward! {
@@ -239,8 +316,6 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
         fn set_mode(mode: Mode);
         fn unset_mode(mode: Mode);
         fn report_mode(mode: Mode);
-        fn set_private_mode(mode: PrivateMode);
-        fn unset_private_mode(mode: PrivateMode);
         fn report_private_mode(mode: PrivateMode);
         fn set_scrolling_region(top: usize, bottom: Option<usize>);
         fn set_keypad_application_mode();

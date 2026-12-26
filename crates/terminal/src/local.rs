@@ -63,10 +63,10 @@ pub fn spawn(
     // Held open, the slave would keep the reader from ever seeing the end of output.
     drop(pair.slave);
 
-    let reader = pair.master.try_clone_reader()?;
     #[cfg(unix)]
-    let (reader, stop) = unix::cancellable(reader, &*pair.master)?;
-    let writer = pair.master.take_writer()?;
+    let (reader, writer, stop) = unix::open(&*pair.master)?;
+    #[cfg(not(unix))]
+    let (reader, writer) = (pair.master.try_clone_reader()?, pair.master.take_writer()?);
     let master = pair.master;
     let (open, closed) = mpsc::channel::<()>();
     let backend = Backend {
@@ -105,85 +105,118 @@ pub fn spawn(
     Ok((session, events))
 }
 
-/// Programs that outlive the shell can keep a pseudo terminal open, and reading from it
+/// Programs that outlive the shell can keep a pseudo terminal open. Reading and writing
 /// would then block forever after the tab was closed.
 #[cfg(unix)]
 mod unix {
-    use std::io::{self, Read};
-    use std::os::fd::{BorrowedFd, OwnedFd};
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::fd::BorrowedFd;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use polling::{Event, Events, Poller};
     use portable_pty::MasterPty;
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
     struct Shared {
         poller: Poller,
         stopped: AtomicBool,
     }
 
-    /// Ends the reader when dropped.
-    pub struct Stop(Arc<Shared>);
+    /// Ends the reader and the writer when dropped.
+    pub struct Stop([Arc<Shared>; 2]);
 
     impl Drop for Stop {
         fn drop(&mut self) {
-            self.0.stopped.store(true, Ordering::Release);
-            // Fails only if the poller is broken, and then the reader has ended already.
-            let _ = self.0.poller.notify();
+            for shared in &self.0 {
+                shared.stopped.store(true, Ordering::Release);
+                // Fails only if the poller is broken, and then its user has ended already.
+                let _ = shared.poller.notify();
+            }
         }
     }
 
-    struct Reader {
-        inner: Box<dyn Read + Send>,
-        master: OwnedFd,
+    /// One direction of the pseudo terminal.
+    pub struct Pty {
+        file: File,
         shared: Arc<Shared>,
         events: Events,
     }
 
     #[allow(unsafe_code)]
-    pub fn cancellable(
-        inner: Box<dyn Read + Send>,
-        master: &dyn MasterPty,
-    ) -> io::Result<(Box<dyn Read + Send>, Stop)> {
+    pub fn open(master: &dyn MasterPty) -> io::Result<(Box<Pty>, Box<Pty>, Stop)> {
         let fd = master.as_raw_fd().ok_or(io::ErrorKind::Unsupported)?;
         // SAFETY: `master` keeps the descriptor open during this call.
-        let master = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
-        let shared = Arc::new(Shared {
-            poller: Poller::new()?,
-            stopped: AtomicBool::new(false),
-        });
-        // SAFETY: `Reader` owns the descriptor and removes it before closing it.
-        unsafe { shared.poller.add(&master, Event::none(0))? };
-        let stop = Stop(shared.clone());
-        let reader = Reader {
-            inner,
-            master,
-            shared,
-            events: Events::new(),
+        let master = unsafe { BorrowedFd::borrow_raw(fd) };
+        // Shared by all copies of the descriptor. Without it, a read could still block
+        // when another program takes the data or reopens the terminal after the wait.
+        fcntl_setfl(master, fcntl_getfl(master)? | OFlags::NONBLOCK)?;
+        let direction = || {
+            let file = File::from(master.try_clone_to_owned()?);
+            let shared = Arc::new(Shared {
+                poller: Poller::new()?,
+                stopped: AtomicBool::new(false),
+            });
+            // SAFETY: `Pty` owns the descriptor and removes it before closing it.
+            unsafe { shared.poller.add(&file, Event::none(0))? };
+            io::Result::Ok(Box::new(Pty {
+                file,
+                shared,
+                events: Events::new(),
+            }))
         };
-        Ok((Box::new(reader), stop))
+        let (reader, writer) = (direction()?, direction()?);
+        let stop = Stop([reader.shared.clone(), writer.shared.clone()]);
+        Ok((reader, writer, stop))
     }
 
-    impl Read for Reader {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    impl Pty {
+        /// Tries until the operation does not have to wait. `None` when stopped.
+        fn when_ready(
+            &mut self,
+            interest: Event,
+            mut operation: impl FnMut(&mut File) -> io::Result<usize>,
+        ) -> io::Result<Option<usize>> {
             let Shared { poller, stopped } = &*self.shared;
-            loop {
-                poller.modify(&self.master, Event::readable(0))?;
+            while !stopped.load(Ordering::Acquire) {
+                match operation(&mut self.file) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    result => return result.map(Some),
+                }
+                poller.modify(&self.file, interest)?;
                 self.events.clear();
                 poller.wait(&mut self.events, None)?;
-                if stopped.load(Ordering::Acquire) {
-                    return Ok(0);
-                }
-                if !self.events.is_empty() {
-                    return self.inner.read(buffer);
-                }
+            }
+            Ok(None)
+        }
+    }
+
+    impl Read for Pty {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let result = self.when_ready(Event::readable(0), |file| file.read(buffer));
+            match result {
+                // Linux reports the end of all programs this way.
+                Err(e) if e.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => Ok(0),
+                result => Ok(result?.unwrap_or(0)),
             }
         }
     }
 
-    impl Drop for Reader {
+    impl Write for Pty {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            self.when_ready(Event::writable(0), |file| file.write(buffer))?
+                .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for Pty {
         fn drop(&mut self) {
-            let _ = self.shared.poller.delete(&self.master);
+            let _ = self.shared.poller.delete(&self.file);
         }
     }
 }
@@ -264,17 +297,31 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn closing_ends_the_reader_while_the_terminal_is_still_in_use() {
-        use std::io::Read as _;
+    fn closing_ends_reads_and_writes_while_the_terminal_is_still_in_use() {
+        use std::io::{Read as _, Write as _};
         let pair = native_pty_system()
             .openpty(pty_size(TermSize::default()))
             .expect("pseudo terminal");
-        let reader = pair.master.try_clone_reader().expect("reader");
-        let (mut reader, stop) = unix::cancellable(reader, &*pair.master).expect("cancellable");
+        let (mut reader, mut writer, stop) = unix::open(&*pair.master).expect("open");
         let (done, ended) = mpsc::channel();
-        thread::spawn(move || done.send(reader.read(&mut [0; 16]).ok()));
-        assert!(ended.recv_timeout(Duration::from_millis(200)).is_err());
+        thread::spawn({
+            let done = done.clone();
+            move || {
+                // The terminal echoes what is written until its buffer is full.
+                while reader.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
+                done.send("reader")
+            }
+        });
+        thread::spawn(move || {
+            // Nobody reads this on the other side.
+            while writer.write(&[b'x'; 4096]).is_ok() {}
+            done.send("writer")
+        });
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
         drop(stop);
-        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(Some(0)));
+        let mut threads = [(); 2].map(|()| ended.recv_timeout(Duration::from_secs(5)));
+        threads.sort_unstable_by_key(|name| name.ok());
+        assert_eq!(threads, [Ok("reader"), Ok("writer")]);
+        drop(pair);
     }
 }
