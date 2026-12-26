@@ -274,6 +274,7 @@ messages! {
     LogFailed => "log-failed",
     LogFull => "log-full",
     LogStopped => "log-stopped",
+    MissingEntry => "missing-entry",
 }
 
 pub struct I18n {

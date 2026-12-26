@@ -289,6 +289,7 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
     }
 
     let known = table("known_hosts");
+    let mut revoked = Vec::new();
     for row in &known.rows {
         let entry = (|| {
             Ok((
@@ -308,6 +309,9 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
             out.skipped.unreadable += 1;
             continue;
         };
+        if marker.contains("revoked") {
+            revoked.push(key.clone());
+        }
         for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             if !marker.is_empty() || name.contains(['|', '*', '?', '!']) {
                 out.skipped.known_hosts += 1;
@@ -322,6 +326,12 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
             });
         }
     }
+
+    out.known_hosts.retain(|known| {
+        let keep = !revoked.contains(&known.key);
+        out.skipped.known_hosts += usize::from(!keep);
+        keep
+    });
 
     // Logins that were typed into a host nobody has any more.
     let used: HashSet<_> = out
@@ -482,19 +492,15 @@ impl<'a> Source<'a> {
                 }
             }
         }
-        let usable = |proxy: &&Row| {
-            let id = ProxyId::from_uuid(self.proxies.uuid(proxy));
-            matches!(self.proxy(id, proxy), Ok(Some(_)))
-        };
         let proxy = self.proxies.find(config.fields.get("proxycommand"));
         let snippet = self.snippets.find(config.fields.get("startup_snippet"));
         let environment = self.text(config, "env_variables")?;
         Ok(Settings {
             port: port(config, "port"),
             identity,
-            proxy: proxy
-                .filter(usable)
-                .map(|row| ProxyId::from_uuid(self.proxies.uuid(row))),
+            // Also when the proxy could not be converted: a missing proxy is an error when
+            // connecting, but without any the host would be reached directly.
+            proxy: proxy.map(|row| ProxyId::from_uuid(self.proxies.uuid(row))),
             // "false" is also the value of hosts where nobody ever touched the switch.
             agent_forwarding: (config.fields.get("agent_forwarding") == Some(&Value::Bool(true)))
                 .then_some(true),
@@ -683,7 +689,7 @@ mod tests {
                 "known_hosts",
                 vec![
                     row! { id: 1, hostnames: seal("a.example,[b.example]:2200,*.c"), key: seal(&format!("ssh-ed25519 {HOST_KEY}")), marker: "" },
-                    row! { id: 2, hostnames: "d.example", key: HOST_KEY, marker: "@revoked" },
+                    row! { id: 2, hostnames: "d.example", key: HOST_KEY, marker: "@cert-authority" },
                 ],
             ),
             (
@@ -778,6 +784,36 @@ mod tests {
         assert_eq!(import.forwards[0].host, web.id);
         assert_eq!(import.forwards[0].kind, ForwardKind::Remote);
         assert_eq!(import.forwards[0].bind_port, 5432);
+    }
+
+    #[test]
+    fn nothing_becomes_less_safe() {
+        let import = import(
+            &[
+                (
+                    "hosts",
+                    vec![row! { id: 1, address: seal("a.example"), ssh_config: to(1) }],
+                ),
+                ("ssh_configs", vec![row! { id: 1, proxycommand: to(1) }]),
+                (
+                    "proxies",
+                    vec![row! { id: 1, r#type: "unknown", hostname: "proxy", port: 1080 }],
+                ),
+                (
+                    "known_hosts",
+                    vec![
+                        row! { id: 1, hostnames: "a.example", key: HOST_KEY, marker: "" },
+                        row! { id: 2, hostnames: "*", key: HOST_KEY, marker: "@revoked" },
+                    ],
+                ),
+            ],
+            KEY,
+        )
+        .expect("import");
+        assert!(import.proxies.is_empty());
+        assert!(import.hosts[0].settings.proxy.is_some());
+        assert!(import.known_hosts.is_empty());
+        assert_eq!(import.skipped.known_hosts, 2);
     }
 
     #[test]

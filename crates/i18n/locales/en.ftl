@@ -208,3 +208,4 @@ log-incomplete = The end of this log is missing. The session may still be runnin
 log-failed = The session cannot be recorded
 log-full = The log has reached its size limit.
 log-stopped = This session is no longer being recorded
+missing-entry = Deleted entry

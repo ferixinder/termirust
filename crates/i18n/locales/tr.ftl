@@ -208,3 +208,4 @@ log-incomplete = Bu kaydın sonu eksik. Oturum hâlâ sürüyor olabilir.
 log-failed = Oturum kaydedilemiyor
 log-full = Kayıt boyut sınırına ulaştı.
 log-stopped = Bu oturum artık kaydedilmiyor
+missing-entry = Silinmiş kayıt

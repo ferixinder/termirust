@@ -47,6 +47,13 @@ pub fn choices<T: Clone + PartialEq + 'static>(
         value: Some(value),
         title: title.into(),
     }));
+    // Saving the form must not turn a proxy that is gone into no proxy at all.
+    if !entries.iter().any(|entry| entry.value == selected) {
+        entries.push(Choice {
+            value: selected.clone(),
+            title: t(Msg::MissingEntry, cx),
+        });
+    }
     list(entries, &selected, window, cx)
 }
 
