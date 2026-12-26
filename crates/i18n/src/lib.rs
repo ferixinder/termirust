@@ -1,0 +1,204 @@
+//! Translations. Every text is a [`Msg`] variant, so a missing or misspelled key is a
+//! compile error or a failing test instead of a gap in the UI.
+
+use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
+use unic_langid::{LanguageIdentifier, langid};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locale {
+    English,
+    Turkish,
+}
+
+impl Locale {
+    pub const ALL: [Self; 2] = [Self::English, Self::Turkish];
+
+    /// The system language, or English when it is not supported.
+    pub fn system() -> Self {
+        sys_locale::get_locale().map_or(Self::English, |tag| Self::from_tag(&tag))
+    }
+
+    fn from_tag(tag: &str) -> Self {
+        match tag.split(['-', '_']).next() {
+            Some(lang) if lang.eq_ignore_ascii_case("tr") => Self::Turkish,
+            _ => Self::English,
+        }
+    }
+
+    /// The language's name in that language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Turkish => "Türkçe",
+        }
+    }
+
+    fn id(self) -> LanguageIdentifier {
+        match self {
+            Self::English => langid!("en"),
+            Self::Turkish => langid!("tr"),
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::English => include_str!("../locales/en.ftl"),
+            Self::Turkish => include_str!("../locales/tr.ftl"),
+        }
+    }
+}
+
+macro_rules! messages {
+    ($($variant:ident => $id:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Msg {
+            $($variant,)*
+        }
+
+        impl Msg {
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            fn id(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $id,)*
+                }
+            }
+        }
+    };
+}
+
+messages! {
+    NavHosts => "nav-hosts",
+    NavKeychain => "nav-keychain",
+    NavPortForwarding => "nav-port-forwarding",
+    NavSnippets => "nav-snippets",
+    NavKnownHosts => "nav-known-hosts",
+    NavLogs => "nav-logs",
+    NavSettings => "nav-settings",
+    TabVaults => "tab-vaults",
+    TabClose => "tab-close",
+    TabNewTerminal => "tab-new-terminal",
+    Terminal => "terminal",
+    TerminalStartFailed => "terminal-start-failed",
+    TerminalExited => "terminal-exited",
+    TerminalExitedUnknown => "terminal-exited-unknown",
+    HostsEmptyTitle => "hosts-empty-title",
+    HostsEmptyBody => "hosts-empty-body",
+    PagePlannedTitle => "page-planned-title",
+    PagePlannedBody => "page-planned-body",
+    SettingsAppearance => "settings-appearance",
+    SettingsLanguage => "settings-language",
+    ThemeSystem => "theme-system",
+    ThemeLight => "theme-light",
+    ThemeDark => "theme-dark",
+}
+
+pub struct I18n {
+    locale: Locale,
+    bundle: FluentBundle<FluentResource>,
+}
+
+impl I18n {
+    pub fn new(locale: Locale) -> Self {
+        let mut bundle = FluentBundle::new_concurrent(vec![locale.id()]);
+        // Isolation marks show up as boxes in some fonts, and both languages run
+        // left to right.
+        bundle.set_use_isolating(false);
+        // The files are compiled in and tests check that they parse without errors.
+        let resource = FluentResource::try_new(locale.source().to_owned())
+            .unwrap_or_else(|(partial, _)| partial);
+        bundle.add_resource_overriding(resource);
+        Self { locale, bundle }
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    pub fn text(&self, msg: Msg) -> String {
+        self.format(msg, None)
+    }
+
+    pub fn text_with<'a>(
+        &self,
+        msg: Msg,
+        name: &'a str,
+        value: impl Into<FluentValue<'a>>,
+    ) -> String {
+        let mut args = FluentArgs::new();
+        args.set(name, value);
+        self.format(msg, Some(&args))
+    }
+
+    fn format(&self, msg: Msg, args: Option<&FluentArgs>) -> String {
+        let id = msg.id();
+        match self.bundle.get_message(id).and_then(|m| m.value()) {
+            Some(pattern) => self
+                .bundle
+                .format_pattern(pattern, args, &mut Vec::new())
+                .into_owned(),
+            None => id.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Message ids and the variables each one uses, in a form that can be compared.
+    fn keys(locale: Locale) -> BTreeSet<(String, Vec<String>)> {
+        locale
+            .source()
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with([' ', '#']))
+            .map(|line| {
+                let (id, value) = line.split_once(" = ").expect("one message per line");
+                let mut vars: Vec<_> = value
+                    .split('$')
+                    .skip(1)
+                    .filter_map(|v| v.split([' ', '}']).next().map(str::to_owned))
+                    .collect();
+                vars.sort();
+                (id.to_owned(), vars)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn all_locales_parse_and_have_the_same_messages() {
+        for locale in Locale::ALL {
+            assert!(
+                FluentResource::try_new(locale.source().to_owned()).is_ok(),
+                "{locale:?} has syntax errors"
+            );
+            assert_eq!(keys(locale), keys(Locale::English), "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn code_and_files_use_the_same_messages() {
+        let used: BTreeSet<_> = Msg::ALL.iter().map(|m| m.id().to_owned()).collect();
+        let defined: BTreeSet<_> = keys(Locale::English).into_iter().map(|k| k.0).collect();
+        assert_eq!(used, defined);
+    }
+
+    #[test]
+    fn variables_are_filled_in() {
+        let tr = I18n::new(Locale::Turkish);
+        assert_eq!(
+            tr.text_with(Msg::TerminalExited, "code", 7),
+            "Program 7 çıkış koduyla sona erdi"
+        );
+        assert_eq!(tr.text(Msg::NavHosts), "Sunucular");
+    }
+
+    #[test]
+    fn system_tags_map_to_locales() {
+        assert_eq!(Locale::from_tag("tr-TR"), Locale::Turkish);
+        assert_eq!(Locale::from_tag("tr_TR.UTF-8"), Locale::Turkish);
+        assert_eq!(Locale::from_tag("de-DE"), Locale::English);
+    }
+}

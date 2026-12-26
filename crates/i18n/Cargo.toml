@@ -1,0 +1,17 @@
+[package]
+name = "termirust-i18n"
+description = "English and Turkish translations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fluent-bundle.workspace = true
+sys-locale.workspace = true
+unic-langid.workspace = true
+
+[lints]
+workspace = true
