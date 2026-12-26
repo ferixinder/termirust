@@ -2,20 +2,21 @@ use std::rc::Rc;
 
 use gpui::component::{ActiveTheme, Theme, ThemeMode, ThemeSet};
 use gpui::*;
+use serde::{Deserialize, Serialize};
 use termirust_terminal::Palette;
+
+use crate::settings;
 
 const THEMES: &str = include_str!("../assets/themes/termirust.json");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
+    #[default]
     System,
     Light,
     Dark,
 }
-
-struct CurrentChoice(ThemeChoice);
-
-impl Global for CurrentChoice {}
 
 pub fn init(cx: &mut App) {
     match load() {
@@ -32,7 +33,11 @@ pub fn init(cx: &mut App) {
         // The component library's own themes still work.
         Err(err) => eprintln!("could not load the built-in themes: {err}"),
     }
-    set_choice(ThemeChoice::System, cx);
+    // The buttons of the pages are in the upper corner.
+    Theme::update(cx, |theme| {
+        theme.notification.placement = Anchor::BottomRight;
+    });
+    apply(cx);
 }
 
 fn load() -> serde_json::Result<Vec<gpui::component::ThemeConfig>> {
@@ -40,11 +45,11 @@ fn load() -> serde_json::Result<Vec<gpui::component::ThemeConfig>> {
 }
 
 pub fn choice(cx: &App) -> ThemeChoice {
-    cx.global::<CurrentChoice>().0
+    settings::settings(cx).theme
 }
 
 pub fn set_choice(choice: ThemeChoice, cx: &mut App) {
-    cx.set_global(CurrentChoice(choice));
+    settings::update(cx, |settings| settings.theme = choice);
     apply(cx);
 }
 

@@ -6,16 +6,21 @@ use gpui::*;
 icon_assets!(
     AppIcons,
     [
-        ArrowLeftRight,
         Braces,
+        ChevronDown,
+        ChevronRight,
+        Download,
         FingerprintPattern,
+        Folder,
+        FolderOpen,
         KeyRound,
+        LockKeyhole,
         Plus,
-        ScrollText,
+        Search,
         Server,
         Settings,
         SquareTerminal,
-        Vault,
+        User,
         X,
     ]
 );
