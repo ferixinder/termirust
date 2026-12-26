@@ -18,13 +18,18 @@ macro_rules! ids {
     ($($id:ident for $record:ident = $kind:literal,)*) => {$(
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
-        pub struct $id(pub(crate) Uuid);
+        pub struct $id(Uuid);
 
         impl $id {
             /// A new id. Ids sort by creation time.
             #[allow(clippy::new_without_default)]
             pub fn new() -> Self {
                 Self(Uuid::now_v7())
+            }
+
+            /// For records that must get the same id every time, such as imported ones.
+            pub fn from_uuid(id: Uuid) -> Self {
+                Self(id)
             }
 
             pub fn uuid(self) -> Uuid {
@@ -159,14 +164,23 @@ pub struct KnownHost {
 pub enum ProxyKind {
     Socks5,
     Http,
+    /// Runs a local program and talks to the server through it.
+    Command,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proxy {
     pub id: ProxyId,
+    #[serde(default)]
+    pub label: String,
     pub kind: ProxyKind,
+    #[serde(default)]
     pub address: String,
+    #[serde(default)]
     pub port: u16,
+    /// Only used by [`ProxyKind::Command`], with `%h` and `%p` for the target.
+    #[serde(default)]
+    pub command: String,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
