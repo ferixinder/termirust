@@ -1,11 +1,30 @@
 //! Imports hosts and keys from other SSH clients.
 
+mod common;
+pub mod csv;
+pub mod openssh;
+pub mod putty;
 pub mod termius;
 
 use termirust_vault::{
     Forward, Group, Host, Identity, KnownHost, Proxy, Record, Result, Snippet, SshKey, Vault,
     Writer,
 };
+
+/// Why nothing could be imported. Never contains a path or anything from the files.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("there is nothing to import")]
+    NotFound,
+    #[error("could not read a file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("the data is larger or more deeply nested than supported")]
+    TooLarge,
+    #[error("the file is not UTF-8 text")]
+    NotText,
+    #[error("the first line does not name an address column")]
+    NoAddressColumn,
+}
 
 /// What another client contained, ready to be stored.
 #[derive(Debug, Default)]
@@ -30,6 +49,10 @@ pub struct Skipped {
     pub telnet_hosts: usize,
     /// Hidden behind a hash, with wildcards or with a marker.
     pub known_hosts: usize,
+    /// Sessions that use neither SSH nor Telnet, such as serial ones.
+    pub other_protocols: usize,
+    /// `Match` blocks of an OpenSSH config. Their settings are missing.
+    pub match_blocks: usize,
 }
 
 /// How many records an import added. The others existed already and were not changed.

@@ -17,6 +17,9 @@ thiserror = "2"
 uuid = { version = "1", features = ["v5"] }
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [dev-dependencies]
 parking_lot.workspace = true
 tempfile = "3"

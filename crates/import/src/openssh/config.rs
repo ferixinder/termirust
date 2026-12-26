@@ -1,0 +1,350 @@
+//! Reads an OpenSSH client config with its included files.
+
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+
+use crate::Error;
+use crate::common::{read_file, wildcard};
+
+/// The same limit as in OpenSSH.
+const MAX_DEPTH: usize = 16;
+const MAX_FILES: usize = 256;
+/// Of all files together.
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LINE: usize = 16 * 1024;
+const MAX_PATTERNS: usize = 50_000;
+/// Paths an `Include` pattern may match at any level.
+const MAX_GLOB: usize = 10_000;
+pub(super) const MAX_HOSTS: usize = 10_000;
+
+const KEYWORDS: [&str; 13] = [
+    "certificatefile",
+    "dynamicforward",
+    "forwardagent",
+    "hostname",
+    "identityfile",
+    "localforward",
+    "port",
+    "proxycommand",
+    "proxyjump",
+    "remoteforward",
+    "serveraliveinterval",
+    "setenv",
+    "user",
+];
+
+/// The part of a file below a `Host` line, or everything before the first one.
+struct Block {
+    /// The block with the `Include` line. It has to match as well.
+    parent: Option<usize>,
+    /// Empty for blocks that never match.
+    patterns: Vec<String>,
+}
+
+pub(super) struct Directive {
+    block: usize,
+    /// Position among all directives.
+    pub index: usize,
+    /// In lower case.
+    pub keyword: &'static str,
+    /// Never empty, and the first one is not empty either.
+    pub args: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Config {
+    blocks: Vec<Block>,
+    directives: Vec<Directive>,
+    /// The hosts that are listed by name.
+    pub names: Vec<String>,
+    pub match_blocks: usize,
+    pub unreadable: usize,
+}
+
+impl Config {
+    /// Returns `None` if there is no file at `path`.
+    pub fn read(path: &Path, home: &Path) -> Result<Option<Self>, Error> {
+        let mut reader = Reader {
+            home,
+            config: Self::default(),
+            names: Vec::new(),
+            open: Vec::new(),
+            files: 0,
+            bytes: 0,
+            patterns: 0,
+        };
+        reader.config.blocks.push(Block {
+            parent: None,
+            patterns: vec!["*".into()],
+        });
+        if !reader.file(path, 0)? {
+            return Ok(None);
+        }
+        let mut config = reader.config;
+        let mut seen = HashSet::new();
+        for (name, block) in reader.names {
+            if config.applies(block, &name) && seen.insert(name.clone()) {
+                config.names.push(name);
+            }
+        }
+        if config.names.len() > MAX_HOSTS {
+            return Err(Error::TooLarge);
+        }
+        Ok(Some(config))
+    }
+
+    fn applies(&self, block: usize, name: &str) -> bool {
+        let mut next = Some(block);
+        while let Some(block) = next {
+            if !self.blocks[block].matches(name) {
+                return false;
+            }
+            next = self.blocks[block].parent;
+        }
+        true
+    }
+
+    /// Everything that applies to a host, in the order of the files.
+    pub fn directives(&self, name: &str) -> Vec<&Directive> {
+        let mut active: Vec<bool> = Vec::with_capacity(self.blocks.len());
+        for block in &self.blocks {
+            // Parents come before their children.
+            let parent = block.parent.is_none_or(|parent| active[parent]);
+            active.push(parent && block.matches(name));
+        }
+        let all = self.directives.iter();
+        all.filter(|directive| active[directive.block]).collect()
+    }
+}
+
+impl Block {
+    fn matches(&self, name: &str) -> bool {
+        let mut matches = false;
+        for pattern in &self.patterns {
+            match pattern.strip_prefix('!') {
+                Some(pattern) if wildcard(pattern, name) => return false,
+                None if wildcard(pattern, name) => matches = true,
+                _ => {}
+            }
+        }
+        matches
+    }
+}
+
+struct Reader<'a> {
+    home: &'a Path,
+    config: Config,
+    /// Listed hosts with the block that lists them.
+    names: Vec<(String, usize)>,
+    /// The files being read, to notice cycles.
+    open: Vec<PathBuf>,
+    files: usize,
+    bytes: usize,
+    patterns: usize,
+}
+
+impl Reader<'_> {
+    /// Returns whether there was a file. `parent` is the block with the `Include` line.
+    /// Calls itself for included files, at most [`MAX_DEPTH`] levels deep.
+    fn file(&mut self, path: &Path, parent: usize) -> Result<bool, Error> {
+        let Some(bytes) = read_file(path, MAX_BYTES - self.bytes)? else {
+            return Ok(false);
+        };
+        let real = path.canonicalize()?;
+        if self.open.contains(&real) {
+            self.config.unreadable += 1;
+            return Ok(true);
+        }
+        self.files += 1;
+        self.bytes += bytes.len();
+        if self.files > MAX_FILES || self.open.len() > MAX_DEPTH {
+            return Err(Error::TooLarge);
+        }
+        self.open.push(real);
+
+        let text = String::from_utf8_lossy(&bytes);
+        let mut block = parent;
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            // Leaving out a `Host` line would apply the next ones to the wrong hosts.
+            if line.len() > MAX_LINE {
+                return Err(Error::TooLarge);
+            }
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let end = line.find(|c: char| c.is_ascii_whitespace() || c == '=');
+            let (keyword, rest) = line.split_at(end.unwrap_or(line.len()));
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+            let keyword = keyword.to_ascii_lowercase();
+            let args = match &*keyword {
+                // A command is not split into words.
+                "proxycommand" => Some(vec![rest.to_owned()]),
+                _ => split_args(rest),
+            };
+            let args = args.filter(|args| args.first().is_some_and(|arg| !arg.is_empty()));
+            match &*keyword {
+                "host" => block = self.host(parent, args)?,
+                "match" => {
+                    self.config.match_blocks += 1;
+                    block = self.block(parent, Vec::new());
+                }
+                "include" if self.config.blocks[block].patterns.is_empty() => {}
+                "include" => match args {
+                    Some(args) => self.include(&args, block)?,
+                    None => self.config.unreadable += 1,
+                },
+                _ => {
+                    let Some(&keyword) = KEYWORDS.iter().find(|k| **k == keyword) else {
+                        continue;
+                    };
+                    let Some(args) = args else {
+                        self.config.unreadable += 1;
+                        continue;
+                    };
+                    self.config.directives.push(Directive {
+                        block,
+                        index: self.config.directives.len(),
+                        keyword,
+                        args,
+                    });
+                }
+            }
+        }
+        self.open.pop();
+        Ok(true)
+    }
+
+    fn block(&mut self, parent: usize, patterns: Vec<String>) -> usize {
+        self.config.blocks.push(Block {
+            parent: Some(parent),
+            patterns,
+        });
+        self.config.blocks.len() - 1
+    }
+
+    fn host(&mut self, parent: usize, args: Option<Vec<String>>) -> Result<usize, Error> {
+        if args.is_none() {
+            self.config.unreadable += 1;
+        }
+        let patterns = args.unwrap_or_default();
+        self.patterns += patterns.len();
+        if self.patterns > MAX_PATTERNS {
+            return Err(Error::TooLarge);
+        }
+        let block = self.config.blocks.len();
+        let names = patterns
+            .iter()
+            .filter(|name| !name.is_empty() && !name.starts_with('!') && !name.contains(['*', '?']))
+            .map(|name| (name.clone(), block));
+        self.names.extend(names);
+        Ok(self.block(parent, patterns))
+    }
+
+    fn include(&mut self, args: &[String], block: usize) -> Result<(), Error> {
+        for arg in args {
+            // Relative to this folder wherever the including file is.
+            let pattern = self.home.join(".ssh").join(expand_home(arg, self.home));
+            for file in glob(&pattern)? {
+                match self.file(&file, block) {
+                    Err(Error::Io(_)) => self.config.unreadable += 1,
+                    result => {
+                        result?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replaces a leading `~`. Other users' folders (`~name`) are not looked up.
+pub(super) fn expand_home(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with(std::path::is_separator) => {
+            home.join(rest.trim_start_matches(std::path::is_separator))
+        }
+        _ => path.into(),
+    }
+}
+
+/// The paths that fit a pattern with `*` and `?`, sorted. They do not have to exist where the
+/// pattern has no wildcards.
+fn glob(pattern: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.components() {
+        let name = part.as_os_str().to_string_lossy();
+        if !matches!(part, Component::Normal(_)) || !name.contains(['*', '?']) {
+            for path in &mut found {
+                path.push(part);
+            }
+            continue;
+        }
+        let mut matches = Vec::new();
+        let folders = found.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
+        for entry in folders.flatten().flatten() {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            // Like in a shell, hidden files have to be asked for.
+            if (!file.starts_with('.') || name.starts_with('.')) && wildcard(&name, &file) {
+                matches.push(entry.path());
+            }
+            if matches.len() > MAX_GLOB {
+                return Err(Error::TooLarge);
+            }
+        }
+        matches.sort();
+        found = matches;
+    }
+    Ok(found)
+}
+
+/// Splits a line into words the way OpenSSH does. Returns `None` if a quote is not closed.
+fn split_args(text: &str) -> Option<Vec<String>> {
+    let is_space = |c: &char| c.is_ascii_whitespace();
+    let mut args = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(is_space).is_some() {}
+        if matches!(chars.peek(), None | Some('#')) {
+            return Some(args);
+        }
+        let mut arg = String::new();
+        let mut quote = None;
+        loop {
+            match chars.next() {
+                None if quote.is_some() => return None,
+                None => break,
+                Some('\\') => {
+                    // Other backslashes stay, as in Windows paths.
+                    let escaped = chars.next_if(|&c| {
+                        matches!(c, '"' | '\'' | '\\') || (c == ' ' && quote.is_none())
+                    });
+                    arg.push(escaped.unwrap_or('\\'));
+                }
+                Some(c) if quote == Some(c) => quote = None,
+                Some(c @ ('"' | '\'')) if quote.is_none() => quote = Some(c),
+                Some(c) if quote.is_none() && is_space(&c) => break,
+                Some(c) => arg.push(c),
+            }
+        }
+        args.push(arg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_split_like_openssh_does() {
+        let split = |text| split_args(text).expect("words");
+        assert_eq!(split(r#"a "b c" d\ e # x"#), ["a", "b c", "d e"]);
+        assert_eq!(split(r"C:\Users\x 'a\'b'"), [r"C:\Users\x", "a'b"]);
+        assert_eq!(split(r#"a#b A="x y""#), ["a#b", "A=x y"]);
+        assert!(split_args(r#"a "b"#).is_none());
+        assert!(split("  ").is_empty());
+    }
+}
