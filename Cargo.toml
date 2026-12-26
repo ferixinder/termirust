@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/ferixinder/termirust"
+publish = false
+
+[workspace.dependencies]
+termirust-i18n = { path = "crates/i18n" }
+termirust-terminal = { path = "crates/terminal" }
+
+# GPUI is pre-1.0: gpui-kit pins the matching GPUI release, so pin the kit exactly.
+gpui-kit = "=1.1.0"
+
+alacritty_terminal = "0.26"
+anyhow = "1"
+async-channel = "2"
+fluent-bundle = "0.16"
+parking_lot = "0.12"
+portable-pty = "0.9"
+serde_json = "1"
+sys-locale = "0.3"
+unic-langid = { version = "0.9", features = ["macros"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
