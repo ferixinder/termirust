@@ -12,18 +12,24 @@ use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
 
 use crate::crypto::Key;
+use crate::store::private_dir;
 use crate::{Error, Host, LogId, Record, Result, Secret, SessionLog};
 
-/// More would not fit into the terminal that shows it.
+/// The size of a file. More would not fit into the terminal that shows it.
 const MAX_LOG: u64 = 32 * 1024 * 1024;
 const MAX_CHUNK: usize = 1024 * 1024;
+/// What a chunk needs on top of its content: the length, the nonce and the tag.
+const OVERHEAD: usize = 4 + 24 + 16;
 
 pub struct LogWriter {
     file: File,
     key: Key,
     id: LogId,
     chunks: u64,
+    /// The size of the file.
     written: u64,
+    /// The end of the file is torn, so nothing can follow it.
+    failed: bool,
 }
 
 pub struct LogContent {
@@ -66,7 +72,7 @@ impl SessionLog {
 
     /// Starts the file. `dir` is created when it does not exist.
     pub fn create(&self, dir: &Path) -> Result<LogWriter> {
-        fs::create_dir_all(dir)?;
+        private_dir(dir)?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -77,11 +83,16 @@ impl SessionLog {
             id: self.id,
             chunks: 0,
             written: 0,
+            failed: false,
         })
     }
 
     pub fn read(&self, dir: &Path) -> Result<LogContent> {
-        let mut file = File::open(self.path(dir))?.take(2 * MAX_LOG);
+        let mut file = File::open(self.path(dir))?;
+        // The end marker may follow a full log.
+        if file.metadata()?.len() > MAX_LOG + OVERHEAD as u64 {
+            return Err(Error::Damaged);
+        }
         let key = self.key()?;
         let mut content = LogContent {
             output: Zeroizing::new(Vec::new()),
@@ -94,7 +105,7 @@ impl SessionLog {
                 break;
             }
             let len = u32::from_le_bytes(len);
-            if len as usize > 2 * MAX_CHUNK {
+            if len as usize > MAX_CHUNK + OVERHEAD {
                 return Err(Error::Damaged);
             }
             (&mut file).take(len.into()).read_to_end(&mut sealed)?;
@@ -141,14 +152,18 @@ fn append(buffer: &mut Zeroizing<Vec<u8>>, bytes: &[u8]) {
 }
 
 impl LogWriter {
-    /// Adds output. Returns `false` once the log is full.
+    /// Adds output. Returns `false` once the log is full. What still fits is kept.
     pub fn write(&mut self, output: &[u8]) -> Result<bool> {
-        for part in output.chunks(MAX_CHUNK) {
-            if self.written + part.len() as u64 > MAX_LOG {
+        let mut rest = output;
+        while !rest.is_empty() {
+            let space = MAX_LOG.saturating_sub(self.written + OVERHEAD as u64);
+            let len = rest.len().min(MAX_CHUNK).min(space as usize);
+            if len == 0 {
                 return Ok(false);
             }
+            let (part, next) = rest.split_at(len);
             self.chunk(part, false)?;
-            self.written += part.len() as u64;
+            rest = next;
         }
         Ok(true)
     }
@@ -159,13 +174,18 @@ impl LogWriter {
     }
 
     fn chunk(&mut self, output: &[u8], last: bool) -> Result<()> {
-        let sealed = self
-            .key
-            .seal(output, &context(self.id, self.chunks, last))?;
+        if self.failed {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe).into());
+        }
+        let context = context(self.id, self.chunks, last);
+        let sealed = self.key.seal(output, &context)?;
         let len = u32::try_from(sealed.len()).map_err(|_| Error::Damaged)?;
+        let chunk = [&len.to_le_bytes(), sealed.as_slice()].concat();
+        self.failed = true;
+        self.file.write_all(&chunk)?;
+        self.failed = false;
         self.chunks += 1;
-        self.file
-            .write_all(&[&len.to_le_bytes(), sealed.as_slice()].concat())?;
+        self.written += chunk.len() as u64;
         Ok(())
     }
 }
@@ -233,5 +253,26 @@ mod tests {
         let torn = read(&raw[..2 * chunk - 1]).expect("readable");
         assert_eq!((&torn.output[..], torn.complete), (&b"one"[..], false));
         assert!(matches!(read(&[0xff; 64]), Err(Error::Damaged)));
+    }
+
+    #[test]
+    fn full_logs_stay_readable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let log = log();
+        let mut writer = log.create(dir.path()).expect("file");
+        let part = vec![b'x'; MAX_CHUNK];
+        let mut full = false;
+        for _ in 0..40 {
+            full = !writer.write(&part).expect("written");
+            if full {
+                break;
+            }
+        }
+        assert!(full);
+        assert!(!writer.write(b"more").expect("still full"));
+        writer.finish().expect("finished");
+        let content = log.read(dir.path()).expect("log");
+        assert!(content.complete);
+        assert!(content.output.len() as u64 > MAX_LOG - 64 * OVERHEAD as u64);
     }
 }

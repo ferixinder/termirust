@@ -206,3 +206,5 @@ logs-empty-body = Bir sunucuda veya grupta kaydı aç. Kayıtlar şifrelenir.
 log-sessions = Oturumları kaydet (şifreli)
 log-incomplete = Bu kaydın sonu eksik. Oturum hâlâ sürüyor olabilir.
 log-failed = Oturum kaydedilemiyor
+log-full = Kayıt boyut sınırına ulaştı.
+log-stopped = Bu oturum artık kaydedilmiyor

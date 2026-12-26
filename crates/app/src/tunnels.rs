@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use gpui::component::WindowExt as _;
+use gpui::component::dialog::DialogId;
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_ssh::{Connection, Endpoint, Error, ForwardEvent};
@@ -12,7 +13,7 @@ use termirust_vault::{Forward, ForwardId, ForwardKind};
 use crate::connect::error_text;
 use crate::dial::{Dial, DialEvent};
 use crate::i18n::t;
-use crate::store::data;
+use crate::store::{State, data, store};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -24,13 +25,23 @@ pub enum Status {
 struct Tunnel {
     status: Status,
     /// Only while the connection is being made.
-    dial: Option<Subscription>,
+    dialing: Option<Dialing>,
     /// Holds the forward open.
     _task: Task<()>,
 }
 
+struct Dialing {
+    window: AnyWindowHandle,
+    dialog: DialogId,
+    /// A dialog that is still closing must not affect the next attempt.
+    attempt: usize,
+    _events: Subscription,
+}
+
 pub struct Tunnels {
     running: HashMap<ForwardId, Tunnel>,
+    attempts: usize,
+    _store: Subscription,
 }
 
 struct Current(Entity<Tunnels>);
@@ -38,8 +49,10 @@ struct Current(Entity<Tunnels>);
 impl Global for Current {}
 
 pub fn init(cx: &mut App) {
-    let tunnels = cx.new(|_| Tunnels {
+    let tunnels = cx.new(|cx| Tunnels {
         running: HashMap::new(),
+        attempts: 0,
+        _store: cx.observe(&store(cx), |this: &mut Tunnels, _, cx| this.on_store(cx)),
     });
     cx.set_global(Current(tunnels));
 }
@@ -83,8 +96,37 @@ impl Tunnels {
     }
 
     pub fn stop(&mut self, id: ForwardId, cx: &mut Context<Self>) {
-        self.running.remove(&id);
+        let dialing = self.running.remove(&id).and_then(|tunnel| tunnel.dialing);
+        if let Some(Dialing { window, dialog, .. }) = dialing {
+            // The window can be the one that is being updated right now.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| window.close_dialog_by_id(dialog, cx));
+            });
+        }
         cx.notify();
+    }
+
+    /// Like terminals, open forwards survive locking the vault. Those that are still being
+    /// opened need its secrets, and deleted ones could not be stopped any more.
+    fn on_store(&mut self, cx: &mut Context<Self>) {
+        let open = matches!(store(cx).read(cx).state, State::Open(_));
+        let forwards = &data(cx).forwards;
+        let over = |(id, tunnel): (&ForwardId, &Tunnel)| {
+            let over = if open {
+                !forwards.iter().any(|forward| forward.id == *id)
+            } else {
+                tunnel.dialing.is_some()
+            };
+            over.then_some(*id)
+        };
+        for id in self.running.iter().filter_map(over).collect::<Vec<_>>() {
+            self.stop(id, cx);
+        }
+    }
+
+    fn is_attempt(&self, id: ForwardId, attempt: usize) -> bool {
+        let dialing = self.running.get(&id).and_then(|t| t.dialing.as_ref());
+        dialing.is_some_and(|dialing| dialing.attempt == attempt)
     }
 
     pub fn toggle(&mut self, id: ForwardId, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,6 +142,8 @@ impl Tunnels {
         let Some(forward) = forward.cloned() else {
             return;
         };
+        self.attempts += 1;
+        let attempt = self.attempts;
         let dial = cx.new(|cx| Dial::new(forward.host, window, cx));
         let shown = dial.clone();
         let this = cx.weak_entity();
@@ -108,10 +152,12 @@ impl Tunnels {
             dialog
                 .w(px(520.))
                 .child(div().h(px(380.)).child(shown.clone()))
+                // Enter belongs to the content.
+                .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {
                     // Closing it while connecting means giving up.
                     let _ = this.update(cx, |this, cx| {
-                        if this.running.get(&id).is_some_and(|t| t.dial.is_some()) {
+                        if this.is_attempt(id, attempt) {
                             this.stop(id, cx);
                         }
                     });
@@ -129,7 +175,12 @@ impl Tunnels {
         });
         let tunnel = Tunnel {
             status: Status::Starting,
-            dial: Some(events),
+            dialing: Some(Dialing {
+                window: window.window_handle(),
+                dialog,
+                attempt,
+                _events: events,
+            }),
             _task: Task::ready(()),
         };
         self.running.insert(id, tunnel);
@@ -178,7 +229,7 @@ impl Tunnels {
         });
         let tunnel = Tunnel {
             status: Status::Starting,
-            dial: None,
+            dialing: None,
             _task: task,
         };
         self.running.insert(id, tunnel);

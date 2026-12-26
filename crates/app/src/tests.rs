@@ -480,4 +480,68 @@ fn port_forwards_run_without_a_terminal(cx: &mut TestAppContext) {
         TcpStream::connect(address).is_err()
     });
     cx.read(|cx| assert!(tunnels::status(id, cx).is_none()));
+
+    // Deleting the host also deletes the forward, which must not go on without a way to
+    // stop it.
+    toggle(cx);
+    window.wait("forward", cx, |cx| {
+        cx.read(|cx| {
+            matches!(
+                tunnels::status(id, cx),
+                Some(tunnels::Status::Active { .. })
+            )
+        })
+    });
+    change(cx, move |w| w.delete::<Forward>(id.uuid()));
+    cx.read(|cx| assert!(tunnels::status(id, cx).is_none()));
+}
+
+#[gpui_kit::test]
+fn locking_ends_what_is_still_connecting(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    // The host key is not known, so the connection waits for an answer.
+    let host = host(&server);
+    let forward = Forward {
+        id: ForwardId::new(),
+        label: String::new(),
+        host: host.id,
+        kind: ForwardKind::Dynamic,
+        bind_address: String::new(),
+        bind_port: 0,
+        target_address: String::new(),
+        target_port: 0,
+    };
+    let id = forward.id;
+    change(cx, move |w| {
+        w.put(&host)?;
+        w.put(&forward)
+    });
+    window.act(cx, |window, cx| {
+        tunnels::tunnels(cx).update(cx, |this, cx| this.toggle(id, window, cx));
+    });
+    window.wait_for("keep", cx);
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |store, cx| {
+                store.set_password(Some(Secret::new("p")), cx)
+            })
+            .detach();
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(tunnels::status(id, cx).is_some()));
+    cx.update(|cx| store(cx).update(cx, |store, cx| store.lock(cx)))
+        .expect("locked");
+    cx.run_until_parked();
+    cx.read(|cx| assert!(tunnels::status(id, cx).is_none()));
+
+    // Shortcuts do nothing on the lock screen.
+    window.act(cx, |window, cx| {
+        window.dispatch_action(Box::new(workspace::NewTerminal), cx)
+    });
+    window.act(cx, |window, cx| {
+        window.dispatch_action(Box::new(workspace::SplitRight), cx)
+    });
+    assert_eq!(window.tabs(cx), 0);
 }

@@ -949,33 +949,9 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.unlock {
-            Some(unlock) => unlock.clone().into_any_element(),
-            None => h_flex()
-                .size_full()
-                .items_start()
-                .child(self.render_rail(cx))
-                .child(
-                    div().flex_1().min_w_0().h_full().child(
-                        h_resizable("panels")
-                            .child(
-                                resizable_panel()
-                                    .size(px(270.))
-                                    .size_range(px(200.)..px(480.))
-                                    .visible(self.panel_visible)
-                                    .child(self.explorer.clone()),
-                            )
-                            .child(resizable_panel().child(self.render_main(cx))),
-                    ),
-                )
-                .into_any_element(),
-        };
-        v_flex()
-            .size_full()
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
+impl Workspace {
+    fn on_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 this.new_terminal(window, cx);
             }))
@@ -1007,6 +983,37 @@ impl Render for Workspace {
                 this.panel_visible = !this.panel_visible;
                 cx.notify();
             }))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match &self.unlock {
+            Some(unlock) => unlock.clone().into_any_element(),
+            None => h_flex()
+                .size_full()
+                .items_start()
+                .child(self.render_rail(cx))
+                .child(
+                    div().flex_1().min_w_0().h_full().child(
+                        h_resizable("panels")
+                            .child(
+                                resizable_panel()
+                                    .size(px(270.))
+                                    .size_range(px(200.)..px(480.))
+                                    .visible(self.panel_visible)
+                                    .child(self.explorer.clone()),
+                            )
+                            .child(resizable_panel().child(self.render_main(cx))),
+                    ),
+                )
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            // Nothing behind the lock screen can be reached.
+            .when(self.unlock.is_none(), |this| Self::on_actions(this, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))

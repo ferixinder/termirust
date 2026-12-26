@@ -12,13 +12,13 @@ use gpui::{FutureExt as _, *};
 use termirust_i18n::Msg;
 use termirust_ssh::{Connection, Error};
 use termirust_terminal::{Session, SessionEvent, TermSize, local};
-use termirust_vault::{HostId, LogWriter, SessionLog};
+use termirust_vault::{Host, HostId, LogWriter, SessionLog};
 
 use crate::connect::error_text;
 use crate::dial::{Dial, DialEvent, card, error_line, has_focus};
 use crate::editor::vault_error;
 use crate::i18n::{i18n, t};
-use crate::recording::{log_dir, record};
+use crate::recording::{Stopped, log_dir, record};
 use crate::store::{data, store};
 use crate::terminal_view::{SCROLLBACK, TerminalEvent, TerminalView, Typed};
 use crate::theme::terminal_palette;
@@ -54,6 +54,8 @@ enum State {
     Failed(SharedString),
 }
 
+/// Gives `None` when the log cannot be written.
+type OpenLog = Task<Option<LogWriter>>;
 type Started = (Session, async_channel::Receiver<SessionEvent>);
 
 pub struct Pane {
@@ -197,26 +199,33 @@ impl Pane {
     fn start_shell(&mut self, connection: Connection, window: &mut Window, cx: &mut Context<Self>) {
         self.set_state(State::Starting, window, cx);
         let palette = terminal_palette(cx);
-        let (script, log) = match self.source {
-            Source::Host(id) => (startup_script(id, cx), self.start_log(id, window, cx)),
-            Source::Local => (None, None),
-        };
         let opened = cx.background_spawn(async move {
-            let (mut backend, status) = connection.open_shell(TermSize::default()).await?;
-            if let Some(log) = log {
-                let log = log.await.ok_or(Error::Cancelled)?;
-                backend.reader = record(backend.reader, log).map_err(|_| Error::Runtime)?;
-            }
-            let started = Session::new(backend, TermSize::default(), palette, SCROLLBACK)
-                .map_err(|_| Error::Runtime)?;
-            if let Some(script) = script {
-                started.0.run(&script);
-            }
-            Ok::<_, Error>((started, connection, status))
+            let shell = connection.open_shell(TermSize::default()).await?;
+            Ok::<_, Error>((shell, connection))
         });
         self._task = cx.spawn_in(window, async move |this, cx| {
-            let (started, connection, status) = match opened.await {
-                Ok(opened) => opened,
+            let started = async {
+                let ((mut backend, status), connection) = opened.await?;
+                let prepared = this.update_in(cx, |this, window, cx| this.prepare(window, cx));
+                let (script, log) = prepared.map_err(|_| Error::Cancelled)??;
+                if let Some(log) = log {
+                    let log = log.await.ok_or(Error::Cancelled)?;
+                    let recorded = record(backend.reader, log).map_err(|_| Error::Runtime)?;
+                    backend.reader = recorded.0;
+                    watch_log(recorded.1, cx);
+                }
+                let started = cx.background_spawn(async move {
+                    let started = Session::new(backend, TermSize::default(), palette, SCROLLBACK)?;
+                    if let Some(script) = script {
+                        started.0.run(&script);
+                    }
+                    Ok::<_, std::io::Error>(started)
+                });
+                let started = started.await.map_err(|_| Error::Runtime)?;
+                Ok::<_, Error>((started, connection, status))
+            };
+            let (started, connection, status) = match started.await {
+                Ok(started) => started,
                 Err(err) => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         let text = t(error_text(&err), cx);
@@ -241,19 +250,28 @@ impl Pane {
         });
     }
 
-    /// Prepares the log when the user wants one for this host. Without a log there must be
-    /// no session either, so the task gives `None` when it cannot be written.
-    fn start_log(
+    /// What belongs to a new shell: the startup script, and the log if the user wants one.
+    /// Without the host's settings nobody knows, so there must be no session either. They are
+    /// gone after locking the vault or deleting the host in the meantime.
+    fn prepare(
         &self,
-        host: HostId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Task<Option<LogWriter>>> {
+    ) -> Result<(Option<String>, Option<OpenLog>), Error> {
+        let Source::Host(id) = self.source else {
+            return Ok((None, None));
+        };
         let data = data(cx);
-        let host = data.host(host)?;
-        if data.effective(host).log_sessions != Some(true) {
-            return None;
-        }
+        let host = data.host(id).ok_or(Error::Cancelled)?.clone();
+        let settings = data.effective(&host);
+        let snippet = settings.startup_snippet.and_then(|id| data.snippet(id));
+        let script = snippet.map(|snippet| snippet.script.clone());
+        let wanted = settings.log_sessions == Some(true);
+        let log = wanted.then(|| Self::start_log(&host, window, cx));
+        Ok((script, log))
+    }
+
+    fn start_log(host: &Host, window: &mut Window, cx: &mut Context<Self>) -> OpenLog {
         let log = SessionLog::new(host);
         let dir = log_dir(cx);
         let stored = store(cx).update(cx, |store, cx| {
@@ -265,7 +283,7 @@ impl Pane {
                 log.create(&dir)
             })
         });
-        Some(cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |_, cx| {
             stored
                 .await
                 .inspect_err(|err| {
@@ -276,7 +294,7 @@ impl Pane {
                     });
                 })
                 .ok()
-        }))
+        })
     }
 
     fn run(&mut self, started: Started, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,11 +377,22 @@ impl Pane {
     }
 }
 
-/// What a host runs right after the login.
-fn startup_script(host: HostId, cx: &App) -> Option<String> {
-    let data = data(cx);
-    let snippet = data.effective(data.host(host)?).startup_snippet?;
-    data.snippet(snippet).map(|s| s.script.clone())
+/// Tells the user when a session goes on without being recorded.
+fn watch_log(stopped: async_channel::Receiver<Stopped>, cx: &mut AsyncWindowContext) {
+    cx.spawn(async move |cx| {
+        let Ok(reason) = stopped.recv().await else {
+            return;
+        };
+        let _ = cx.update(|window, cx| {
+            let text = match reason {
+                Stopped::Full => t(Msg::LogFull, cx),
+                Stopped::Failed(err) => vault_error(&err, cx),
+            };
+            let note = Notification::warning(text).title(t(Msg::LogStopped, cx));
+            window.push_notification(note.autohide(false), cx);
+        });
+    })
+    .detach();
 }
 
 impl Render for Pane {

@@ -272,6 +272,8 @@ messages! {
     LogSessions => "log-sessions",
     LogIncomplete => "log-incomplete",
     LogFailed => "log-failed",
+    LogFull => "log-full",
+    LogStopped => "log-stopped",
 }
 
 pub struct I18n {

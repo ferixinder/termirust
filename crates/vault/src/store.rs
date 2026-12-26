@@ -645,15 +645,19 @@ fn now_millis() -> i64 {
         .map_or(0, |time| time.as_millis() as i64)
 }
 
-/// Creates the folder and the file so that only the user can read them.
-fn prepare_file(path: &Path) -> std::io::Result<()> {
+/// Creates a folder that only the user can read.
+pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut dir = std::fs::DirBuilder::new();
     dir.recursive(true);
     // On Windows the user's profile folder is already private.
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(path)
+}
+
+fn prepare_file(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        dir.create(parent)?;
+        private_dir(parent)?;
     }
     #[cfg(unix)]
     {

@@ -2,14 +2,15 @@
 
 use std::io::{self, Cursor, Read};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_terminal::{Backend, Session, TermSize};
 use termirust_vault::{LogId, LogWriter, SessionLog};
+use zeroize::Zeroizing;
 
 use crate::editor::{Editor, EditorEvent, commit, delete_button, editor, vault_error};
 use crate::form::frame;
@@ -31,52 +32,65 @@ pub fn log_dir(cx: &App) -> Option<PathBuf> {
 /// Passes everything on that is read and keeps a copy.
 struct Recorder {
     reader: Box<dyn Read + Send>,
-    copy: SyncSender<Vec<u8>>,
+    copy: SyncSender<Zeroizing<Vec<u8>>>,
 }
 
 impl Read for Recorder {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.reader.read(buffer)?;
-        // Fails when the log is full or the disk is. The session goes on without it.
-        let _ = self.copy.send(buffer[..count].to_vec());
+        // Fails when the log is full or the disk is. The user is told about it.
+        let _ = self.copy.send(Zeroizing::new(buffer[..count].to_vec()));
         Ok(count)
     }
 }
 
-pub fn record(reader: Box<dyn Read + Send>, log: LogWriter) -> io::Result<Box<dyn Read + Send>> {
+/// Why a session is not recorded any more.
+pub enum Stopped {
+    Full,
+    Failed(termirust_vault::Error),
+}
+
+pub type Recorded = (Box<dyn Read + Send>, async_channel::Receiver<Stopped>);
+
+/// Also gives a channel that says when the recording ends before the session does.
+pub fn record(reader: Box<dyn Read + Send>, log: LogWriter) -> io::Result<Recorded> {
     let (copy, output) = sync_channel(16);
+    let (stop, stopped) = async_channel::bounded(1);
     thread::Builder::new()
         .name("session-log".into())
         .spawn(move || {
-            if let Err(err) = write(log, &output) {
-                eprintln!("a session log ended early: {err}");
-            }
+            let reason = match write(log, &output) {
+                Ok(true) => return,
+                Ok(false) => Stopped::Full,
+                Err(err) => Stopped::Failed(err),
+            };
+            let _ = stop.try_send(reason);
         })?;
-    Ok(Box::new(Recorder { reader, copy }))
+    Ok((Box::new(Recorder { reader, copy }), stopped))
 }
 
-fn write(mut log: LogWriter, output: &Receiver<Vec<u8>>) -> termirust_vault::Result<()> {
-    let mut waiting = Vec::new();
-    loop {
-        let ended = match output.recv_timeout(DELAY) {
-            Ok(bytes) => {
-                waiting.extend(bytes);
-                if waiting.len() < FULL {
-                    continue;
-                }
-                false
-            }
-            Err(RecvTimeoutError::Timeout) => false,
-            Err(RecvTimeoutError::Disconnected) => true,
-        };
-        if !waiting.is_empty() && !log.write(&waiting)? {
-            return Ok(());
+/// Returns `false` when the log is full.
+fn write(
+    mut log: LogWriter,
+    output: &Receiver<Zeroizing<Vec<u8>>>,
+) -> termirust_vault::Result<bool> {
+    // Nothing is written while nothing happens.
+    while let Ok(mut waiting) = output.recv() {
+        let deadline = Instant::now() + DELAY;
+        while waiting.len() < FULL {
+            let rest = deadline.saturating_duration_since(Instant::now());
+            let Ok(bytes) = output.recv_timeout(rest) else {
+                break;
+            };
+            waiting = Zeroizing::new([waiting.as_slice(), &bytes].concat());
         }
-        waiting.clear();
-        if ended {
-            return log.finish();
+        if !log.write(&waiting)? {
+            log.finish()?;
+            return Ok(false);
         }
     }
+    log.finish()?;
+    Ok(true)
 }
 
 /// The date and time in the user's time zone.
@@ -199,7 +213,8 @@ mod tests {
         let log = SessionLog::new(&host).expect("log");
         let writer = log.create(dir.path()).expect("file");
         let output = vec![b'x'; 100_000];
-        let mut reader = record(Box::new(Cursor::new(output.clone())), writer).expect("thread");
+        let reader = Box::new(Cursor::new(output.clone()));
+        let (mut reader, stopped) = record(reader, writer).expect("thread");
         let mut seen = Vec::new();
         reader.read_to_end(&mut seen).expect("output");
         assert!(seen == output);
@@ -209,6 +224,7 @@ mod tests {
             let content = log.read(dir.path()).expect("log");
             if content.complete {
                 assert!(content.output[..] == output);
+                assert!(stopped.recv_blocking().is_err());
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(10));

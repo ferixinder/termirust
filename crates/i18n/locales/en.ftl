@@ -206,3 +206,5 @@ logs-empty-body = Turn on recording in a host or a group. The logs are encrypted
 log-sessions = Record sessions (encrypted)
 log-incomplete = The end of this log is missing. The session may still be running.
 log-failed = The session cannot be recorded
+log-full = The log has reached its size limit.
+log-stopped = This session is no longer being recorded
