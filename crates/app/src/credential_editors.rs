@@ -1,0 +1,445 @@
+//! Forms for logins, keys, snippets and known hosts.
+
+use gpui::component::button::Button;
+use gpui::component::input::{InputState, TextareaState};
+use gpui::*;
+use termirust_i18n::Msg;
+use termirust_vault::{Identity, IdentityId, KeyId, KnownHost, Secret, Snippet, SnippetId, SshKey};
+
+use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
+use crate::form::{
+    Choices, area, choices, chosen, field, input, page, password, password_input, row, select,
+    text, textarea, value,
+};
+use crate::i18n::{i18n, t};
+use crate::store::data;
+
+macro_rules! editor {
+    ($name:ident) => {
+        impl EventEmitter<EditorEvent> for $name {}
+
+        impl Editor for $name {
+            fn set_error(&mut self, error: Option<SharedString>) {
+                self.error = error;
+            }
+        }
+    };
+}
+
+/// A name for the heading, or the text for new records.
+fn heading(name: &str, is_new: bool, new: Msg, cx: &App) -> SharedString {
+    if is_new {
+        t(new, cx)
+    } else {
+        name.to_owned().into()
+    }
+}
+
+fn buttons<E: Editor>(
+    is_new: bool,
+    save: fn(&mut E, &mut Context<E>),
+    delete: fn(&mut E, &mut Context<E>),
+    cx: &Context<E>,
+) -> Vec<AnyElement> {
+    let mut buttons = Vec::new();
+    if !is_new {
+        buttons.push(delete_button(cx, delete));
+    }
+    buttons.push(save_button(cx, save));
+    buttons
+}
+
+pub struct IdentityEditor {
+    identity: Identity,
+    is_new: bool,
+    error: Option<SharedString>,
+    label: Entity<InputState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    key: Entity<Choices<Option<KeyId>>>,
+}
+
+editor!(IdentityEditor);
+
+impl IdentityEditor {
+    pub fn new(identity: Option<Identity>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let is_new = identity.is_none();
+        let identity = identity.unwrap_or_else(|| Identity {
+            id: IdentityId::new(),
+            label: String::new(),
+            username: String::new(),
+            password: None,
+            key: None,
+        });
+        let keys: Vec<_> = data(cx)
+            .keys
+            .iter()
+            .map(|k| (k.id, k.label.clone()))
+            .collect();
+        let secret = identity.password.as_ref().map_or("", Secret::expose);
+        let label = text(&identity.label, window, cx);
+        if is_new {
+            label.update(cx, |input, cx| input.focus(window, cx));
+        }
+        Self {
+            label,
+            username: text(&identity.username, window, cx),
+            password: password(secret, window, cx),
+            key: choices(keys, t(Msg::None, cx), identity.key, window, cx),
+            identity,
+            is_new,
+            error: None,
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let username = value(&self.username, cx);
+        let label = match value(&self.label, cx) {
+            label if label.is_empty() => username.clone(),
+            label => label,
+        };
+        if label.is_empty() {
+            return reject(self, Msg::ErrorName, cx);
+        }
+        let password = self.password.read(cx).value();
+        self.identity = Identity {
+            id: self.identity.id,
+            label,
+            username,
+            password: (!password.is_empty()).then(|| Secret::new(password)),
+            key: chosen(&self.key, cx),
+        };
+        self.is_new = false;
+        let identity = self.identity.clone();
+        let event = EditorEvent::Saved(Item::Identity(identity.id));
+        commit(cx, event, move |w| w.put(&identity));
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        if data(cx).identity_uses(self.identity.id) > 0 {
+            return reject(self, Msg::ErrorIdentityInUse, cx);
+        }
+        let id = self.identity.id.uuid();
+        commit(cx, EditorEvent::Closed, move |w| w.delete::<Identity>(id));
+    }
+}
+
+impl Render for IdentityEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let uses = data(cx).identity_uses(self.identity.id);
+        let subtitle = i18n(cx).text_with(Msg::UsedByCount, "count", uses);
+        let content = [
+            input(Msg::Name, &self.label, cx),
+            row([
+                input(Msg::Username, &self.username, cx),
+                password_input(Msg::Password, &self.password, cx),
+            ]),
+            select(Msg::Key, &self.key, cx),
+        ];
+        page(
+            "identity-form",
+            heading(&self.identity.label, self.is_new, Msg::IdentityNew, cx),
+            (!self.is_new).then(|| subtitle.into()),
+            buttons(self.is_new, Self::save, Self::delete, cx),
+            self.error.clone(),
+            content.map(Div::into_any_element),
+            cx,
+        )
+    }
+}
+
+pub struct KeyEditor {
+    key: SshKey,
+    is_new: bool,
+    error: Option<SharedString>,
+    label: Entity<InputState>,
+    private: Entity<TextareaState>,
+    passphrase: Entity<InputState>,
+    certificate: Entity<TextareaState>,
+    /// Whether the private key is shown. It stays hidden until the user asks for it.
+    revealed: bool,
+}
+
+editor!(KeyEditor);
+
+/// Far above any real key file.
+const MAX_KEY_FILE: u64 = 1024 * 1024;
+
+impl KeyEditor {
+    pub fn new(key: Option<SshKey>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let is_new = key.is_none();
+        let key = key.unwrap_or_else(|| SshKey {
+            id: KeyId::new(),
+            label: String::new(),
+            private: Secret::default(),
+            passphrase: None,
+            public: String::new(),
+            certificate: None,
+        });
+        let passphrase = key.passphrase.as_ref().map_or("", Secret::expose);
+        let label = text(&key.label, window, cx);
+        if is_new {
+            label.update(cx, |input, cx| input.focus(window, cx));
+        }
+        Self {
+            label,
+            private: area("", window, cx),
+            passphrase: password(passphrase, window, cx),
+            certificate: area(key.certificate.as_deref().unwrap_or(""), window, cx),
+            key,
+            is_new,
+            error: None,
+            revealed: is_new,
+        }
+    }
+
+    fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let read = cx
+                .background_spawn(async move {
+                    if std::fs::metadata(&path)?.len() > MAX_KEY_FILE {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
+                    }
+                    std::fs::read_to_string(&path)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(content) => {
+                    this.error = None;
+                    this.revealed = true;
+                    this.private
+                        .update(cx, |input, cx| input.set_value(content, window, cx));
+                    if value(&this.label, cx).is_empty() {
+                        let name = name.unwrap_or_default();
+                        this.label
+                            .update(cx, |input, cx| input.set_value(name, window, cx));
+                    }
+                    cx.notify();
+                }
+                Err(_) => reject(this, Msg::ErrorKeyFile, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let private = self.key.private.expose().to_owned();
+        self.private
+            .update(cx, |input, cx| input.set_value(private, window, cx));
+        self.revealed = true;
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let label = value(&self.label, cx);
+        if label.is_empty() {
+            return reject(self, Msg::ErrorName, cx);
+        }
+        let private = if self.revealed {
+            let text = self.private.read(cx).value();
+            if !text.contains("PRIVATE KEY") && !text.starts_with("PuTTY-User-Key-File") {
+                return reject(self, Msg::ErrorKeyFormat, cx);
+            }
+            // OpenSSH refuses keys whose last line is not ended.
+            Secret::new(format!("{}\n", text.trim()))
+        } else {
+            self.key.private.clone()
+        };
+        let passphrase = self.passphrase.read(cx).value();
+        let certificate = self.certificate.read(cx).value().trim().to_owned();
+        let changed = private != self.key.private;
+        self.key = SshKey {
+            id: self.key.id,
+            label,
+            private,
+            passphrase: (!passphrase.is_empty()).then(|| Secret::new(passphrase)),
+            public: if changed {
+                String::new()
+            } else {
+                self.key.public.clone()
+            },
+            certificate: (!certificate.is_empty()).then_some(certificate),
+        };
+        self.is_new = false;
+        self.revealed = false;
+        let key = self.key.clone();
+        commit(cx, EditorEvent::Saved(Item::Key(key.id)), move |w| {
+            w.put(&key)
+        });
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let id = self.key.id;
+        if data(cx).identities.iter().any(|i| i.key == Some(id)) {
+            return reject(self, Msg::ErrorKeyInUse, cx);
+        }
+        commit(cx, EditorEvent::Closed, move |w| {
+            w.delete::<SshKey>(id.uuid())
+        });
+    }
+}
+
+impl Render for KeyEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let load = Button::new("load-key")
+            .outline()
+            .label(t(Msg::KeyLoadFile, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.load_file(window, cx)));
+        let private = if self.revealed {
+            textarea(Msg::KeyPrivate, &self.private, 180., cx)
+        } else {
+            let show = Button::new("show-key")
+                .outline()
+                .label(t(Msg::KeyShow, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)));
+            field(Msg::KeyPrivate, div().flex().child(show), cx)
+        };
+        let mut content = vec![
+            input(Msg::Name, &self.label, cx),
+            private,
+            div().flex().child(load),
+            password_input(Msg::KeyPassphrase, &self.passphrase, cx),
+        ];
+        if !self.key.public.is_empty() {
+            let public = div()
+                .text_xs()
+                .font_family("monospace")
+                .child(self.key.public.clone());
+            content.push(field(Msg::KeyPublic, public, cx));
+        }
+        content.push(textarea(Msg::KeyCertificate, &self.certificate, 76., cx));
+        page(
+            "key-form",
+            heading(&self.key.label, self.is_new, Msg::KeyNew, cx),
+            None,
+            buttons(self.is_new, Self::save, Self::delete, cx),
+            self.error.clone(),
+            content.into_iter().map(Div::into_any_element),
+            cx,
+        )
+    }
+}
+
+pub struct SnippetEditor {
+    snippet: Snippet,
+    is_new: bool,
+    error: Option<SharedString>,
+    label: Entity<InputState>,
+    package: Entity<InputState>,
+    script: Entity<TextareaState>,
+}
+
+editor!(SnippetEditor);
+
+impl SnippetEditor {
+    pub fn new(snippet: Option<Snippet>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let is_new = snippet.is_none();
+        let snippet = snippet.unwrap_or_else(|| Snippet {
+            id: SnippetId::new(),
+            label: String::new(),
+            package: String::new(),
+            script: String::new(),
+        });
+        let label = text(&snippet.label, window, cx);
+        if is_new {
+            label.update(cx, |input, cx| input.focus(window, cx));
+        }
+        Self {
+            label,
+            package: text(&snippet.package, window, cx),
+            script: area(&snippet.script, window, cx),
+            snippet,
+            is_new,
+            error: None,
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let label = value(&self.label, cx);
+        if label.is_empty() {
+            return reject(self, Msg::ErrorName, cx);
+        }
+        self.snippet = Snippet {
+            id: self.snippet.id,
+            label,
+            package: value(&self.package, cx),
+            script: self.script.read(cx).value().to_string(),
+        };
+        self.is_new = false;
+        let snippet = self.snippet.clone();
+        let event = EditorEvent::Saved(Item::Snippet(snippet.id));
+        commit(cx, event, move |w| w.put(&snippet));
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let id = self.snippet.id.uuid();
+        commit(cx, EditorEvent::Closed, move |w| w.delete::<Snippet>(id));
+    }
+}
+
+impl Render for SnippetEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = [
+            row([
+                input(Msg::Name, &self.label, cx),
+                input(Msg::SnippetPackage, &self.package, cx),
+            ]),
+            textarea(Msg::SnippetScript, &self.script, 280., cx),
+        ];
+        page(
+            "snippet-form",
+            heading(&self.snippet.label, self.is_new, Msg::SnippetNew, cx),
+            None,
+            buttons(self.is_new, Self::save, Self::delete, cx),
+            self.error.clone(),
+            content.map(Div::into_any_element),
+            cx,
+        )
+    }
+}
+
+pub struct KnownHostView {
+    known: KnownHost,
+    error: Option<SharedString>,
+}
+
+editor!(KnownHostView);
+
+impl KnownHostView {
+    pub fn new(known: KnownHost) -> Self {
+        Self { known, error: None }
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let id = self.known.id.uuid();
+        commit(cx, EditorEvent::Closed, move |w| w.delete::<KnownHost>(id));
+    }
+}
+
+impl Render for KnownHostView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = div().text_sm().child(self.known.key.clone());
+        page(
+            "known-host",
+            format!("{}:{}", self.known.address, self.known.port).into(),
+            Some(t(Msg::KnownHostHint, cx)),
+            [delete_button(cx, Self::delete)],
+            self.error.clone(),
+            [field(Msg::KeyPublic, key, cx).into_any_element()],
+            cx,
+        )
+    }
+}
