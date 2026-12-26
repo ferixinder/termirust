@@ -1,5 +1,6 @@
 use super::*;
 use crate::Skipped;
+use crate::common::MAX_EXCLUDED;
 use crate::common::testing::{HOST_KEY, PRIVATE_KEY};
 use termirust_vault::Forward;
 
@@ -421,7 +422,7 @@ fn revoked_and_excluded_hosts_are_not_trusted() {
         &format!(
             "a {revoked}\n@revoked other {revoked}\nb {revoked}\n\
              ok,no,!no,[no]:23 {key}\nx.No,ok.yes,!*.nO {key}\n\
-             [c]:23,[d]:23,![c]:23 {key}\n[e]:22,!e {key}\n\
+             [c]:23,[d]:23,![c]:23 {key}\n[e]:22,!e,g,![g]:22 {key}\n\
              []:22,ok2 {key}\nf ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n"
         ),
     );
@@ -442,7 +443,7 @@ fn revoked_and_excluded_hosts_are_not_trusted() {
     assert!(import.known_hosts.iter().all(|k| k.key == key));
     // The empty address and the key without data.
     assert_eq!(import.skipped.unreadable, 2);
-    assert_eq!(import.skipped.known_hosts, 11);
+    assert_eq!(import.skipped.known_hosts, 13);
 }
 
 #[test]

@@ -18,6 +18,7 @@ use super::crypto::Cipher;
 use super::indexeddb::{Row, Tables};
 use super::v8::Value;
 use crate::Import;
+use crate::common::{self, known_addresses};
 
 /// Never change this: it gives records the same id on every import.
 const NAMESPACE: Uuid = Uuid::from_u128(0x6e0f_8a51_3c1d_4f0a_9a53_27b8_54c4_d1e6);
@@ -312,12 +313,19 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
         if marker.contains("revoked") {
             revoked.push(key.clone());
         }
-        for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-            if !marker.is_empty() || name.contains(['|', '*', '?', '!']) {
-                out.skipped.known_hosts += 1;
-                continue;
-            }
-            let (address, port) = split_port(name);
+        if !marker.is_empty() {
+            out.skipped.known_hosts += 1;
+            continue;
+        }
+        let Ok(addresses) = known_addresses(&names, &mut out.skipped) else {
+            out.skipped.unreadable += 1;
+            continue;
+        };
+        for (address, port) in addresses {
+            let name = match port {
+                22 => address.to_owned(),
+                port => format!("[{address}]:{port}"),
+            };
             out.known_hosts.push(KnownHost {
                 id: KnownHostId::from_uuid(Uuid::new_v5(&known.uuid(row), name.as_bytes())),
                 address: address.into(),
@@ -568,14 +576,6 @@ fn expand_ipv4(address: String) -> String {
     }
 }
 
-/// Splits `[host]:port`, the form OpenSSH uses for ports other than 22.
-fn split_port(name: &str) -> (&str, u16) {
-    name.strip_prefix('[')
-        .and_then(|rest| rest.rsplit_once("]:"))
-        .and_then(|(host, port)| Some((host, port.parse().ok()?)))
-        .unwrap_or((name, 22))
-}
-
 /// Brings a public key into the form `type base64`. The type is also part of the data, so
 /// it can be missing.
 fn public_key(text: &str) -> Option<String> {
@@ -586,7 +586,7 @@ fn public_key(text: &str) -> Option<String> {
     let (len, rest) = bytes.split_first_chunk::<4>()?;
     let kind = rest.get(..u32::from_be_bytes(*len) as usize)?;
     let kind = std::str::from_utf8(kind).ok()?;
-    Some(format!("{kind} {data}"))
+    common::public_key(kind, data)
 }
 
 #[cfg(test)]

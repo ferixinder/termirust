@@ -13,12 +13,14 @@ use termirust_vault::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::Error;
+use crate::{Error, Skipped};
 
 /// Never change this: it gives records the same id on every import.
 const NAMESPACE: Uuid = Uuid::from_u128(0x0f2b_71c4_9e0d_4b7e_8c36_d1a5_40e9_732f);
 const MAX_KEY_FILE: usize = 64 * 1024;
 const MAX_KEY_FILES: usize = 10_000;
+/// Patterns such as `!host` in one line. Every name of the line is compared with all of them.
+pub(crate) const MAX_EXCLUDED: usize = 100;
 
 pub(crate) fn uuid(kind: &str, parts: &[&str]) -> Uuid {
     let name = [&[kind], parts].concat().join("\0");
@@ -192,6 +194,50 @@ pub(crate) fn known_host(address: &str, port: u16, key: String) -> KnownHost {
         port,
         key,
     }
+}
+
+/// The addresses and ports that a line of a known hosts file is about.
+pub(crate) fn known_addresses<'a>(
+    names: &'a str,
+    skipped: &mut Skipped,
+) -> Result<Vec<(&'a str, u16)>, Error> {
+    let names = || names.split(',').map(str::trim).filter(|n| !n.is_empty());
+    let excluded: Vec<_> = names()
+        .filter_map(|name| name.strip_prefix('!'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if excluded.len() > MAX_EXCLUDED {
+        return Err(Error::TooLarge);
+    }
+    let mut addresses = Vec::new();
+    for name in names() {
+        if name.contains(['|', '*', '?', '!']) {
+            skipped.known_hosts += 1;
+            continue;
+        }
+        let (address, port) = match name.strip_prefix('[') {
+            None => (name, Some(22)),
+            Some(rest) => match rest.split_once("]:") {
+                Some((address, port)) => (address, parse_port(port)),
+                None => (rest, None),
+            },
+        };
+        let Some(port) = port.filter(|_| !address.is_empty()) else {
+            skipped.unreadable += 1;
+            continue;
+        };
+        let plain = address.to_ascii_lowercase();
+        let full = format!("[{plain}]:{port}");
+        let is_excluded = |pattern: &String| {
+            wildcard(pattern, &full) || (port == 22 && wildcard(pattern, &plain))
+        };
+        if excluded.iter().any(is_excluded) {
+            skipped.known_hosts += 1;
+            continue;
+        }
+        addresses.push((address, port));
+    }
+    Ok(addresses)
 }
 
 pub(crate) fn parse_port(text: &str) -> Option<u16> {

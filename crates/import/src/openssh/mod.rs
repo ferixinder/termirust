@@ -12,16 +12,14 @@ use termirust_vault::{
 };
 
 use crate::common::{
-    KeyFiles, forward, is_plain, known_host, parse_port, public_key, read_certificate, read_file,
-    uuid, wildcard,
+    KeyFiles, forward, is_plain, known_addresses, known_host, parse_port, public_key,
+    read_certificate, read_file, uuid,
 };
 use crate::{Error, Import};
 use config::{Config, Directive, MAX_HOSTS, expand_home};
 
 const MAX_KNOWN_HOSTS_FILE: usize = 4 * 1024 * 1024;
 const MAX_KNOWN_HOSTS: usize = 50_000;
-/// Patterns such as `!host` in one line. Every name of the line is compared with all of them.
-const MAX_EXCLUDED: usize = 100;
 /// `Host *` can give every host the same forwards.
 const MAX_FORWARDS: usize = 100_000;
 const MAX_JUMPS: usize = 16;
@@ -95,39 +93,7 @@ fn read_known_hosts(text: &str, out: &mut Import) -> Result<(), Error> {
             out.skipped.unreadable += 1;
             continue;
         };
-        let excluded: Vec<_> = names
-            .split(',')
-            .filter_map(|name| name.strip_prefix('!'))
-            .map(str::to_ascii_lowercase)
-            .collect();
-        if excluded.len() > MAX_EXCLUDED {
-            return Err(Error::TooLarge);
-        }
-        for name in names.split(',').filter(|name| !name.is_empty()) {
-            if name.contains(['|', '*', '?', '!']) {
-                out.skipped.known_hosts += 1;
-                continue;
-            }
-            let (address, port) = match name.strip_prefix('[') {
-                None => (name, Some(22)),
-                Some(rest) => match rest.split_once("]:") {
-                    Some((address, port)) => (address, parse_port(port)),
-                    None => (rest, None),
-                },
-            };
-            let Some(port) = port.filter(|_| !address.is_empty()) else {
-                out.skipped.unreadable += 1;
-                continue;
-            };
-            // What OpenSSH looks for when it connects to this address.
-            let mut full = address.to_ascii_lowercase();
-            if port != 22 {
-                full = format!("[{full}]:{port}");
-            }
-            if excluded.iter().any(|pattern| wildcard(pattern, &full)) {
-                out.skipped.known_hosts += 1;
-                continue;
-            }
+        for (address, port) in known_addresses(names, &mut out.skipped)? {
             if out.known_hosts.len() >= MAX_KNOWN_HOSTS {
                 return Err(Error::TooLarge);
             }
