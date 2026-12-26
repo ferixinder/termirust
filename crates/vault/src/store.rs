@@ -73,6 +73,11 @@ impl Vault {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(3))?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        // Before anything that could change the file.
+        if format(&db)? > FORMAT {
+            return Err(Error::NewerFormat);
+        }
         // A rollback journal together with overwriting deleted content leaves no old
         // wrapped keys or records behind.
         let journal: String =
@@ -83,7 +88,6 @@ impl Vault {
         db.pragma_update(None, "secure_delete", true)?;
         db.pragma_update(None, "synchronous", "EXTRA")?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        db.pragma_update(None, "trusted_schema", false)?;
 
         if format(&db)? == 0
             && let Some((vault_id, session)) = create(&mut db, &*device_keys)?
@@ -95,10 +99,8 @@ impl Vault {
                 session: RwLock::new(Some(session)),
             }))));
         }
-        match format(&db)? {
-            FORMAT => {}
-            newer if newer > FORMAT => return Err(Error::NewerFormat),
-            _ => return Err(Error::Damaged),
+        if format(&db)? != FORMAT {
+            return Err(Error::Damaged);
         }
 
         let tx = db.transaction()?;
@@ -122,7 +124,7 @@ impl Vault {
                 let key = wrap
                     .open(&*inner.device_keys, &vault_id, &id)?
                     .ok_or(Error::DeviceKeyMissing)?;
-                inner.start(Session { key, id });
+                inner.start(&inner.db.lock(), Session { key, id });
                 Ok(Opened::Unlocked(Self(inner)))
             }
             _ => Err(Error::Damaged),
@@ -146,10 +148,12 @@ impl Vault {
     /// Sets, changes or removes the master password. This also replaces the vault key and
     /// encrypts everything again. Slow on purpose: call it off the UI thread.
     ///
-    /// Other processes that have the vault open get [`Error::Locked`] afterwards.
+    /// Other processes that have the vault open get [`Error::Locked`] afterwards. Copies of
+    /// the file from before a password was set need the old keychain entry, which is deleted
+    /// so that nobody can open them without the password. That includes the user.
     pub fn set_password(&self, password: Option<&Secret>) -> Result<()> {
         let inner = &*self.0;
-        let old = inner.session(&inner.db.lock())?;
+        let old = inner.session(&inner.db.lock())?.id;
         let new = Session {
             key: Key::generate()?,
             id: random()?,
@@ -162,7 +166,7 @@ impl Vault {
             let context = wrap_context(b"password", &inner.vault_id, &new.id, &[]);
             let key = kdf.derive(password)?.seal(new.key.as_bytes(), &context)?;
             let wrap = encode(&PasswordWrap { kdf, key })?;
-            return inner.replace_key(&old, new, "password_wrap", &wrap, &mut false);
+            return inner.replace_key(old, new, "password_wrap", &wrap, &mut false);
         }
         if !self.has_password()? {
             return Ok(());
@@ -171,7 +175,7 @@ impl Vault {
         let wrap = DeviceWrap::new(device_keys, &inner.vault_id, &new)?;
         let mut committing = false;
         let stored = encode(&wrap)
-            .and_then(|w| inner.replace_key(&old, new, "device_wrap", &w, &mut committing));
+            .and_then(|w| inner.replace_key(old, new, "device_wrap", &w, &mut committing));
         // A failed commit can still have reached the disk, and then the entry is needed.
         if stored.is_err() && !committing {
             let _ = device_keys.delete(&entry_name(wrap.entry));
@@ -192,9 +196,11 @@ impl Vault {
 
     /// All records of one type, oldest first.
     pub fn list<T: Record>(&self) -> Result<Vec<T>> {
-        let db = self.0.db.lock();
-        let Session { key, .. } = self.0.session(&db)?;
-        let mut query = db.prepare_cached(
+        let mut db = self.0.db.lock();
+        // Key and records have to come from the same state of the file.
+        let tx = db.transaction()?;
+        let Session { key, .. } = self.0.session(&tx)?;
+        let mut query = tx.prepare_cached(
             "SELECT id, revision, updated_at, data FROM records
              WHERE kind = ?1 AND data IS NOT NULL ORDER BY id",
         )?;
@@ -209,9 +215,10 @@ impl Vault {
     }
 
     pub fn get<T: Record>(&self, id: Uuid) -> Result<T> {
-        let db = self.0.db.lock();
-        let Session { key, .. } = self.0.session(&db)?;
-        let row: Option<(i64, i64, Vec<u8>)> = db
+        let mut db = self.0.db.lock();
+        let tx = db.transaction()?;
+        let Session { key, .. } = self.0.session(&tx)?;
+        let row: Option<(i64, i64, Vec<u8>)> = tx
             .query_row(
                 "SELECT revision, updated_at, data FROM records
                  WHERE id = ?1 AND kind = ?2 AND data IS NOT NULL",
@@ -341,8 +348,7 @@ impl LockedVault {
             let db = self.0.db.lock();
             // Another process can change the password meanwhile.
             if get_id(&db, "key_id")? == session.id {
-                drop(db);
-                self.0.start(session);
+                self.0.start(&db, session);
                 return Ok(Vault(self.0.clone()));
             }
         }
@@ -361,34 +367,33 @@ impl Inner {
     }
 
     /// Makes the vault usable and tidies up after earlier password changes.
-    fn start(&self, session: Session) {
-        let db = self.db.lock();
+    fn start(&self, db: &Connection, session: Session) {
         *self.session.write() = Some(session.clone());
         // Tried again next time if anything fails.
-        let _ = self.delete_retired(&db, &session);
+        let _ = self.delete_retired(db, &session);
     }
 
     /// Deletes keychain entries that are no longer needed. Not done right after the change:
     /// a power failure could bring back the old file, which still needs its entry.
     fn delete_retired(&self, db: &Connection, session: &Session) -> Result<()> {
-        let retired = self.retired(db, session)?;
-        if retired.is_empty() {
+        let Some(sealed) = get_meta(db, "retired")? else {
             return Ok(());
-        }
-        for entry in retired {
+        };
+        for entry in self.open_retired(&sealed, session)? {
             self.device_keys.delete(&entry_name(entry))?;
         }
-        db.execute("DELETE FROM meta WHERE name = 'retired'", [])?;
+        // Another process can have stored a longer list by now.
+        db.execute(
+            "DELETE FROM meta WHERE name = 'retired' AND value = ?1",
+            [sealed],
+        )?;
         Ok(())
     }
 
-    /// Encrypted, so that nobody can have the entries of other vaults deleted.
-    fn retired(&self, db: &Connection, session: &Session) -> Result<Vec<Uuid>> {
-        let Some(sealed) = get_meta(db, "retired")? else {
-            return Ok(Vec::new());
-        };
+    /// The list is encrypted, so that nobody can have the entries of other vaults deleted.
+    fn open_retired(&self, sealed: &[u8], session: &Session) -> Result<Vec<Uuid>> {
         let context = wrap_context(b"retired", &self.vault_id, &session.id, &[]);
-        let list = session.key.open(&sealed, &context).ok_or(Error::Damaged)?;
+        let list = session.key.open(sealed, &context).ok_or(Error::Damaged)?;
         decode(&list)
     }
 
@@ -416,7 +421,7 @@ impl Inner {
     /// `committing` is set once the outcome of an error is uncertain.
     fn replace_key(
         &self,
-        old: &Session,
+        old: [u8; 16],
         new: Session,
         name: &str,
         wrap: &[u8],
@@ -425,12 +430,16 @@ impl Inner {
         let mut db = self.db.lock();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Locked or changed while the new key was being prepared.
-        if self.session(&tx)?.id != old.id {
-            return Err(Error::Locked);
-        }
+        let old = self.session(&tx).and_then(|session| match session.id {
+            id if id == old => Ok(session),
+            _ => Err(Error::Locked),
+        })?;
         check_schema(&tx)?;
 
-        let mut retired = self.retired(&tx, old)?;
+        let mut retired = match get_meta(&tx, "retired")? {
+            Some(sealed) => self.open_retired(&sealed, &old)?,
+            None => Vec::new(),
+        };
         if let Some(wrap) = get_meta(&tx, "device_wrap")? {
             let wrap: DeviceWrap = decode(&wrap)?;
             // Only an entry that really belongs to this vault may be deleted.
@@ -565,6 +574,11 @@ fn create(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if format(&tx)? != 0 {
         return Ok(None);
+    }
+    // Somebody else's database.
+    let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    if tables != 0 {
+        return Err(Error::Damaged);
     }
     let vault_id = random()?;
     let session = Session {
@@ -920,6 +934,44 @@ mod tests {
         )
         .expect("wrap");
         assert!(f.keys.0.lock().contains_key(&entry_name(entry.entry)));
+    }
+
+    #[test]
+    fn cleaning_up_spares_entries_retired_meanwhile() {
+        /// Changes the vault while an entry is being deleted, like another process would.
+        struct Meddling(MemoryKeys, std::path::PathBuf);
+        impl DeviceKeys for Meddling {
+            fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+                self.0.load(name)
+            }
+            fn save(&self, name: &str, key: &[u8]) -> Result<()> {
+                self.0.save(name, key)
+            }
+            fn delete(&self, name: &str) -> Result<()> {
+                set_meta(&Connection::open(&self.1)?, "retired", b"newer")?;
+                self.0.delete(name)
+            }
+        }
+        let f = Fixture::new();
+        let keys = Arc::new(Meddling(MemoryKeys::default(), f.path()));
+        let Ok(Opened::Unlocked(vault)) = Vault::open(&f.path(), keys) else {
+            panic!("opens");
+        };
+        let password = Secret::new("p");
+        vault.set_password(Some(&password)).expect("set");
+        let locked = vault.lock().expect("locks").expect("has a password");
+        locked.unlock(&password).expect("unlocks");
+        let list = get_meta(&vault.0.db.lock(), "retired").expect("read");
+        assert_eq!(list.as_deref(), Some(b"newer".as_slice()));
+    }
+
+    #[test]
+    fn other_databases_are_left_alone() {
+        let f = Fixture::new();
+        let other = Connection::open(f.path()).expect("opens");
+        other.execute_batch("CREATE TABLE t (x)").expect("filled");
+        assert!(matches!(f.open(), Err(Error::Damaged)));
+        assert!(f.keys.0.lock().is_empty());
     }
 
     #[test]
