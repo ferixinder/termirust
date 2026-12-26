@@ -325,10 +325,19 @@ mod tests {
 
     #[test]
     fn records_from_older_versions_still_load() {
-        let id = Uuid::now_v7();
-        let host: Host =
-            serde_json::from_str(&format!(r#"{{"id":"{id}","address":"example.org"}}"#))
-                .expect("minimal host");
+        #[derive(Serialize)]
+        struct Old {
+            id: HostId,
+            address: &'static str,
+            removed: u8,
+        }
+        let old = Old {
+            id: HostId::new(),
+            address: "example.org",
+            removed: 1,
+        };
+        let encoded = crate::crypto::encode(&old).expect("encoded");
+        let host: Host = crate::crypto::decode(&encoded).expect("minimal host");
         assert_eq!(host.name(), "example.org");
     }
 }

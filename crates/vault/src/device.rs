@@ -3,7 +3,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use keyring_core::{CredentialStore, Entry};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{Error, Result};
 
@@ -22,7 +22,9 @@ pub struct OsKeychain(Arc<CredentialStore>);
 fn unavailable(err: keyring_core::Error) -> Error {
     Error::Keychain(match err {
         // Its message could contain the stored bytes.
-        keyring_core::Error::BadEncoding(_) | keyring_core::Error::BadDataFormat(..) => {
+        keyring_core::Error::BadEncoding(mut bytes)
+        | keyring_core::Error::BadDataFormat(mut bytes, _) => {
+            bytes.zeroize();
             "unreadable entry".into()
         }
         other => other.to_string(),
@@ -41,7 +43,15 @@ impl OsKeychain {
     }
 
     fn entry(&self, name: &str) -> Result<Entry> {
-        Entry::new_in_store(&self.0, SERVICE, name).map_err(unavailable)
+        // Otherwise Windows copies the key to other computers of the same domain.
+        #[cfg(windows)]
+        let entry = {
+            let local = std::collections::HashMap::from([("persistence", "Local")]);
+            Entry::new_in_store_with_modifiers(&self.0, SERVICE, name, &local)
+        };
+        #[cfg(not(windows))]
+        let entry = Entry::new_in_store(&self.0, SERVICE, name);
+        entry.map_err(unavailable)
     }
 }
 
