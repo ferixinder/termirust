@@ -8370,6 +8370,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-console"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "parking_lot",
+ "serial2",
+ "socket2",
+ "termirust-terminal",
+ "thiserror 2.0.24",
+ "windows-registry 0.101.0",
+]
+
+[[package]]
 name = "termirust-i18n"
 version = "0.1.0"
 dependencies = [
