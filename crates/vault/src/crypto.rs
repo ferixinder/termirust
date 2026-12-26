@@ -1,8 +1,9 @@
 use std::io::{self, Write};
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -34,7 +35,7 @@ impl Key {
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(&(*self.0).into())
+        XChaCha20Poly1305::new((&*self.0).into())
     }
 
     /// Returns `nonce | ciphertext`. `context` is authenticated but not stored.
@@ -91,15 +92,28 @@ impl Kdf {
         let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
             .map_err(|_| Error::Damaged)?;
         let mut key = Zeroizing::new([0; 32]);
+        let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(password.expose().as_bytes(), &self.salt, key.as_mut())
+            .hash_password_into_with_memory(
+                password.expose().as_bytes(),
+                &self.salt,
+                key.as_mut(),
+                memory.as_mut_slice(),
+            )
             .map_err(|_| Error::Damaged)?;
         Ok(Key(key))
     }
 }
 
-/// Serializes without leaving copies of the plaintext behind when the buffer grows.
-pub(crate) fn to_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
+/// Reads what [`encode`] wrote. Texts are taken directly from `bytes`; a JSON reader would
+/// leave copies of escaped ones, such as private keys, in memory.
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    rmp_serde::from_slice(bytes).map_err(|_| Error::Damaged)
+}
+
+/// Serializes as MessagePack with field names, without leaving copies of the plaintext
+/// behind when the buffer grows.
+pub(crate) fn encode(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
     struct Buffer(Zeroizing<Vec<u8>>);
 
     impl Write for Buffer {
@@ -121,7 +135,7 @@ pub(crate) fn to_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
     }
 
     let mut buffer = Buffer(Zeroizing::new(Vec::with_capacity(1024)));
-    serde_json::to_writer(&mut buffer, value).map_err(|_| Error::Damaged)?;
+    rmp_serde::encode::write_named(&mut buffer, value).map_err(|_| Error::Damaged)?;
     Ok(buffer.0)
 }
 
@@ -154,7 +168,7 @@ mod tests {
     #[test]
     fn long_values_survive_buffer_growth() {
         let text = "ş".repeat(5000);
-        let json = to_json(&text).expect("json");
-        assert_eq!(serde_json::from_slice::<String>(&json).expect("text"), text);
+        let encoded = encode(&text).expect("encoded");
+        assert_eq!(decode::<String>(&encoded).expect("text"), text);
     }
 }

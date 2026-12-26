@@ -18,6 +18,8 @@ pub use store::{LockedVault, Opened, Vault};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("the vault is locked")]
+    Locked,
     #[error("wrong master password")]
     WrongPassword,
     #[error("the vault's key is missing from the system keychain")]
