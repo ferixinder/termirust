@@ -65,8 +65,8 @@ impl OscLimit {
                 }
                 (OscState::Escape, b']') => OscState::Command(0),
                 (OscState::Escape, CANCEL | SUBSTITUTE) => OscState::Text,
-                // Control characters are allowed inside an escape sequence.
-                (OscState::Escape, 0x00..=0x1f | 0x7f) => OscState::Escape,
+                // The parser does not end an escape sequence at these.
+                (OscState::Escape, 0x00..=0x1f | 0x7f..) => OscState::Escape,
                 (OscState::Escape, _) => OscState::Text,
                 (OscState::Command(_), ESCAPE) => OscState::Escape,
                 (OscState::Command(_), BEL | CANCEL | SUBSTITUTE) => OscState::Text,
@@ -112,15 +112,14 @@ pub(crate) fn repair<T: EventListener>(term: &mut Term<T>) {
             grid[line][Column(0)].flags.remove(Flags::WIDE_CHAR_SPACER);
         }
     }
-    for line in [top, bottom] {
-        if grid[line][last]
+    // The placeholder of a wide character on the next line, but there is no next line.
+    if grid[bottom][last]
+        .flags
+        .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        grid[bottom][last]
             .flags
-            .contains(Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            grid[line][last]
-                .flags
-                .remove(Flags::LEADING_WIDE_CHAR_SPACER);
-        }
+            .remove(Flags::LEADING_WIDE_CHAR_SPACER);
     }
 }
 
@@ -134,6 +133,9 @@ pub(crate) trait Replies {
 pub(crate) struct Guarded<'a, T, R> {
     pub(crate) term: &'a mut Term<T>,
     pub(crate) replies: &'a R,
+    /// How many more characters may be printed. A few bytes can ask for a character to be
+    /// repeated 65535 times, which would block everything waiting for the emulator.
+    pub(crate) budget: usize,
 }
 
 macro_rules! forward {
@@ -149,6 +151,10 @@ macro_rules! forward {
 impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
     #[inline]
     fn input(&mut self, c: char) {
+        let Some(budget) = self.budget.checked_sub(1) else {
+            return;
+        };
+        self.budget = budget;
         if c.width() == Some(0) {
             let grid = self.term.grid();
             let cursor = &grid.cursor;
@@ -271,6 +277,37 @@ mod tests {
                 assert!(matches!(limit.filter(chunk), Cow::Borrowed(b) if b == chunk));
             }
         }
+    }
+
+    /// Compares when both believe to be inside a command, on random input.
+    #[test]
+    fn commands_are_recognised_like_the_parser_does() {
+        use alacritty_terminal::vte::{Parser, Perform};
+
+        struct Count(usize);
+        impl Perform for Count {
+            fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {
+                self.0 += 1;
+            }
+        }
+        const BYTES: &[u8] = b"\x1b\x1b\x1b]]]\x07\x18\x1a\n\x7f\x80\xc5\x9f\xff[P_X\\ (0m;a";
+        let mut random = 1u64;
+        let mut parser = Parser::new();
+        let mut parsed = Count(0);
+        let mut limit = OscLimit::default();
+        for i in 0..200_000 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let byte = [BYTES[(random >> 40) as usize % BYTES.len()]];
+            let inside = matches!(limit.0, OscState::Command(_));
+            let before = parsed.0;
+            limit.filter(&byte);
+            parser.advance(&mut parsed, &byte);
+            let ended = inside && !matches!(limit.0, OscState::Command(_));
+            assert_eq!(parsed.0 > before, ended, "at {i}");
+        }
+        assert!(parsed.0 > 1000);
     }
 
     #[test]

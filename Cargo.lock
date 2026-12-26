@@ -6767,6 +6767,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "parking_lot",
+ "polling",
  "portable-pty",
  "unicode-width",
 ]

@@ -4,15 +4,16 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{TermMode, point_to_viewport};
-use alacritty_terminal::vte::ansi::CursorShape;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
 use crate::palette::{Palette, Rgb, dim};
 
 /// Everything needed to draw the visible part of a terminal.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub columns: usize,
     pub lines: usize,
+    pub background: Rgb,
     pub runs: Vec<Run>,
     pub cursor: Option<Cursor>,
 }
@@ -47,6 +48,7 @@ pub struct Cursor {
     pub column: usize,
     pub cells: usize,
     pub style: CursorStyle,
+    pub color: Rgb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +68,9 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
     let mut frame = Frame {
         columns: term.columns(),
         lines: term.screen_lines(),
-        ..Frame::default()
+        background: palette.resolve(Color::Named(NamedColor::Background), colors),
+        runs: Vec::new(),
+        cursor: None,
     };
 
     for indexed in grid.display_iter() {
@@ -95,7 +99,7 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
         }
         let style = RunStyle {
             foreground: fg,
-            background: (bg != palette.background).then_some(bg),
+            background: (bg != frame.background).then_some(bg),
             bold: cell.flags.contains(Flags::BOLD),
             italic: cell.flags.contains(Flags::ITALIC),
             underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
@@ -166,6 +170,7 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
             column: column.0,
             cells: if wide { 2 } else { 1 },
             style,
+            color: palette.resolve(Color::Named(NamedColor::Cursor), colors),
         });
     }
     frame

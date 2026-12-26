@@ -296,8 +296,7 @@ impl TerminalView {
         });
         Prepared {
             cell_width,
-            background: color(self.palette.background),
-            cursor_color: color(self.palette.cursor),
+            background: color(frame.background),
             runs,
             cursor: frame.cursor,
             composing,
@@ -316,7 +315,6 @@ struct PreparedRun {
 struct Prepared {
     cell_width: Pixels,
     background: Hsla,
-    cursor_color: Hsla,
     runs: Vec<PreparedRun>,
     cursor: Option<Cursor>,
     composing: Option<ShapedLine>,
@@ -384,22 +382,21 @@ impl Prepared {
 
         let cursor = self
             .cursor
-            .map(|c| (cell(c.line, c.column, c.cells), c.style));
-        if let Some((area, style)) = cursor {
+            .map(|c| (cell(c.line, c.column, c.cells), c.style, color(c.color)));
+        if let Some((area, style, color)) = cursor {
             let quad = match style {
-                _ if !focused => outline(area, self.cursor_color, BorderStyle::Solid),
+                _ if !focused => outline(area, color, BorderStyle::Solid),
                 // Translucent, so the character below stays readable.
-                CursorStyle::Block => fill(area, self.cursor_color.opacity(0.55)),
-                CursorStyle::Beam => fill(
-                    Bounds::new(area.origin, size(px(2.), LINE_HEIGHT)),
-                    self.cursor_color,
-                ),
+                CursorStyle::Block => fill(area, color.opacity(0.55)),
+                CursorStyle::Beam => {
+                    fill(Bounds::new(area.origin, size(px(2.), LINE_HEIGHT)), color)
+                }
                 CursorStyle::Underline => fill(
                     Bounds::new(
                         area.origin + point(px(0.), LINE_HEIGHT - px(2.)),
                         size(area.size.width, px(2.)),
                     ),
-                    self.cursor_color,
+                    color,
                 ),
             };
             window.paint_quad(quad);
@@ -412,7 +409,7 @@ impl Prepared {
                 .text
                 .paint(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
         }
-        if let (Some(text), Some((area, _))) = (&self.composing, cursor) {
+        if let (Some(text), Some((area, ..))) = (&self.composing, cursor) {
             let covered = Bounds::new(area.origin, size(text.width(), LINE_HEIGHT));
             window.paint_quad(fill(covered, self.background));
             let _ = text.paint(area.origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);

@@ -99,6 +99,7 @@ impl Palette {
         }
     }
 
+    /// `overrides` are the colors the program changed.
     pub(crate) fn resolve(&self, color: Color, overrides: &Colors) -> Rgb {
         let index = match color {
             Color::Spec(rgb) => return rgb,

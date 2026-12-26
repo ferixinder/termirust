@@ -64,6 +64,8 @@ pub fn spawn(
     drop(pair.slave);
 
     let reader = pair.master.try_clone_reader()?;
+    #[cfg(unix)]
+    let (reader, stop) = unix::cancellable(reader, &*pair.master)?;
     let writer = pair.master.take_writer()?;
     let master = pair.master;
     let (open, closed) = mpsc::channel::<()>();
@@ -73,6 +75,8 @@ pub fn spawn(
         resize: Box::new(move |size| {
             // Dropped together with the terminal, which tells the thread below to stop.
             let _ = &open;
+            #[cfg(unix)]
+            let _ = &stop;
             // A failed resize leaves the old size, which is still usable.
             let _ = master.resize(pty_size(size));
         }),
@@ -99,6 +103,89 @@ pub fn spawn(
             notify(status.map(|status| status.exit_code()));
         })?;
     Ok((session, events))
+}
+
+/// Programs that outlive the shell can keep a pseudo terminal open, and reading from it
+/// would then block forever after the tab was closed.
+#[cfg(unix)]
+mod unix {
+    use std::io::{self, Read};
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use polling::{Event, Events, Poller};
+    use portable_pty::MasterPty;
+
+    struct Shared {
+        poller: Poller,
+        stopped: AtomicBool,
+    }
+
+    /// Ends the reader when dropped.
+    pub struct Stop(Arc<Shared>);
+
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.stopped.store(true, Ordering::Release);
+            // Fails only if the poller is broken, and then the reader has ended already.
+            let _ = self.0.poller.notify();
+        }
+    }
+
+    struct Reader {
+        inner: Box<dyn Read + Send>,
+        master: OwnedFd,
+        shared: Arc<Shared>,
+        events: Events,
+    }
+
+    #[allow(unsafe_code)]
+    pub fn cancellable(
+        inner: Box<dyn Read + Send>,
+        master: &dyn MasterPty,
+    ) -> io::Result<(Box<dyn Read + Send>, Stop)> {
+        let fd = master.as_raw_fd().ok_or(io::ErrorKind::Unsupported)?;
+        // SAFETY: `master` keeps the descriptor open during this call.
+        let master = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+        let shared = Arc::new(Shared {
+            poller: Poller::new()?,
+            stopped: AtomicBool::new(false),
+        });
+        // SAFETY: `Reader` owns the descriptor and removes it before closing it.
+        unsafe { shared.poller.add(&master, Event::none(0))? };
+        let stop = Stop(shared.clone());
+        let reader = Reader {
+            inner,
+            master,
+            shared,
+            events: Events::new(),
+        };
+        Ok((Box::new(reader), stop))
+    }
+
+    impl Read for Reader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let Shared { poller, stopped } = &*self.shared;
+            loop {
+                poller.modify(&self.master, Event::readable(0))?;
+                self.events.clear();
+                poller.wait(&mut self.events, None)?;
+                if stopped.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                if !self.events.is_empty() {
+                    return self.inner.read(buffer);
+                }
+            }
+        }
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            let _ = self.shared.poller.delete(&self.master);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -173,5 +260,21 @@ mod tests {
         let start = Instant::now();
         drop(session);
         assert!(start.elapsed() < Duration::from_millis(200));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_the_reader_while_the_terminal_is_still_in_use() {
+        use std::io::Read as _;
+        let pair = native_pty_system()
+            .openpty(pty_size(TermSize::default()))
+            .expect("pseudo terminal");
+        let reader = pair.master.try_clone_reader().expect("reader");
+        let (mut reader, stop) = unix::cancellable(reader, &*pair.master).expect("cancellable");
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || done.send(reader.read(&mut [0; 16]).ok()));
+        assert!(ended.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(stop);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(Some(0)));
     }
 }

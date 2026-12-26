@@ -12,7 +12,7 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Osc52, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::Processor;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use crate::frame::{self, Frame};
 use crate::guard::{self, Guarded, OscLimit, Replies};
@@ -23,6 +23,11 @@ use crate::palette::{Palette, Rgb};
 /// down instead of growing memory.
 const OUTPUT_QUEUE: usize = 16;
 const READ_BUFFER: usize = 64 * 1024;
+/// How much output is parsed before others get a chance to use the emulator.
+const PARSE_SLICE: usize = 4 * 1024;
+/// Characters a slice may print in addition to its length, by repeating them. Enough to
+/// fill the screen many times.
+const MAX_REPEATED: usize = 256 * 1024;
 /// Input waiting to be sent, above which queries from the program stay unanswered. A
 /// program that asks but never reads would otherwise fill the memory.
 const MAX_UNSENT: usize = 1024 * 1024;
@@ -453,15 +458,29 @@ fn parse_loop(
         let (Some(term), Some(shared)) = (term.upgrade(), shared.upgrade()) else {
             return;
         };
-        {
+        let mut parse = |bytes: Option<&[u8]>| {
+            let mut term = term.lock();
+            let held_back = parser.sync_bytes_count();
             let mut handler = Guarded {
-                term: &mut *term.lock(),
+                term: &mut *term,
                 replies: &*shared,
+                budget: bytes.map_or(0, <[u8]>::len) + held_back + MAX_REPEATED,
             };
-            match &chunk {
-                Ok(bytes) => parser.advance(&mut handler, &limit.filter(bytes)),
-                Err(_) => parser.stop_sync(&mut handler),
+            match bytes {
+                Some(bytes) => parser.advance(&mut handler, bytes),
+                None => parser.stop_sync(&mut handler),
             }
+            // A drawing UI thread must not lose the race for the lock over and over.
+            MutexGuard::unlock_fair(term);
+        };
+        match &chunk {
+            Ok(bytes) => {
+                let bytes = limit.filter(bytes);
+                bytes
+                    .chunks(PARSE_SLICE)
+                    .for_each(|slice| parse(Some(slice)));
+            }
+            Err(_) => parse(None),
         }
         shared.wake();
         if chunk == Err(RecvTimeoutError::Disconnected) {
@@ -647,6 +666,41 @@ mod tests {
         let frame = h.session.frame();
         let run = frame.runs.iter().find(|r| r.text == "世").expect("run");
         assert_eq!(run.style.background, Some(Palette::DARK.selection));
+    }
+
+    #[test]
+    fn copying_across_the_start_of_the_history_adds_no_space() {
+        let h = harness();
+        // Exactly fills the history, so the wrapped line is its first one.
+        h.feed(&format!("0123456789012345678世{}", "\r\n".repeat(102)));
+        for _ in 0..25 {
+            h.session.scroll(Scroll::Lines(4));
+        }
+        h.session
+            .start_selection(SelectionKind::Simple, 0, 17, false);
+        h.session.update_selection(1, 1, true);
+        let copied = h.session.selected_text();
+        assert_eq!(copied.as_deref().map(str::trim), Some("78世"));
+    }
+
+    #[test]
+    fn repeated_characters_do_not_block_for_long() {
+        let h = harness();
+        let start = Instant::now();
+        h.feed(&format!("x{}", "\x1b[65535b".repeat(5000)));
+        // Several billion characters would take minutes.
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.feed("\x1bc\x1b[1;1Ha\x1b[5b");
+        assert_eq!(h.session.frame().runs[0].text.trim(), "aaaaaa");
+    }
+
+    #[test]
+    fn changed_cursor_and_background_colors_are_drawn() {
+        let frame = harness().feed("\x1b]12;#010203\x07\x1b]11;#040506\x07x");
+        let color = |r, g, b| Rgb { r, g, b };
+        assert_eq!(frame.cursor.expect("cursor").color, color(1, 2, 3));
+        assert_eq!(frame.background, color(4, 5, 6));
+        assert_eq!(frame.runs[0].style.background, None);
     }
 
     #[test]
