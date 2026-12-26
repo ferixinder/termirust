@@ -1,0 +1,357 @@
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::Secret;
+
+/// Something the vault stores. New fields need `#[serde(default)]` so old vaults open.
+pub trait Record: Serialize + DeserializeOwned {
+    /// Stored next to the encrypted data. Never reuse or change a value.
+    const KIND: u8;
+    fn uuid(&self) -> Uuid;
+}
+
+macro_rules! ids {
+    ($($id:ident for $record:ident = $kind:literal,)*) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $id(Uuid);
+
+        impl $id {
+            /// A new id. Ids sort by creation time.
+            #[allow(clippy::new_without_default)]
+            pub fn new() -> Self {
+                Self(Uuid::now_v7())
+            }
+
+            /// For records that must get the same id every time, such as imported ones.
+            pub fn from_uuid(id: Uuid) -> Self {
+                Self(id)
+            }
+
+            pub fn uuid(self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl fmt::Debug for $id {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($id), self.0)
+            }
+        }
+
+        /// Only the id: many fields can contain passwords or tokens.
+        impl fmt::Debug for $record {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($record), self.id.0)
+            }
+        }
+
+        impl Record for $record {
+            const KIND: u8 = $kind;
+            fn uuid(&self) -> Uuid {
+                self.id.0
+            }
+        }
+    )*};
+}
+
+ids! {
+    HostId for Host = 1,
+    GroupId for Group = 2,
+    IdentityId for Identity = 3,
+    KeyId for SshKey = 4,
+    KnownHostId for KnownHost = 5,
+    ProxyId for Proxy = 6,
+    ForwardId for Forward = 7,
+    SnippetId for Snippet = 8,
+}
+
+/// Connection settings of a host or a group. `None` means "inherit from the group above".
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub port: Option<u16>,
+    pub identity: Option<IdentityId>,
+    pub proxy: Option<ProxyId>,
+    /// Hosts to connect through, first hop first.
+    pub jump_hosts: Option<Vec<HostId>>,
+    pub agent_forwarding: Option<bool>,
+    /// Allows outdated algorithms for equipment that supports nothing better.
+    pub legacy_algorithms: Option<bool>,
+    pub keepalive_seconds: Option<u32>,
+    pub startup_snippet: Option<SnippetId>,
+    /// Added to the ones from the groups above; the closest value of a name wins.
+    pub environment: Vec<(String, String)>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    pub id: HostId,
+    /// Shown instead of the address when it is not empty.
+    #[serde(default)]
+    pub label: String,
+    pub address: String,
+    #[serde(default)]
+    pub group: Option<GroupId>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+impl Host {
+    pub fn name(&self) -> &str {
+        if self.label.is_empty() {
+            &self.address
+        } else {
+            &self.label
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub label: String,
+    #[serde(default)]
+    pub parent: Option<GroupId>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// How to log in. Several hosts can share one identity.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub id: IdentityId,
+    /// Empty when it was entered directly on a host and is not listed on its own.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<Secret>,
+    #[serde(default)]
+    pub key: Option<KeyId>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKey {
+    pub id: KeyId,
+    pub label: String,
+    /// The private key file's text, in any format OpenSSH writes.
+    pub private: Secret,
+    #[serde(default)]
+    pub passphrase: Option<Secret>,
+    /// The public key in one-line OpenSSH format, when known.
+    #[serde(default)]
+    pub public: String,
+    /// An OpenSSH certificate for the key.
+    #[serde(default)]
+    pub certificate: Option<String>,
+}
+
+/// A host key the user trusts.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownHost {
+    pub id: KnownHostId,
+    pub address: String,
+    pub port: u16,
+    /// One-line OpenSSH format without a comment.
+    pub key: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+    /// Runs a local program and talks to the server through it.
+    Command,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proxy {
+    pub id: ProxyId,
+    #[serde(default)]
+    pub label: String,
+    pub kind: ProxyKind,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub port: u16,
+    /// Only used by [`ProxyKind::Command`], with `%h` and `%p` for the target.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<Secret>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardKind {
+    /// Listens here and connects from the server.
+    Local,
+    /// Listens on the server and connects from here.
+    Remote,
+    /// Listens here as a SOCKS proxy.
+    Dynamic,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    pub id: ForwardId,
+    #[serde(default)]
+    pub label: String,
+    pub host: HostId,
+    pub kind: ForwardKind,
+    pub bind_address: String,
+    pub bind_port: u16,
+    /// Not used by dynamic forwards.
+    #[serde(default)]
+    pub target_address: String,
+    #[serde(default)]
+    pub target_port: u16,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snippet {
+    pub id: SnippetId,
+    pub label: String,
+    /// Packages are folders for snippets. Empty for none.
+    #[serde(default)]
+    pub package: String,
+    pub script: String,
+}
+
+/// The groups of a host from the closest one up to the root.
+pub fn group_chain<'a>(
+    group: Option<GroupId>,
+    find: impl Fn(GroupId) -> Option<&'a Group>,
+) -> Vec<&'a Group> {
+    let mut chain = Vec::new();
+    // Imported or synced data could contain a cycle.
+    let mut seen = HashSet::new();
+    let mut next = group;
+    while let Some(id) = next
+        && seen.insert(id)
+        && let Some(group) = find(id)
+    {
+        chain.push(group);
+        next = group.parent;
+    }
+    chain
+}
+
+/// Without the values: the environment can contain passwords or tokens.
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Settings(..)")
+    }
+}
+
+impl Settings {
+    /// Fills everything unset from the groups, closest first.
+    pub fn inherit<'a>(&self, groups: impl IntoIterator<Item = &'a Group>) -> Self {
+        let mut merged = self.clone();
+        for group in groups {
+            let from = &group.settings;
+            merged.port = merged.port.or(from.port);
+            merged.identity = merged.identity.or(from.identity);
+            merged.proxy = merged.proxy.or(from.proxy);
+            merged.jump_hosts = merged.jump_hosts.or_else(|| from.jump_hosts.clone());
+            merged.agent_forwarding = merged.agent_forwarding.or(from.agent_forwarding);
+            merged.legacy_algorithms = merged.legacy_algorithms.or(from.legacy_algorithms);
+            merged.keepalive_seconds = merged.keepalive_seconds.or(from.keepalive_seconds);
+            merged.startup_snippet = merged.startup_snippet.or(from.startup_snippet);
+            for (name, value) in &from.environment {
+                if !merged.environment.iter().any(|(n, _)| n == name) {
+                    merged.environment.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        merged
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(parent: Option<GroupId>, settings: Settings) -> Group {
+        Group {
+            id: GroupId::new(),
+            label: String::new(),
+            parent,
+            settings,
+        }
+    }
+
+    #[test]
+    fn closest_setting_wins() {
+        let var = |v: &str| ("LANG".to_owned(), v.to_owned());
+        let root = group(
+            None,
+            Settings {
+                port: Some(22),
+                keepalive_seconds: Some(30),
+                environment: vec![var("root"), ("A".into(), "1".into())],
+                ..Settings::default()
+            },
+        );
+        let child = group(
+            Some(root.id),
+            Settings {
+                port: Some(2222),
+                agent_forwarding: Some(false),
+                ..Settings::default()
+            },
+        );
+        let groups = [root, child];
+        let chain = group_chain(Some(groups[1].id), |id| groups.iter().find(|g| g.id == id));
+        let own = Settings {
+            environment: vec![var("host")],
+            ..Settings::default()
+        };
+        let merged = own.inherit(chain);
+        assert_eq!(merged.port, Some(2222));
+        assert_eq!(merged.keepalive_seconds, Some(30));
+        assert_eq!(merged.agent_forwarding, Some(false));
+        assert_eq!(merged.environment, [var("host"), ("A".into(), "1".into())]);
+    }
+
+    #[test]
+    fn group_cycles_end() {
+        let mut a = group(None, Settings::default());
+        let b = group(Some(a.id), Settings::default());
+        a.parent = Some(b.id);
+        let groups = [a, b];
+        let chain = group_chain(Some(groups[0].id), |id| groups.iter().find(|g| g.id == id));
+        assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn records_from_older_versions_still_load() {
+        #[derive(Serialize)]
+        struct Old {
+            id: HostId,
+            address: &'static str,
+            removed: u8,
+        }
+        let old = Old {
+            id: HostId::new(),
+            address: "example.org",
+            removed: 1,
+        };
+        let encoded = crate::crypto::encode(&old).expect("encoded");
+        let host: Host = crate::crypto::decode(&encoded).expect("minimal host");
+        assert_eq!(host.name(), "example.org");
+    }
+}
