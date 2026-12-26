@@ -254,6 +254,37 @@ impl Vault {
         Ok(result)
     }
 
+    /// Passes on every record in its encoded form, also of kinds this version does not know.
+    pub(crate) fn for_each_encoded(
+        &self,
+        mut each: impl FnMut(u8, Uuid, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut db = self.0.db.lock();
+        let tx = db.transaction()?;
+        let Session { key, .. } = self.0.session(&tx)?;
+        let mut query = tx.prepare(
+            "SELECT id, kind, revision, updated_at, data FROM records
+             WHERE data IS NOT NULL ORDER BY id",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, kind): (Vec<u8>, u8) = (row.get(0)?, row.get(1)?);
+            let data: Vec<u8> = row.get(4)?;
+            let context = self.0.context(kind, &id, row.get(2)?, row.get(3)?);
+            let record = key.open(&data, &context).ok_or(Error::Damaged)?;
+            let id = Uuid::from_slice(&id).map_err(|_| Error::Damaged)?;
+            each(kind, id, &record)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `path` is the file of this vault.
+    pub(crate) fn is_stored_at(&self, path: &Path) -> bool {
+        let db = self.0.db.lock();
+        let own = db.path().and_then(|own| Path::new(own).canonicalize().ok());
+        own.is_some() && own == path.canonicalize().ok()
+    }
+
     fn decrypt<T: Record>(
         &self,
         key: &Key,
@@ -275,22 +306,29 @@ pub struct Writer<'a> {
 
 impl Writer<'_> {
     pub fn put<T: Record>(&self, record: &T) -> Result<()> {
-        let id = record.uuid();
-        let revision = self.next_revision(id, T::KIND)?;
+        self.put_encoded(T::KIND, record.uuid(), &encode(record)?)
+    }
+
+    fn put_encoded(&self, kind: u8, id: Uuid, record: &[u8]) -> Result<()> {
+        let revision = self.next_revision(id, kind)?;
         let now = now_millis();
-        let context = self.vault.0.context(T::KIND, id.as_bytes(), revision, now);
-        let data = self.key.seal(&encode(record)?, &context)?;
-        self.store(id, T::KIND, revision, now, Some(data))
+        let context = self.vault.0.context(kind, id.as_bytes(), revision, now);
+        let data = self.key.seal(record, &context)?;
+        self.store(id, kind, revision, now, Some(data))
     }
 
     /// Adds a record unless one with its id exists. Returns whether it was added.
     pub fn add<T: Record>(&self, record: &T) -> Result<bool> {
+        self.add_encoded(T::KIND, record.uuid(), &encode(record)?)
+    }
+
+    pub(crate) fn add_encoded(&self, kind: u8, id: Uuid, record: &[u8]) -> Result<bool> {
         let exists = self
             .tx
             .prepare_cached("SELECT 1 FROM records WHERE id = ?1 AND data IS NOT NULL")?
-            .exists([record.uuid().as_bytes()])?;
+            .exists([id.as_bytes()])?;
         if !exists {
-            self.put(record)?;
+            self.put_encoded(kind, id, record)?;
         }
         Ok(!exists)
     }
@@ -670,14 +708,14 @@ fn prepare_file(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
-    use crate::{Host, HostId, Identity, IdentityId, Settings};
+    use crate::{Host, HostId, Settings};
     use std::collections::HashMap;
     use zeroize::Zeroizing;
 
     #[derive(Default)]
-    struct MemoryKeys(Mutex<HashMap<String, Vec<u8>>>);
+    pub struct MemoryKeys(pub Mutex<HashMap<String, Vec<u8>>>);
 
     impl DeviceKeys for MemoryKeys {
         fn load(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -693,28 +731,28 @@ mod tests {
         }
     }
 
-    struct Fixture {
-        dir: tempfile::TempDir,
-        keys: Arc<MemoryKeys>,
+    pub struct Fixture {
+        pub dir: tempfile::TempDir,
+        pub keys: Arc<MemoryKeys>,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub fn new() -> Self {
             Self {
                 dir: tempfile::tempdir().expect("temp dir"),
                 keys: Arc::default(),
             }
         }
 
-        fn path(&self) -> std::path::PathBuf {
+        pub fn path(&self) -> std::path::PathBuf {
             self.dir.path().join("vault.db")
         }
 
-        fn open(&self) -> Result<Opened> {
+        pub fn open(&self) -> Result<Opened> {
             Vault::open(&self.path(), self.keys.clone())
         }
 
-        fn unlocked(&self) -> Vault {
+        pub fn unlocked(&self) -> Vault {
             match self.open().expect("opens") {
                 Opened::Unlocked(vault) => vault,
                 Opened::Locked(_) => panic!("locked"),
@@ -722,7 +760,7 @@ mod tests {
         }
     }
 
-    fn host(label: &str) -> Host {
+    pub fn host(label: &str) -> Host {
         Host {
             id: HostId::new(),
             label: label.into(),
@@ -733,6 +771,14 @@ mod tests {
             settings: Settings::default(),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+    use crate::{Host, Identity, IdentityId};
+    use zeroize::Zeroizing;
 
     #[test]
     fn records_survive_reopening() {

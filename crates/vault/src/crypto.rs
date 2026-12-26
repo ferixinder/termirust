@@ -76,6 +76,45 @@ pub(crate) struct Kdf {
 }
 
 impl Kdf {
+    /// The size of [`Self::to_bytes`].
+    pub const LEN: usize = 28;
+
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..16].copy_from_slice(&self.salt);
+        bytes[16..20].copy_from_slice(&self.memory_kib.to_be_bytes());
+        bytes[20..24].copy_from_slice(&self.passes.to_be_bytes());
+        bytes[24..].copy_from_slice(&self.lanes.to_be_bytes());
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (salt, numbers) = bytes.split_first_chunk()?;
+        let (numbers, []) = numbers.as_chunks::<4>() else {
+            return None;
+        };
+        let &[memory_kib, passes, lanes] = numbers else {
+            return None;
+        };
+        Some(Self {
+            salt: *salt,
+            memory_kib: u32::from_be_bytes(memory_kib),
+            passes: u32::from_be_bytes(passes),
+            lanes: u32::from_be_bytes(lanes),
+        })
+    }
+
+    /// Fast and weak.
+    #[cfg(test)]
+    pub fn testing() -> Self {
+        Self {
+            salt: [7; 16],
+            memory_kib: 8,
+            passes: 1,
+            lanes: 1,
+        }
+    }
+
     pub fn new() -> Result<Self> {
         Ok(Self {
             salt: random()?,
@@ -117,32 +156,46 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     rmp_serde::from_slice(bytes).map_err(|_| Error::Damaged)
 }
 
-/// Serializes as MessagePack with field names, without leaving copies of the plaintext
-/// behind when the buffer grows.
-pub(crate) fn encode(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
-    struct Buffer(Zeroizing<Vec<u8>>);
+/// Collects plaintext without leaving copies of it behind when it grows.
+pub(crate) struct SecretBuffer(Zeroizing<Vec<u8>>);
 
-    impl Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let needed = self.0.len() + bytes.len();
-            if needed > self.0.capacity() {
-                let mut bigger = Vec::with_capacity(needed.next_power_of_two());
-                bigger.extend_from_slice(&self.0);
-                self.0.zeroize();
-                *self.0 = bigger;
-            }
-            self.0.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+impl SecretBuffer {
+    pub fn new() -> Self {
+        Self(Zeroizing::new(Vec::with_capacity(1024)))
     }
 
-    let mut buffer = Buffer(Zeroizing::new(Vec::with_capacity(1024)));
+    pub fn push(&mut self, bytes: &[u8]) {
+        let needed = self.0.len() + bytes.len();
+        if needed > self.0.capacity() {
+            let mut bigger = Vec::with_capacity(needed.next_power_of_two());
+            bigger.extend_from_slice(&self.0);
+            self.0.zeroize();
+            *self.0 = bigger;
+        }
+        self.0.extend_from_slice(bytes);
+    }
+
+    pub fn into_inner(self) -> Zeroizing<Vec<u8>> {
+        self.0
+    }
+}
+
+impl Write for SecretBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.push(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializes as MessagePack with field names.
+pub(crate) fn encode(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
+    let mut buffer = SecretBuffer::new();
     rmp_serde::encode::write_named(&mut buffer, value).map_err(|_| Error::Damaged)?;
-    Ok(buffer.0)
+    Ok(buffer.into_inner())
 }
 
 #[cfg(test)]

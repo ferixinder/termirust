@@ -56,7 +56,17 @@ macro_rules! ids {
                 self.id.0
             }
         }
-    )*};
+    )*
+
+        /// Reads an encoded record only to check it, and returns its id. `None` if this
+        /// version does not know the kind or cannot read the data.
+        pub(crate) fn decode_id(kind: u8, data: &[u8]) -> Option<Uuid> {
+            match kind {
+                $($kind => crate::crypto::decode::<$record>(data).ok().map(|r| r.uuid()),)*
+                _ => None,
+            }
+        }
+    };
 }
 
 ids! {
