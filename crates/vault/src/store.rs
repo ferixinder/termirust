@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::{Mutex, RwLock};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,9 +15,6 @@ use crate::model::Record;
 use crate::{Error, Result, Secret};
 
 const FORMAT: i64 = 1;
-const DEVICE_CONTEXT: &[u8] = b"termirust vault key, device";
-const PASSWORD_CONTEXT: &[u8] = b"termirust vault key, password";
-
 /// The vault key wrapped by a key in the system keychain.
 #[derive(Serialize, Deserialize)]
 struct DeviceWrap {
@@ -32,12 +31,22 @@ struct PasswordWrap {
     key: Vec<u8>,
 }
 
+/// The vault key and the id it is known by. Every password change replaces both, so an old
+/// copy of the file together with its old keychain entry or password opens nothing newer.
+#[derive(Clone)]
+struct Session {
+    key: Key,
+    id: [u8; 16],
+}
+
+/// Lock order: `db` before `session`. All use of the vault key happens while `db` is locked,
+/// so nothing uses it any more once [`Vault::lock`] returns.
 struct Inner {
     db: Mutex<Connection>,
     vault_id: [u8; 16],
     device_keys: Arc<dyn DeviceKeys>,
     /// Missing while the vault is locked.
-    key: RwLock<Option<Key>>,
+    session: RwLock<Option<Session>>,
 }
 
 pub enum Opened {
@@ -56,24 +65,34 @@ pub struct Vault(Arc<Inner>);
 impl Vault {
     /// Opens the vault at `path` and creates it if there is none.
     pub fn open(path: &Path, device_keys: Arc<dyn DeviceKeys>) -> Result<Opened> {
+        // An absolute path is never one of SQLite's special names.
+        let path = &std::path::absolute(path)?;
         prepare_file(path)?;
-        let mut db = Connection::open(path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(3))?;
         // A rollback journal together with overwriting deleted content leaves no old
         // wrapped keys or records behind.
-        db.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+        let journal: String =
+            db.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("delete") {
+            return Err(Error::Damaged);
+        }
         db.pragma_update(None, "secure_delete", true)?;
-        db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "synchronous", "EXTRA")?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "trusted_schema", false)?;
 
         if format(&db)? == 0
-            && let Some((vault_id, key)) = create(&mut db, &*device_keys)?
+            && let Some((vault_id, session)) = create(&mut db, &*device_keys)?
         {
             return Ok(Opened::Unlocked(Self(Arc::new(Inner {
                 db: Mutex::new(db),
                 vault_id,
                 device_keys,
-                key: RwLock::new(Some(key)),
+                session: RwLock::new(Some(session)),
             }))));
         }
         match format(&db)? {
@@ -83,9 +102,9 @@ impl Vault {
         }
 
         let tx = db.transaction()?;
-        let vault_id = get_meta(&tx, "vault_id")?
-            .and_then(|id| id.try_into().ok())
-            .ok_or(Error::Damaged)?;
+        check_schema(&tx)?;
+        let vault_id = get_id(&tx, "vault_id")?;
+        let id = get_id(&tx, "key_id")?;
         let device_wrap = get_meta(&tx, "device_wrap")?;
         let has_password = get_meta(&tx, "password_wrap")?.is_some();
         tx.finish()?;
@@ -94,22 +113,20 @@ impl Vault {
             db: Mutex::new(db),
             vault_id,
             device_keys,
-            key: RwLock::new(None),
+            session: RwLock::new(None),
         });
-        if has_password {
-            return Ok(Opened::Locked(LockedVault(inner)));
+        match (device_wrap, has_password) {
+            (None, true) => Ok(Opened::Locked(LockedVault(inner))),
+            (Some(wrap), false) => {
+                let wrap: DeviceWrap = decode(&wrap)?;
+                let key = wrap
+                    .open(&*inner.device_keys, &vault_id, &id)?
+                    .ok_or(Error::DeviceKeyMissing)?;
+                inner.start(Session { key, id });
+                Ok(Opened::Unlocked(Self(inner)))
+            }
+            _ => Err(Error::Damaged),
         }
-        let wrap: DeviceWrap = decode(&device_wrap.ok_or(Error::Damaged)?)?;
-        let device_key = inner
-            .device_keys
-            .load(&entry_name(wrap.entry))?
-            .ok_or(Error::DeviceKeyMissing)?;
-        let key = Key::from_slice(&device_key)
-            .and_then(|k| k.open(&wrap.key, DEVICE_CONTEXT))
-            .and_then(|k| Key::from_slice(&k))
-            .ok_or(Error::Damaged)?;
-        *inner.key.write() = Some(key);
-        Ok(Opened::Unlocked(Self(inner)))
     }
 
     pub fn has_password(&self) -> Result<bool> {
@@ -126,57 +143,57 @@ impl Vault {
         }
     }
 
-    /// Sets, changes or removes the master password. Slow on purpose: call it off the
-    /// UI thread.
+    /// Sets, changes or removes the master password. This also replaces the vault key and
+    /// encrypts everything again. Slow on purpose: call it off the UI thread.
+    ///
+    /// Other processes that have the vault open get [`Error::Locked`] afterwards.
     pub fn set_password(&self, password: Option<&Secret>) -> Result<()> {
-        let key = self.key()?;
-        let device_keys = &*self.0.device_keys;
-        let old = self.0.device_entry()?;
-        match (password, old) {
-            (Some(password), old) => {
-                let kdf = Kdf::new()?;
-                let key = kdf
-                    .derive(password)?
-                    .seal(key.as_bytes(), PASSWORD_CONTEXT)?;
-                self.0
-                    .replace_wrap("password_wrap", &encode(&PasswordWrap { kdf, key })?)?;
-                // The password is in force from here on. If this fails, the entry stays
-                // behind, but what it could unwrap is gone.
-                if let Some(old) = old {
-                    let _ = device_keys.delete(&entry_name(old));
-                }
-                Ok(())
+        let inner = &*self.0;
+        let old = inner.session(&inner.db.lock())?;
+        let new = Session {
+            key: Key::generate()?,
+            id: random()?,
+        };
+        if let Some(password) = password {
+            if password.expose().is_empty() {
+                return Err(Error::EmptyPassword);
             }
-            (None, Some(_)) => Ok(()),
-            (None, None) => {
-                let wrap = wrap_for_device(device_keys, &key)?;
-                let stored = encode(&wrap).and_then(|w| self.0.replace_wrap("device_wrap", &w));
-                if stored.is_err() {
-                    let _ = device_keys.delete(&entry_name(wrap.entry));
-                }
-                stored
-            }
+            let kdf = Kdf::new()?;
+            let context = wrap_context(b"password", &inner.vault_id, &new.id, &[]);
+            let key = kdf.derive(password)?.seal(new.key.as_bytes(), &context)?;
+            let wrap = encode(&PasswordWrap { kdf, key })?;
+            return inner.replace_key(&old, new, "password_wrap", &wrap, &mut false);
         }
+        if !self.has_password()? {
+            return Ok(());
+        }
+        let device_keys = &*inner.device_keys;
+        let wrap = DeviceWrap::new(device_keys, &inner.vault_id, &new)?;
+        let mut committing = false;
+        let stored = encode(&wrap)
+            .and_then(|w| inner.replace_key(&old, new, "device_wrap", &w, &mut committing));
+        // A failed commit can still have reached the disk, and then the entry is needed.
+        if stored.is_err() && !committing {
+            let _ = device_keys.delete(&entry_name(wrap.entry));
+        }
+        stored
     }
 
     /// Forgets the key in all clones, whose use then fails with [`Error::Locked`]. Returns
     /// `None` and changes nothing when there is no password to unlock the vault with.
     pub fn lock(&self) -> Result<Option<LockedVault>> {
-        if !self.has_password()? {
+        let db = self.0.db.lock();
+        if get_meta(&db, "password_wrap")?.is_none() {
             return Ok(None);
         }
-        *self.0.key.write() = None;
+        *self.0.session.write() = None;
         Ok(Some(LockedVault(self.0.clone())))
-    }
-
-    fn key(&self) -> Result<Key> {
-        self.0.key.read().clone().ok_or(Error::Locked)
     }
 
     /// All records of one type, oldest first.
     pub fn list<T: Record>(&self) -> Result<Vec<T>> {
-        let key = self.key()?;
         let db = self.0.db.lock();
+        let Session { key, .. } = self.0.session(&db)?;
         let mut query = db.prepare_cached(
             "SELECT id, revision, updated_at, data FROM records
              WHERE kind = ?1 AND data IS NOT NULL ORDER BY id",
@@ -192,10 +209,9 @@ impl Vault {
     }
 
     pub fn get<T: Record>(&self, id: Uuid) -> Result<T> {
-        let row: Option<(i64, i64, Vec<u8>)> = self
-            .0
-            .db
-            .lock()
+        let db = self.0.db.lock();
+        let Session { key, .. } = self.0.session(&db)?;
+        let row: Option<(i64, i64, Vec<u8>)> = db
             .query_row(
                 "SELECT revision, updated_at, data FROM records
                  WHERE id = ?1 AND kind = ?2 AND data IS NOT NULL",
@@ -204,7 +220,7 @@ impl Vault {
             )
             .optional()?;
         let (revision, updated_at, data) = row.ok_or(Error::NotFound)?;
-        self.decrypt(&self.key()?, id.as_bytes(), revision, updated_at, &data)
+        self.decrypt(&key, id.as_bytes(), revision, updated_at, &data)
     }
 
     /// Adds or replaces a record.
@@ -216,11 +232,12 @@ impl Vault {
         self.write(|w| w.delete::<T>(id))
     }
 
-    /// Runs several changes as one: either all of them are stored or none.
+    /// Runs several changes as one: either all of them are stored or none. `change` must only
+    /// use the writer; calling the vault itself in there would wait forever.
     pub fn write<R>(&self, change: impl FnOnce(&Writer<'_>) -> Result<R>) -> Result<R> {
-        let key = self.key()?;
         let mut db = self.0.db.lock();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Session { key, .. } = self.0.session(&tx)?;
         let result = change(&Writer {
             vault: self,
             key,
@@ -238,19 +255,8 @@ impl Vault {
         updated_at: i64,
         data: &[u8],
     ) -> Result<T> {
-        let context = self.context(T::KIND, id, revision, updated_at);
+        let context = self.0.context(T::KIND, id, revision, updated_at);
         decode(&key.open(data, &context).ok_or(Error::Damaged)?)
-    }
-
-    /// Ties the encrypted data to its row, so rows cannot be swapped or relabelled.
-    fn context(&self, kind: u8, id: &[u8], revision: i64, updated_at: i64) -> Vec<u8> {
-        let mut context = b"termirust record 1".to_vec();
-        context.extend_from_slice(&self.0.vault_id);
-        context.push(kind);
-        context.extend_from_slice(id);
-        context.extend_from_slice(&revision.to_be_bytes());
-        context.extend_from_slice(&updated_at.to_be_bytes());
-        context
     }
 }
 
@@ -263,9 +269,9 @@ pub struct Writer<'a> {
 impl Writer<'_> {
     pub fn put<T: Record>(&self, record: &T) -> Result<()> {
         let id = record.uuid();
-        let revision = self.next_revision(id)?;
+        let revision = self.next_revision(id, T::KIND)?;
         let now = now_millis();
-        let context = self.vault.context(T::KIND, id.as_bytes(), revision, now);
+        let context = self.vault.0.context(T::KIND, id.as_bytes(), revision, now);
         let data = self.key.seal(&encode(record)?, &context)?;
         self.store(id, T::KIND, revision, now, Some(data))
     }
@@ -284,17 +290,26 @@ impl Writer<'_> {
 
     /// Keeps an empty row, so that syncing can tell other devices about the deletion.
     pub fn delete<T: Record>(&self, id: Uuid) -> Result<()> {
-        let revision = self.next_revision(id)?;
+        let revision = self.next_revision(id, T::KIND)?;
         self.store(id, T::KIND, revision, now_millis(), None)
     }
 
-    fn next_revision(&self, id: Uuid) -> Result<i64> {
-        let current: Option<i64> = self
+    fn next_revision(&self, id: Uuid, kind: u8) -> Result<i64> {
+        // SQLite ends the transaction by itself on some errors. Whatever follows would be
+        // stored right away.
+        if self.tx.is_autocommit() {
+            return Err(Error::Damaged);
+        }
+        let current: Option<(i64, u8)> = self
             .tx
-            .prepare_cached("SELECT revision FROM records WHERE id = ?1")?
-            .query_row([id.as_bytes()], |row| row.get(0))
+            .prepare_cached("SELECT revision, kind FROM records WHERE id = ?1")?
+            .query_row([id.as_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
-        current.unwrap_or(0).checked_add(1).ok_or(Error::Damaged)
+        match current {
+            None => Ok(1),
+            Some((revision, old)) if old == kind => revision.checked_add(1).ok_or(Error::Damaged),
+            Some(_) => Err(Error::Damaged),
+        }
     }
 
     fn store(
@@ -321,41 +336,206 @@ impl Writer<'_> {
 impl LockedVault {
     /// Slow on purpose: call it off the UI thread.
     pub fn unlock(&self, password: &Secret) -> Result<Vault> {
-        let key = self.0.unwrap_with(password)?;
-        *self.0.key.write() = Some(key);
-        Ok(Vault(self.0.clone()))
+        loop {
+            let session = self.0.unwrap_with(password)?;
+            let db = self.0.db.lock();
+            // Another process can change the password meanwhile.
+            if get_id(&db, "key_id")? == session.id {
+                drop(db);
+                self.0.start(session);
+                return Ok(Vault(self.0.clone()));
+            }
+        }
     }
 }
 
 impl Inner {
-    /// The keychain entry in use, if there is no password.
-    fn device_entry(&self) -> Result<Option<Uuid>> {
-        let wrap = get_meta(&self.db.lock(), "device_wrap")?;
-        wrap.map(|wrap| decode::<DeviceWrap>(&wrap).map(|wrap| wrap.entry))
-            .transpose()
+    /// The key for use with `db`, which has to be the locked connection.
+    fn session(&self, db: &Connection) -> Result<Session> {
+        let session = self.session.read().clone().ok_or(Error::Locked)?;
+        // Another process may have replaced the key.
+        if get_id(db, "key_id")? != session.id {
+            return Err(Error::Locked);
+        }
+        Ok(session)
     }
 
-    fn unwrap_with(&self, password: &Secret) -> Result<Key> {
-        let wrap = get_meta(&self.db.lock(), "password_wrap")?.ok_or(Error::Damaged)?;
-        let wrap: PasswordWrap = decode(&wrap)?;
-        wrap.kdf
+    /// Makes the vault usable and tidies up after earlier password changes.
+    fn start(&self, session: Session) {
+        let db = self.db.lock();
+        *self.session.write() = Some(session.clone());
+        // Tried again next time if anything fails.
+        let _ = self.delete_retired(&db, &session);
+    }
+
+    /// Deletes keychain entries that are no longer needed. Not done right after the change:
+    /// a power failure could bring back the old file, which still needs its entry.
+    fn delete_retired(&self, db: &Connection, session: &Session) -> Result<()> {
+        let retired = self.retired(db, session)?;
+        if retired.is_empty() {
+            return Ok(());
+        }
+        for entry in retired {
+            self.device_keys.delete(&entry_name(entry))?;
+        }
+        db.execute("DELETE FROM meta WHERE name = 'retired'", [])?;
+        Ok(())
+    }
+
+    /// Encrypted, so that nobody can have the entries of other vaults deleted.
+    fn retired(&self, db: &Connection, session: &Session) -> Result<Vec<Uuid>> {
+        let Some(sealed) = get_meta(db, "retired")? else {
+            return Ok(Vec::new());
+        };
+        let context = wrap_context(b"retired", &self.vault_id, &session.id, &[]);
+        let list = session.key.open(&sealed, &context).ok_or(Error::Damaged)?;
+        decode(&list)
+    }
+
+    fn unwrap_with(&self, password: &Secret) -> Result<Session> {
+        let (wrap, id) = {
+            let mut db = self.db.lock();
+            let tx = db.transaction()?;
+            (get_meta(&tx, "password_wrap")?, get_id(&tx, "key_id")?)
+        };
+        let wrap: PasswordWrap = decode(&wrap.ok_or(Error::Damaged)?)?;
+        if wrap.key.len() != Key::SEALED_LEN {
+            return Err(Error::Damaged);
+        }
+        let context = wrap_context(b"password", &self.vault_id, &id, &[]);
+        let key = wrap
+            .kdf
             .derive(password)?
-            .open(&wrap.key, PASSWORD_CONTEXT)
+            .open(&wrap.key, &context)
             .and_then(|key| Key::from_slice(&key))
-            .ok_or(Error::WrongPassword)
+            .ok_or(Error::WrongPassword)?;
+        Ok(Session { key, id })
     }
 
-    /// Stores one wrapped key and removes the other in a single step.
-    fn replace_wrap(&self, name: &str, wrap: &[u8]) -> Result<()> {
+    /// Encrypts everything with a new key, whose wrapped form replaces the old one.
+    /// `committing` is set once the outcome of an error is uncertain.
+    fn replace_key(
+        &self,
+        old: &Session,
+        new: Session,
+        name: &str,
+        wrap: &[u8],
+        committing: &mut bool,
+    ) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Locked or changed while the new key was being prepared.
+        if self.session(&tx)?.id != old.id {
+            return Err(Error::Locked);
+        }
+        check_schema(&tx)?;
+
+        let mut retired = self.retired(&tx, old)?;
+        if let Some(wrap) = get_meta(&tx, "device_wrap")? {
+            let wrap: DeviceWrap = decode(&wrap)?;
+            // Only an entry that really belongs to this vault may be deleted.
+            let opened = wrap.open(&*self.device_keys, &self.vault_id, &old.id);
+            if matches!(opened, Ok(Some(key)) if key.as_bytes() == old.key.as_bytes()) {
+                retired.push(wrap.entry);
+            }
+        }
+
+        type Row = (Vec<u8>, u8, i64, i64, Vec<u8>);
+        let rows: Vec<Row> = tx
+            .prepare(
+                "SELECT id, kind, revision, updated_at, data FROM records
+                 WHERE data IS NOT NULL",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (id, kind, revision, updated_at, data) in rows {
+            let context = self.context(kind, &id, revision, updated_at);
+            let record = old.key.open(&data, &context).ok_or(Error::Damaged)?;
+            tx.prepare_cached("UPDATE records SET data = ?2 WHERE id = ?1")?
+                .execute(params![id, new.key.seal(&record, &context)?])?;
+        }
+
         tx.execute(
-            "DELETE FROM meta WHERE name IN ('device_wrap', 'password_wrap')",
+            "DELETE FROM meta WHERE name IN ('device_wrap', 'password_wrap', 'retired')",
             [],
         )?;
         set_meta(&tx, name, wrap)?;
+        set_meta(&tx, "key_id", &new.id)?;
+        if !retired.is_empty() {
+            let context = wrap_context(b"retired", &self.vault_id, &new.id, &[]);
+            let list = new.key.seal(&encode(&retired)?, &context)?;
+            set_meta(&tx, "retired", &list)?;
+        }
+        *committing = true;
         tx.commit()?;
+        *self.session.write() = Some(new);
         Ok(())
+    }
+
+    /// Ties the encrypted data to its row, so rows cannot be swapped or relabelled.
+    fn context(&self, kind: u8, id: &[u8], revision: i64, updated_at: i64) -> Vec<u8> {
+        let mut context = b"termirust record 1".to_vec();
+        context.extend_from_slice(&self.vault_id);
+        context.push(kind);
+        context.extend_from_slice(id);
+        context.extend_from_slice(&revision.to_be_bytes());
+        context.extend_from_slice(&updated_at.to_be_bytes());
+        context
+    }
+}
+
+/// Ties a wrapped key to its vault, so that parts of other vaults are refused.
+fn wrap_context(purpose: &[u8], vault_id: &[u8; 16], key_id: &[u8; 16], entry: &[u8]) -> Vec<u8> {
+    [b"termirust vault 1 ", purpose, vault_id, key_id, entry].concat()
+}
+
+impl DeviceWrap {
+    /// Puts a new device key into the keychain and wraps the vault key with it.
+    fn new(device_keys: &dyn DeviceKeys, vault_id: &[u8; 16], session: &Session) -> Result<Self> {
+        let entry = Uuid::from_bytes(random()?);
+        let name = entry_name(entry);
+        let device_key = Key::generate()?;
+        let context = wrap_context(b"device", vault_id, &session.id, entry.as_bytes());
+        let key = device_key.seal(session.key.as_bytes(), &context)?;
+        // The vault would be lost if the keychain had not really kept the key.
+        let kept = device_keys
+            .save(&name, device_key.as_bytes())
+            .and_then(|()| device_keys.load(&name))
+            .and_then(|stored| match stored {
+                Some(stored) if stored.as_slice() == device_key.as_bytes() => Ok(()),
+                _ => Err(Error::Keychain("the key was not stored".into())),
+            });
+        if let Err(err) = kept {
+            let _ = device_keys.delete(&name);
+            return Err(err);
+        }
+        Ok(Self { entry, key })
+    }
+
+    /// Returns `None` when the keychain has no such entry.
+    fn open(
+        &self,
+        device_keys: &dyn DeviceKeys,
+        vault_id: &[u8; 16],
+        key_id: &[u8; 16],
+    ) -> Result<Option<Key>> {
+        let Some(device_key) = device_keys.load(&entry_name(self.entry))? else {
+            return Ok(None);
+        };
+        let context = wrap_context(b"device", vault_id, key_id, self.entry.as_bytes());
+        Key::from_slice(&device_key)
+            .and_then(|key| key.open(&self.key, &context))
+            .and_then(|key| Key::from_slice(&key))
+            .map(Some)
+            .ok_or(Error::Damaged)
     }
 }
 
@@ -363,16 +543,36 @@ fn format(db: &Connection) -> Result<i64> {
     Ok(db.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
+/// Refuses files that were prepared to run code of their own on changes.
+fn check_schema(db: &Connection) -> Result<()> {
+    let foreign: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type NOT IN ('table', 'index')",
+        [],
+        |row| row.get(0),
+    )?;
+    if foreign == 0 {
+        Ok(())
+    } else {
+        Err(Error::Damaged)
+    }
+}
+
 /// Fills an empty database. Returns `None` if another process did that first.
-fn create(db: &mut Connection, device_keys: &dyn DeviceKeys) -> Result<Option<([u8; 16], Key)>> {
+fn create(
+    db: &mut Connection,
+    device_keys: &dyn DeviceKeys,
+) -> Result<Option<([u8; 16], Session)>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if format(&tx)? != 0 {
         return Ok(None);
     }
     let vault_id = random()?;
-    let key = Key::generate()?;
-    let wrap = wrap_for_device(device_keys, &key)?;
-    let stored = encode(&wrap).and_then(|encoded| {
+    let session = Session {
+        key: Key::generate()?,
+        id: random()?,
+    };
+    let wrap = DeviceWrap::new(device_keys, &vault_id, &session)?;
+    let filled = encode(&wrap).and_then(|encoded| {
         tx.execute_batch(
             "CREATE TABLE meta (name TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
              CREATE TABLE records (
@@ -385,30 +585,18 @@ fn create(db: &mut Connection, device_keys: &dyn DeviceKeys) -> Result<Option<([
              CREATE INDEX records_by_kind ON records (kind);",
         )?;
         set_meta(&tx, "vault_id", &vault_id)?;
+        set_meta(&tx, "key_id", &session.id)?;
         set_meta(&tx, "device_wrap", &encoded)?;
         tx.pragma_update(None, "user_version", FORMAT)?;
-        tx.commit()?;
         Ok(())
     });
-    if stored.is_err() {
+    if let Err(err) = filled {
         let _ = device_keys.delete(&entry_name(wrap.entry));
+        return Err(err);
     }
-    stored.map(|()| Some((vault_id, key)))
-}
-
-/// Puts a new device key into the keychain and wraps the vault key with it.
-fn wrap_for_device(device_keys: &dyn DeviceKeys, vault_key: &Key) -> Result<DeviceWrap> {
-    let entry = Uuid::from_bytes(random()?);
-    let name = entry_name(entry);
-    let device_key = Key::generate()?;
-    device_keys.save(&name, device_key.as_bytes())?;
-    // The vault would be lost if the keychain had not really kept the key.
-    let stored = device_keys.load(&name)?;
-    if stored.as_ref().map(|k| k.as_slice()) != Some(device_key.as_bytes()) {
-        return Err(Error::Keychain("the key was not stored".into()));
-    }
-    let key = device_key.seal(vault_key.as_bytes(), DEVICE_CONTEXT)?;
-    Ok(DeviceWrap { entry, key })
+    // Even a failed commit can have reached the disk, so the entry stays then.
+    tx.commit()?;
+    Ok(Some((vault_id, session)))
 }
 
 fn entry_name(entry: Uuid) -> String {
@@ -421,6 +609,12 @@ fn get_meta(db: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
             row.get(0)
         })
         .optional()?)
+}
+
+fn get_id(db: &Connection, name: &str) -> Result<[u8; 16]> {
+    get_meta(db, name)?
+        .and_then(|id| id.try_into().ok())
+        .ok_or(Error::Damaged)
 }
 
 fn set_meta(db: &Connection, name: &str, value: &[u8]) -> Result<()> {
@@ -601,7 +795,8 @@ mod tests {
         vault.put(&host("a")).expect("stored");
         let password = Secret::new("doğru parola");
         vault.set_password(Some(&password)).expect("set");
-        assert!(f.keys.0.lock().is_empty());
+        // The old entry stays until the change is safely on the disk.
+        assert_eq!(f.keys.0.lock().len(), 1);
         drop(vault);
 
         let Opened::Locked(locked) = f.open().expect("opens") else {
@@ -612,6 +807,7 @@ mod tests {
             Err(Error::WrongPassword)
         ));
         let vault = locked.unlock(&password).expect("unlocks");
+        assert!(f.keys.0.lock().is_empty());
         assert_eq!(vault.list::<Host>().expect("list").len(), 1);
 
         vault.set_password(None).expect("removed");
@@ -650,13 +846,104 @@ mod tests {
 
         other.execute_batch("BEGIN IMMEDIATE").expect("busy");
         assert!(vault.set_password(None).is_err());
-        assert!(f.keys.0.lock().is_empty());
+        assert_eq!(f.keys.0.lock().len(), 1);
         other.execute_batch("COMMIT").expect("free");
         assert!(matches!(f.open(), Ok(Opened::Locked(_))));
         vault.set_password(None).expect("removed");
         vault.set_password(None).expect("nothing to do");
         f.unlocked();
         assert_eq!(f.keys.0.lock().len(), 1);
+    }
+
+    #[test]
+    fn old_copies_open_nothing_newer() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        let old: Vec<u8> = {
+            let db = vault.0.db.lock();
+            get_meta(&db, "device_wrap").expect("read").expect("wrap")
+        };
+        let old_id = vault.0.session.read().clone().expect("open").id;
+        vault.set_password(Some(&Secret::new("p"))).expect("set");
+        let host = host("new");
+        vault.put(&host).expect("stored");
+        // The entry is still in the keychain, and an old copy of the file has the wrap.
+        let wrap: DeviceWrap = decode(&old).expect("wrap");
+        let key = wrap.open(&*f.keys, &vault.0.vault_id, &old_id);
+        let key = key.expect("opens").expect("entry");
+        let id = host.id.uuid();
+        let (updated_at, data): (i64, Vec<u8>) = vault
+            .0
+            .db
+            .lock()
+            .query_row("SELECT updated_at, data FROM records", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("row");
+        let context = vault.0.context(Host::KIND, id.as_bytes(), 1, updated_at);
+        assert!(key.open(&data, &context).is_none());
+        assert_eq!(vault.get::<Host>(id).expect("current key"), host);
+    }
+
+    #[test]
+    fn other_processes_notice_a_password_change() {
+        let f = Fixture::new();
+        let (a, b) = (f.unlocked(), f.unlocked());
+        a.set_password(Some(&Secret::new("p"))).expect("set");
+        assert!(matches!(b.put(&host("lost")), Err(Error::Locked)));
+        assert!(matches!(b.list::<Host>(), Err(Error::Locked)));
+        assert!(matches!(b.set_password(None), Err(Error::Locked)));
+        let empty = a.set_password(Some(&Secret::new("")));
+        assert!(matches!(empty, Err(Error::EmptyPassword)));
+    }
+
+    #[test]
+    fn parts_of_other_vaults_are_refused() {
+        let f = Fixture::new();
+        let (a, b) = (f.unlocked(), f.dir.path().join("b.db"));
+        let Ok(Opened::Unlocked(b)) = Vault::open(&b, f.keys.clone()) else {
+            panic!("opens");
+        };
+        let foreign = get_meta(&b.0.db.lock(), "device_wrap").expect("read");
+        set_meta(&a.0.db.lock(), "device_wrap", &foreign.expect("wrap")).expect("tampered");
+        assert!(matches!(f.open(), Err(Error::Damaged)));
+        // The entry of the other vault must survive this.
+        a.set_password(Some(&Secret::new("p"))).expect("set");
+        let Ok(Opened::Locked(locked)) = f.open() else {
+            panic!("locked");
+        };
+        locked.unlock(&Secret::new("p")).expect("unlocks");
+        let entry: DeviceWrap = decode(
+            &get_meta(&b.0.db.lock(), "device_wrap")
+                .expect("read")
+                .expect("wrap"),
+        )
+        .expect("wrap");
+        assert!(f.keys.0.lock().contains_key(&entry_name(entry.entry)));
+    }
+
+    #[test]
+    fn files_with_triggers_are_refused() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        vault
+            .0
+            .db
+            .lock()
+            .execute_batch("CREATE TRIGGER t BEFORE INSERT ON meta BEGIN SELECT RAISE(IGNORE); END")
+            .expect("tampered");
+        assert!(vault.set_password(Some(&Secret::new("p"))).is_err());
+        assert!(matches!(f.open(), Err(Error::Damaged)));
+    }
+
+    #[test]
+    fn ids_belong_to_one_type() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        let a = host("a");
+        vault.put(&a).expect("stored");
+        assert!(vault.delete::<Identity>(a.id.uuid()).is_err());
+        assert_eq!(vault.get::<Host>(a.id.uuid()).expect("kept"), a);
     }
 
     #[test]
@@ -733,7 +1020,7 @@ mod tests {
     #[ignore = "writes a temporary entry to the system keychain"]
     fn system_keychain_round_trip() {
         let f = Fixture::new();
-        let keys = Arc::new(crate::OsKeychain::new().expect("keychain"));
+        let keys = Arc::new(crate::OsKeychain::default());
         let open = || match Vault::open(&f.path(), keys.clone()).expect("opens") {
             Opened::Unlocked(vault) => vault,
             Opened::Locked(_) => panic!("locked"),
@@ -741,7 +1028,8 @@ mod tests {
         open().put(&host("a")).expect("stored");
         let vault = open();
         assert_eq!(vault.list::<Host>().expect("list").len(), 1);
-        let entry = vault.0.device_entry().expect("read").expect("entry");
-        keys.delete(&entry_name(entry)).expect("cleaned up");
+        let wrap = get_meta(&vault.0.db.lock(), "device_wrap");
+        let wrap: DeviceWrap = decode(&wrap.expect("read").expect("wrap")).expect("wrap");
+        keys.delete(&entry_name(wrap.entry)).expect("cleaned up");
     }
 }

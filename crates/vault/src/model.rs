@@ -43,6 +43,13 @@ macro_rules! ids {
             }
         }
 
+        /// Only the id: many fields can contain passwords or tokens.
+        impl fmt::Debug for $record {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($record), self.id.0)
+            }
+        }
+
         impl Record for $record {
             const KIND: u8 = $kind;
             fn uuid(&self) -> Uuid {
@@ -64,7 +71,7 @@ ids! {
 }
 
 /// Connection settings of a host or a group. `None` means "inherit from the group above".
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub port: Option<u16>,
@@ -81,7 +88,7 @@ pub struct Settings {
     pub environment: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub id: HostId,
     /// Shown instead of the address when it is not empty.
@@ -108,7 +115,7 @@ impl Host {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub id: GroupId,
     pub label: String,
@@ -119,7 +126,7 @@ pub struct Group {
 }
 
 /// How to log in. Several hosts can share one identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub id: IdentityId,
     /// Empty when it was entered directly on a host and is not listed on its own.
@@ -133,7 +140,7 @@ pub struct Identity {
     pub key: Option<KeyId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshKey {
     pub id: KeyId,
     pub label: String,
@@ -150,7 +157,7 @@ pub struct SshKey {
 }
 
 /// A host key the user trusts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownHost {
     pub id: KnownHostId,
     pub address: String,
@@ -168,7 +175,7 @@ pub enum ProxyKind {
     Command,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proxy {
     pub id: ProxyId,
     #[serde(default)]
@@ -198,7 +205,7 @@ pub enum ForwardKind {
     Dynamic,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forward {
     pub id: ForwardId,
     #[serde(default)]
@@ -214,7 +221,7 @@ pub struct Forward {
     pub target_port: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snippet {
     pub id: SnippetId,
     pub label: String,
@@ -241,6 +248,13 @@ pub fn group_chain<'a>(
         next = group.parent;
     }
     chain
+}
+
+/// Without the values: the environment can contain passwords or tokens.
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Settings(..)")
+    }
 }
 
 impl Settings {
