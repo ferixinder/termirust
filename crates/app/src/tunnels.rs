@@ -164,19 +164,17 @@ impl Tunnels {
             let active = |clients| Status::Active { address, clients };
             set(active(0), cx);
             let events = open.events();
+            let mut reason = Error::Disconnected;
             while let Ok(event) = events.recv().await {
                 match event {
                     ForwardEvent::Active(_) => set(active(open.active_connections()), cx),
-                    ForwardEvent::Error(err) => {
-                        let status = failed(err, cx);
-                        return set(status, cx);
-                    }
-                    ForwardEvent::Stopped => {
-                        let status = failed(Error::Disconnected, cx);
-                        return set(status, cx);
-                    }
+                    // Often about a single client. The forward itself goes on until it stops.
+                    ForwardEvent::Error(err) => reason = err,
+                    ForwardEvent::Stopped => break,
                 }
             }
+            let status = failed(reason, cx);
+            set(status, cx);
         });
         let tunnel = Tunnel {
             status: Status::Starting,

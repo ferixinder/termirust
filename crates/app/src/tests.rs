@@ -449,14 +449,30 @@ fn port_forwards_run_without_a_terminal(cx: &mut TestAppContext) {
     });
     let address = address.expect("address");
     assert!(address.ip().is_loopback());
-    let mut client = TcpStream::connect(address).expect("connected");
-    client
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("timeout");
-    client.write_all(b"ping").expect("sent");
-    let mut answer = [0; 4];
-    client.read_exact(&mut answer).expect("answer");
-    assert_eq!(&answer, b"ping");
+    // The first client leaves without reading the answer, which resets its connection. That
+    // is no reason to stop.
+    for reads in [false, true] {
+        let mut client = TcpStream::connect(address).expect("connected");
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        client.write_all(b"ping").expect("sent");
+        let mut answer = [0; 4];
+        assert_eq!(client.peek(&mut answer).ok().map(|n| n > 0), Some(true));
+        if reads {
+            client.read_exact(&mut answer).expect("answer");
+            assert_eq!(&answer, b"ping");
+        }
+        drop(client);
+        window.wait("end of the connection", cx, |cx| {
+            let active = |cx: &App| tunnels::status(id, cx).cloned();
+            cx.read(active)
+                == Some(tunnels::Status::Active {
+                    address,
+                    clients: 0,
+                })
+        });
+    }
     assert_eq!(window.tabs(cx), 0);
 
     toggle(cx);
