@@ -19,9 +19,9 @@ use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
 use crate::host_editor::HostEditor;
 use crate::i18n::{i18n, t};
+use crate::pane::{Pane, PaneEvent, Source};
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::store::{State, data, store};
-use crate::terminal_view::{TerminalEvent, TerminalView};
 use crate::theme;
 use crate::unlock::Unlock;
 
@@ -60,7 +60,7 @@ pub fn init(cx: &mut App) {
 }
 
 struct Tab {
-    view: Entity<TerminalView>,
+    view: Entity<Pane>,
     _events: Subscription,
 }
 
@@ -290,8 +290,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn connect(&mut self, _: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(Notification::info(t(Msg::ConnectPlanned, cx)), cx);
+    pub fn connect(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(Source::Host(host), window, cx);
     }
 
     fn import_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,45 +416,24 @@ impl Workspace {
     }
 
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(Source::Local, window, cx);
+    }
+
+    fn add_tab(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         if self.unlock.is_some() {
             return;
         }
-        let started = TerminalView::local(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let view = started.await;
-            // Fails only when the window was closed in the meantime.
-            let _ = this.update_in(cx, |this, window, cx| this.add_terminal(view, window, cx));
-        })
-        .detach();
-    }
-
-    fn add_terminal(
-        &mut self,
-        view: anyhow::Result<Entity<TerminalView>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match view {
-            Ok(view) => {
-                let events =
-                    cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
-                        TerminalEvent::TitleChanged => cx.notify(),
-                        TerminalEvent::Closed => this.close(view.entity_id(), window, cx),
-                    });
-                let id = view.entity_id();
-                self.tabs.push(Tab {
-                    view,
-                    _events: events,
-                });
-                self.activate(Some(id), window, cx);
-            }
-            Err(err) => {
-                let note = Notification::error(format!("{err:#}"))
-                    .title(t(Msg::TerminalStartFailed, cx))
-                    .autohide(false);
-                window.push_notification(note, cx);
-            }
-        }
+        let view = cx.new(|cx| Pane::new(source, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
+            PaneEvent::Changed => cx.notify(),
+            PaneEvent::Closed => this.close(view.entity_id(), window, cx),
+        });
+        let id = view.entity_id();
+        self.tabs.push(Tab {
+            view,
+            _events: events,
+        });
+        self.activate(Some(id), window, cx);
     }
 
     fn activate(&mut self, id: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,7 +461,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn active_view(&self) -> Option<Entity<TerminalView>> {
+    #[cfg(test)]
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    fn active_view(&self) -> Option<Entity<Pane>> {
         let id = self.active?;
         self.tabs
             .iter()
@@ -525,7 +509,8 @@ impl Workspace {
 
     fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = tab.view.entity_id();
-        let title = tab.view.read(cx).title(cx);
+        let pane = tab.view.read(cx);
+        let (title, icon) = (pane.title(cx), pane.icon());
         let active = self.active == Some(id);
         let theme = cx.theme();
         let hover = theme.accent;
@@ -551,7 +536,7 @@ impl Workspace {
                 this.text_color(theme.muted_foreground)
                     .hover(move |s| s.bg(hover))
             })
-            .child(Icon::new(IconName::SquareTerminal).small())
+            .child(Icon::new(icon).small())
             .child(div().min_w_0().truncate().child(title))
             .child(
                 Button::new(("close", id))
