@@ -1,0 +1,281 @@
+<p align="center">
+  <img src="docs/images/header.tr.svg" alt="termirust, verilerin sende kalan, Rust ile yazılmış SSH istemcisi" width="640">
+</p>
+
+<p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
+
+termirust; Windows, macOS ve Linux için Rust ve [GPUI](https://gpui.rs) ile yazılmış açık
+kaynaklı bir SSH istemcisi. Sunucularını, giriş bilgilerini ve anahtarlarını kendi
+bilgisayarındaki şifreli bir kasada saklar. Hesap açman gerekmez; bulut hizmeti ve telemetri
+yoktur.
+
+Her gün birden çok sunucuda çalışan ve abonelikli SSH istemcilerine, tamamen kendi
+bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
+
+> [!WARNING]
+> **Proje henüz başlangıç aşamasında.** Yayımlanmış bir sürüm yok, termirust'ı kaynak koddan
+> kendin derlemen gerekiyor. Bazı şeyler değişebilir veya bozulabilir. Önemli anahtar ve
+> parolalarının bir kopyasını başka bir yerde de sakla.
+
+![İç içe gruplarla sunucu listesi ve yanında web-1 sunucusunun sayfası](docs/images/hosts.tr.png)
+
+<sub>Ekran görüntülerinin tamamı uygulamanın kendisinden alındı. Sunucular uydurma, bağlantılar yerel bir test sunucusuna.</sub>
+
+## İçindekiler
+
+- [İlkeler](#ilkeler)
+- [Şu an çalışanlar](#şu-an-çalışanlar)
+- [Planlananlar](#planlananlar)
+- [Gizli bilgilerin nasıl korunuyor?](#gizli-bilgilerin-nasıl-korunuyor)
+- [Kaynak koddan derleme](#kaynak-koddan-derleme)
+- [Termius'tan aktarma](#termiustan-aktarma)
+- [Klavye kısayolları](#klavye-kısayolları)
+- [Geliştirme](#geliştirme)
+- [Katkıda bulunma](#katkıda-bulunma)
+- [Lisans](#lisans)
+
+## İlkeler
+
+- **Önce yerel.** Her şey sunucu veya hesap olmadan çalışır. Uygulama yalnızca senin
+  tanımladığın sunuculara ve vekil sunuculara bağlanır.
+- **Performans.** Arayüzü ekran kartı çizer; ağ, disk ve ayrıştırma işleri arayüzü
+  bekletmeden ayrı yürür. Hedefler [yol haritasında](docs/ROADMAP.md#targets).
+- **Güvenlik.** Bir sunucu hakkında kaydettiğin her şey, adı ve adresi dahil şifrelenir.
+  Sunucunun anahtarı tanınmıyorsa veya değişmişse sen karar verene kadar bağlantı kurulmaz.
+
+## Şu an çalışanlar
+
+### Sunucular ve giriş bilgileri
+
+- İç içe gruplar. Sunucu; giriş bilgisi, port, vekil sunucu gibi ayarları grubundan alır,
+  istediğini kendisi için değiştirebilirsin.
+- Etiketler, notlar ve ad, adres, grup ve etiketlerde arama.
+- Birden çok sunucuda kullanılabilen girişler ve anahtarlar, OpenSSH sertifikaları dahil.
+- Sunucuya bağlanmak, komut parçası çalıştırmak veya bir sayfayı açmak için komut paleti.
+
+### SSH ve terminal
+
+- Parola, anahtar, sertifika veya SSH agent ile giriş. Sunucunun sorduğu tek kullanımlık kod
+  gibi sorular da yanıtlanabilir.
+- Art arda birden çok atlama sunucusu; SOCKS5, HTTP ve komut tabanlı vekil sunucular.
+- Sunucu veya grup bazında agent yönlendirme, canlı tutma ve ortam değişkenleri. Eski
+  algoritmalar, sen bir sunucu veya grup için izin vermedikçe kapalıdır.
+- Sekmelerde SSH ve yerel terminaller; gerçek renk, metin seçme ve geriye kaydırma. Kopan
+  bağlantıyı tek tıkla yeniden kurabilirsin.
+
+![web-1 sunucusuna bağlı, renkli komut çıktıları gösteren terminal](docs/images/terminal.tr.png)
+
+### Bölünmüş görünüm ve toplu yazma
+
+Bir sekmeyi sağa veya aşağı istediğin kadar bölebilirsin. Toplu yazmayı açtığında yazdıkların
+sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın.
+
+![Üç terminale bölünmüş bir sekme; hostname ve uptime komutları hepsine birden yazılmış](docs/images/split.tr.png)
+
+### Port yönlendirme
+
+Yerel, uzak ve dinamik (SOCKS) yönlendirmeler terminal açmadan çalışır. Hangilerinin etkin
+olduğunu listede görürsün.
+
+![Üçü etkin port yönlendirmelerinin listesi ve yanında PostgreSQL yönlendirmesinin ayarları](docs/images/forwards.tr.png)
+
+### Komut parçaları ve oturum kayıtları
+
+- Sık kullandığın komutları kaydet, paketlere ayır ve terminalde çalıştır. İstersen biri
+  bağlanınca kendiliğinden çalışsın.
+- Oturumları sunucu veya grup bazında kaydet. Kayıt başta kapalıdır, kayıtlar şifrelenir.
+
+### Görünüm ve dil
+
+Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılabilir.
+
+![Açık temada bağlı bir terminal](docs/images/light.tr.png)
+
+![Tema, dil, ana parola ve içe aktarma bölümleriyle ayarlar sayfası](docs/images/settings.tr.png)
+
+<details>
+<summary>Aynı uygulamanın İngilizcesi</summary>
+
+![İngilizce arayüzde sunucu listesi ve sunucu sayfası](docs/images/hosts.png)
+
+</details>
+
+## Planlananlar
+
+Buradakilerin hiçbiri henüz uygulamada kullanılamıyor. Bazılarının altyapısı depoda hazır,
+ancak arayüzü eksik.
+
+**Üzerinde çalışılanlar**
+
+- İki panelli SFTP dosya yöneticisi
+- Seri port, Telnet ve Mosh bağlantıları
+- OpenSSH, PuTTY ve CSV dosyalarından içe aktarma
+- Kasanın şifreli yedekleri
+
+**Daha sonra**
+
+- Otomatik tamamlama, çalışma alanı şablonları ve özel kısayollar
+- Windows Hello ve Secure Enclave anahtarları
+- Kendi sunucunda barındırabileceğin, uçtan uca şifreli, isteğe bağlı eşitleme
+- Yetkilendirmeli ortak kasalar
+
+Tüm aşamalar [yol haritasında](docs/ROADMAP.md) (İngilizce).
+
+## Gizli bilgilerin nasıl korunuyor?
+
+- **Her kayıt ayrı ayrı şifrelenir.** Bunun için XChaCha20-Poly1305 ve rastgele üretilen
+  256 bitlik bir anahtar kullanılır. Yalnızca parolalar ve anahtarlar değil; sunucu adları,
+  adresler, notlar ve komut parçaları da şifrelidir.
+- **Ana parola yoksa** bu anahtarı ikinci bir anahtar korur. O da Windows Kimlik Bilgileri
+  Yöneticisi'nde, macOS anahtar zincirinde veya Linux'ta Secret Service'te durur.
+- **Ana parola varsa** koruyan anahtar Argon2id ile (64 MiB, 3 geçiş) paroladan türetilir;
+  sistemin anahtar kasası tek başına artık yetmez. Kasayı istediğin an kilitleyebilirsin.
+  Parola değiştiğinde kasanın anahtarı da yenilenir ve bütün kayıtlar yeniden şifrelenir.
+- **Oturum kayıtları** ayrı dosyalardır. Her birinin kendi anahtarı vardır ve bu anahtar
+  kasada durur.
+- **Terminal çıktısına güvenilmez.** Sunucudaki programlar panonu okuyamaz ve değiştiremez.
+  Yapıştırdığın metindeki kontrol karakterleri temizlenir.
+
+Korumanın sınırları:
+
+- Unutulan ana parola kurtarılamaz.
+- Ana parola yoksa sistemdeki kullanıcı hesabına erişebilen herkes kasayı açabilir.
+- Kasa dosyasını değiştirebilen biri kayıt silebilir veya dosyanın eski bir kopyasını geri
+  koyabilir; ama anahtar olmadan kayıtları okuyamaz ve sahte kayıt üretemez.
+- Tema ve dil tercihi şifrelenmeden `settings.json` dosyasında durur.
+
+Ayrıntılar [`crates/vault`](crates/vault/src) içinde.
+
+## Kaynak koddan derleme
+
+Git ve [rustup](https://rustup.rs) gerekir. Kullanılacak Rust sürümü
+[`rust-toolchain.toml`](rust-toolchain.toml) dosyasında sabittir. rustup bu sürümü
+kendiliğinden kurmazsa depo klasöründe `rustup toolchain install` komutunu çalıştır.
+
+**1. Sistemin için gerekenleri kur**
+
+- **Windows:** Visual Studio Build Tools ve içindeki “C++ ile masaüstü geliştirme” iş yükü.
+- **macOS:** Xcode komut satırı araçları: `xcode-select --install`
+- **Linux:** Aşağıdaki kütüphaneler. CI, Ubuntu 24.04 kullanır; diğer dağıtımlarda paket
+  adları farklıdır. Ayrıca bir C derleyicisi gerekir, örneğin `build-essential` paketinden.
+
+  ```sh
+  sudo apt-get install --no-install-recommends \
+    libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev libudev-dev \
+    libvulkan1 libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev
+  ```
+
+  [`.github/linux-deps.sh`](.github/linux-deps.sh) aynı listeyi kurar. Ana parola
+  belirlenmediği sürece termirust'ın çalışması için GNOME Keyring veya KWallet gibi bir
+  Secret Service de gerekir.
+
+**2. Derle ve başlat**
+
+```sh
+git clone https://github.com/ferixinder/termirust.git
+cd termirust
+cargo run --release
+```
+
+Program `target/release/termirust` konumunda oluşur (Windows'ta `termirust.exe`). İlk derleme
+biraz uzun sürer.
+
+**Veriler nerede?**
+
+| Sistem | Klasör |
+|---|---|
+| Windows | `%APPDATA%\termirust` |
+| macOS | `~/Library/Application Support/termirust` |
+| Linux | `$XDG_DATA_HOME/termirust` veya `~/.local/share/termirust` |
+
+termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
+klasör ver.
+
+## Termius'tan aktarma
+
+Termius masaüstü uygulaması aynı bilgisayarda kurulu ve oturumun açıksa
+**Ayarlar → Termius'tan aktar** yolunu izle.
+
+- Sunucular, gruplar, etiketler, girişler, anahtarlar, bilinen sunucular, port
+  yönlendirmeleri, vekil sunucular ve komut parçaları aktarılır.
+- Termius'un verileri yalnızca okunur, değiştirilmez ve hiçbir şey bilgisayarından çıkmaz.
+  Verilerin anahtarı sistemin anahtar kasasından okunduğu için sistem senden izin isteyebilir.
+- Yeniden aktardığında yalnızca yeni kayıtlar eklenir. termirust'ta yaptığın değişiklikler
+  olduğu gibi kalır.
+- Okunamayan kayıtlar ve yalnızca Telnet kullanan sunucular atlanır. Kaç kaydın atlandığı
+  gösterilir; sonuca güvenmeden önce kontrol et.
+
+termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
+
+## Klavye kısayolları
+
+| İşlem | Windows / Linux | macOS |
+|---|---|---|
+| Komut paleti | Ctrl+Shift+P | Cmd+K |
+| Yeni yerel terminal | Ctrl+Shift+T | Cmd+T |
+| Terminali kapat | Ctrl+Shift+W | Cmd+W |
+| Sağa / aşağı böl | Ctrl+Shift+D / Ctrl+Shift+S | Cmd+D / Cmd+Shift+D |
+| Sekmedeki sonraki terminal | Ctrl+Shift+N | Cmd+] |
+| Toplu yazmayı aç / kapat | Ctrl+Shift+I | Cmd+Shift+I |
+| Yan paneli göster / gizle | Ctrl+Shift+B | Cmd+B |
+| Ayarlar | Ctrl+, | Cmd+, |
+| Kopyala / yapıştır | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Bir sayfa kaydır | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
+
+Çift tıklama bir sunucuya bağlanır, komut parçasını çalıştırır veya port yönlendirmesini
+başlatıp durdurur.
+
+## Geliştirme
+
+### Proje yapısı
+
+| Crate | Görevi |
+|---|---|
+| [`crates/app`](crates/app) | GPUI uygulaması |
+| [`crates/ssh`](crates/ssh) | SSH bağlantıları, giriş, atlama sunucuları, vekil sunucular ve port yönlendirme |
+| [`crates/terminal`](crates/terminal) | Arayüzden bağımsız terminal öykünmesi ve yerel kabuklar |
+| [`crates/vault`](crates/vault) | Şifreli depolama, oturum kayıtları ve yedekler |
+| [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
+| [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
+| [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
+
+Yedekler, `console` crate'i ve Termius dışındaki içe aktarmalar henüz uygulamaya bağlı değil.
+
+### Testler ve denetimler
+
+CI şu denetimleri çalıştırır:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check
+```
+
+Sonuncusu için [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) gerekir. Bağımlılıkları
+bilinen güvenlik açıkları, lisans ve kaynak yönünden denetler.
+
+### Sürüm yayımlama
+
+Henüz sürüm yayımlanmadı. Yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
+`CHANGELOG.md` dosyasına o sürümün bölümünü ekle, birleştir ve `vX.Y.Z` etiketini gönder.
+Sürüm ancak tüm platformlarda derleme başarılı olursa yayımlanır.
+
+## Katkıda bulunma
+
+Hata bildirimleri, fikirler ve pull request'ler memnuniyetle karşılanır.
+
+- Büyük değişikliklerden önce bir issue aç, yönü birlikte belirleyelim. Sırada ne olduğunu
+  [yol haritasında](docs/ROADMAP.md) görebilirsin.
+- Pull request açmadan önce yukarıdaki denetimleri çalıştır.
+- Arayüz metinleri [`crates/i18n/locales`](crates/i18n/locales) içinde, İngilizce ve Türkçe
+  olarak durur. Dillerden birinde metin eksikse bir test başarısız olur.
+- Bağımlılıkların lisansı izin verici olmalı. GPL lisanslı kod kullanılamaz.
+- Issue, test ve ekran görüntülerine gerçek sunucu adı, adres, anahtar veya parola koyma.
+- `README.md` ve `README.tr.md` dosyalarını birlikte güncelle.
+
+## Lisans
+
+[Apache-2.0](LICENSE). Başkalarının çalışmalarına ait bildirimler
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) dosyasında.

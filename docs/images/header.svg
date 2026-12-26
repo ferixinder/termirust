@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" role="img" aria-label="termirust, a local-first SSH client, written in Rust">
+  <style>
+    .name { font: 700 72px "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #1f2328; }
+    .sub { font: 400 25px "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #59636e; }
+    @media (prefers-color-scheme: dark) { .name { fill: #f0f6fc; } .sub { fill: #9198a1; } }
+  </style>
+  <rect x="32" y="32" width="136" height="136" rx="28" fill="#b7410e"/>
+  <path d="M64 76l28 24-28 24" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M104 126h32" stroke="#ffd9c7" stroke-width="12" stroke-linecap="round"/>
+  <text class="name" x="204" y="104">termirust</text>
+  <text class="sub" x="207" y="146">A local-first SSH client, written in Rust</text>
+</svg>
