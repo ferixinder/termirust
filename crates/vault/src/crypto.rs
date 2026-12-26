@@ -23,8 +23,10 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
 pub(crate) struct Key(Zeroizing<[u8; 32]>);
 
 impl Key {
+    /// How much longer [`Self::seal`] makes data.
+    pub const OVERHEAD: usize = NONCE + TAG;
     /// The size of a key after [`Self::seal`].
-    pub const SEALED_LEN: usize = NONCE + 32 + TAG;
+    pub const SEALED_LEN: usize = 32 + Self::OVERHEAD;
 
     pub fn generate() -> Result<Self> {
         Ok(Self(Zeroizing::new(random()?)))
@@ -173,6 +175,10 @@ impl SecretBuffer {
             *self.0 = bigger;
         }
         self.0.extend_from_slice(bytes);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub fn into_inner(self) -> Zeroizing<Vec<u8>> {

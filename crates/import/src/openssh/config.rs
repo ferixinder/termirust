@@ -1,6 +1,7 @@
 //! Reads an OpenSSH client config with its included files.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
@@ -47,7 +48,7 @@ pub(super) struct Directive {
     pub index: usize,
     /// In lower case.
     pub keyword: &'static str,
-    /// Never empty, and the first one is not empty either.
+    /// Never empty. The first one is only empty for a proxy that could not be read.
     pub args: Vec<String>,
 }
 
@@ -147,19 +148,25 @@ impl Reader<'_> {
     /// Returns whether there was a file. `parent` is the block with the `Include` line.
     /// Calls itself for included files, at most [`MAX_DEPTH`] levels deep.
     fn file(&mut self, path: &Path, parent: usize) -> Result<bool, Error> {
-        let Some(bytes) = read_file(path, MAX_BYTES - self.bytes)? else {
-            return Ok(false);
+        let real = match path.canonicalize() {
+            Ok(real) => real,
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(false);
+            }
+            Err(err) => return Err(err.into()),
         };
-        let real = path.canonicalize()?;
         if self.open.contains(&real) {
             self.config.unreadable += 1;
             return Ok(true);
         }
-        self.files += 1;
-        self.bytes += bytes.len();
-        if self.files > MAX_FILES || self.open.len() > MAX_DEPTH {
+        if self.files >= MAX_FILES || self.open.len() > MAX_DEPTH {
             return Err(Error::TooLarge);
         }
+        let Some(bytes) = read_file(&real, MAX_BYTES - self.bytes)? else {
+            return Ok(false);
+        };
+        self.files += 1;
+        self.bytes += bytes.len();
         self.open.push(real);
 
         let text = String::from_utf8_lossy(&bytes);
@@ -199,6 +206,9 @@ impl Reader<'_> {
                     let Some(&keyword) = KEYWORDS.iter().find(|k| **k == keyword) else {
                         continue;
                     };
+                    // Without this line the host would be connected to directly.
+                    let is_proxy = matches!(keyword, "proxycommand" | "proxyjump");
+                    let args = args.or_else(|| is_proxy.then(|| vec![String::new()]));
                     let Some(args) = args else {
                         self.config.unreadable += 1;
                         continue;

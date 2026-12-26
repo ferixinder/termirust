@@ -1,4 +1,5 @@
 use super::*;
+use crate::Skipped;
 use crate::common::testing::{HOST_KEY, PRIVATE_KEY};
 use termirust_vault::Forward;
 
@@ -68,6 +69,7 @@ fn first_value_wins_across_matching_blocks() {
            User nobody
            ServerAliveInterval 5
            Unknown thing
+           SetEnv C=3
          Host old 192.0.2.1",
     );
     let import = f.read();
@@ -154,13 +156,95 @@ fn too_much_is_an_error() {
     refused(Fixture::new(&format!("Host {}", "x ".repeat(20_000))));
     let many: String = (0..=MAX_HOSTS).map(|i| format!("Host h{i}\n")).collect();
     refused(Fixture::new(&many));
+
+    let names = "a,!a,".repeat(MAX_EXCLUDED + 1);
+    let line = format!("{names} ssh-ed25519 {HOST_KEY}");
+    refused(Fixture::new("").write("known_hosts", &line));
 }
 
 #[test]
 fn endless_jumps_end() {
     // Every jump host needs yet another one.
     let import = Fixture::new("Host a\nHost *\nProxyJump x.%h").read();
-    assert_eq!(import.hosts.len(), 128);
+    assert!(import.hosts.is_empty());
+    assert_eq!(import.skipped.unsupported_proxies, 1);
+
+    let cycle = Fixture::new("Host a\nProxyJump b\nHost b\nProxyJump c\nHost c\nProxyJump a");
+    let import = cycle.read();
+    assert!(import.hosts.is_empty());
+    assert_eq!(import.skipped.unsupported_proxies, 3);
+
+    // 16 hops are possible, 17 are not.
+    let chain: String = (0..17)
+        .map(|i| format!("Host h{i}\nProxyJump h{}\n", i + 1))
+        .collect();
+    let import = Fixture::new(&chain).read();
+    assert_eq!(import.skipped.unsupported_proxies, 1);
+    assert_eq!(jumps(&import, "h1").len(), MAX_JUMPS);
+}
+
+#[test]
+fn hosts_never_lose_a_proxy_or_a_hop() {
+    let f = Fixture::new(
+        "Host token
+           ProxyCommand nc %C
+         Host user
+           User $(x)
+           ProxyCommand ssh -l %r %h
+         Host empty
+           ProxyCommand
+         Host broken
+           ProxyJump a:b
+         Host junk
+           ProxyJump [a]x
+         Host spaces
+           ProxyJump good, other
+         Host quote
+           ProxyJump \"good
+         Host first
+           ProxyJump token,good
+         Host last
+           ProxyJump unlisted,token
+         Host indirect
+           ProxyJump last
+           User me
+           LocalForward 1 a:1
+         Host good
+           ProxyCommand nc %h %p",
+    );
+    let import = f.read();
+    let names: Vec<_> = import.hosts.iter().map(Host::name).collect();
+    assert_eq!(names, ["good"]);
+    assert_eq!(import.proxies.len(), 1);
+    assert_eq!(import.skipped.unsupported_proxies, 10);
+    // Nothing else of these hosts is left.
+    assert!(import.identities.is_empty() && import.forwards.is_empty());
+}
+
+#[test]
+fn jump_targets() {
+    let parse = |text| Target::parse(text).map(|t| (t.name, t.port));
+    assert_eq!(parse("[::1]"), Some(("::1".into(), None)));
+    assert_eq!(parse("me@[::1]:23"), Some(("::1".into(), Some(23))));
+    for bad in [
+        "[::1]x",
+        "[::1]22",
+        "[::1]x:22",
+        "[::1]:",
+        "[]:22",
+        "[::1",
+        "",
+    ] {
+        assert_eq!(parse(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn open_files_are_not_read_again() {
+    // A second time it would not fit into the limit for all files.
+    let padding = "# padding\n".repeat(300_000);
+    let import = Fixture::new(&format!("Host a\nInclude config\n{padding}")).read();
+    assert_eq!(import.hosts.len(), 1);
     assert_eq!(import.skipped.unreadable, 1);
 }
 
@@ -222,8 +306,6 @@ fn jump_hosts_are_complete_and_exist() {
            LocalForward 1 a:1
          Host same
            ProxyJump ssh://other@inner
-         Host broken
-           ProxyJump a:b
          Host off
            ProxyJump none
            ProxyCommand ignored
@@ -242,13 +324,10 @@ fn jump_hosts_are_complete_and_exist() {
         ("inner", Some(2200))
     );
     assert_eq!(jumps(&import, "off"), [""; 0]);
-    assert_eq!(import.hosts.len(), 8);
+    assert_eq!(import.hosts.len(), 7);
     assert_eq!(import.forwards.len(), 1);
-    assert_eq!(import.skipped.unreadable, 1);
+    assert_eq!(import.skipped, Skipped::default());
     assert!(import.proxies.is_empty());
-
-    let cycle = Fixture::new("Host a\nProxyJump b\nHost b\nProxyJump c\nHost c\nProxyJump a");
-    assert_eq!(jumps(&cycle.read(), "a"), ["c", "b"]);
 }
 
 #[test]
@@ -265,7 +344,7 @@ fn proxy_commands_and_forwards() {
            LocalForward 0 db:1
          Host c
            ProxyCommand ssh -l %r %n
-           User $(x)
+           User me
          Host d
            ProxyCommand none
          Host *
@@ -279,7 +358,7 @@ fn proxy_commands_and_forwards() {
     };
     let shared = r#"nc -x "proxy:1080" %h %p # %%n"#;
     assert_eq!((proxy("a"), proxy("b")), (Some(shared), Some(shared)));
-    assert_eq!(proxy("c"), Some("ssh -l %r c"));
+    assert_eq!(proxy("c"), Some("ssh -l me c"));
     assert_eq!(proxy("d"), None);
     assert_eq!(import.proxies.len(), 2);
 
@@ -315,7 +394,7 @@ fn known_hosts_without_a_config() {
         &format!(
             "# comment\n\na.example,[b.example]:2200,192.0.2.1 {key} me\r\n\
              |1|c2FsdA==|aGFzaA== {key}\n*.example,!x.example {key}\n\
-             @revoked c.example {key}\nd.example ssh-rsa {HOST_KEY}\n\
+             @cert-authority c.example {key}\nd.example ssh-rsa {HOST_KEY}\n\
              e.example\n[f.example]:0 {key}\n"
         ),
     );
@@ -330,6 +409,40 @@ fn known_hosts_without_a_config() {
     assert_eq!(import.known_hosts[0].key, key);
     assert_eq!(import.skipped.known_hosts, 4);
     assert_eq!(import.skipped.unreadable, 3);
+}
+
+#[test]
+fn revoked_and_excluded_hosts_are_not_trusted() {
+    let revoked = format!("ssh-ed25519 {HOST_KEY}");
+    let key = format!("ssh-ed25519 {}", HOST_KEY.replace("AIAAAA", "AIAAAB"));
+    assert_ne!(revoked, key);
+    let f = Fixture::new("").write(
+        "known_hosts",
+        &format!(
+            "a {revoked}\n@revoked other {revoked}\nb {revoked}\n\
+             ok,no,!no,[no]:23 {key}\nx.No,ok.yes,!*.nO {key}\n\
+             [c]:23,[d]:23,![c]:23 {key}\n[e]:22,!e {key}\n\
+             []:22,ok2 {key}\nf ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n"
+        ),
+    );
+    let import = f.read();
+    let known: Vec<_> = import
+        .known_hosts
+        .iter()
+        .map(|k| (&*k.address, k.port))
+        .collect();
+    let expected = [
+        ("ok", 22),
+        ("no", 23),
+        ("ok.yes", 22),
+        ("d", 23),
+        ("ok2", 22),
+    ];
+    assert_eq!(known, expected);
+    assert!(import.known_hosts.iter().all(|k| k.key == key));
+    // The empty address and the key without data.
+    assert_eq!(import.skipped.unreadable, 2);
+    assert_eq!(import.skipped.known_hosts, 11);
 }
 
 #[test]

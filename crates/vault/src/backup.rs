@@ -10,14 +10,17 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::Path;
 
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-use crate::crypto::{Kdf, SecretBuffer};
+use crate::crypto::{Kdf, Key, SecretBuffer};
 use crate::model::decode_id;
 use crate::{Error, Secret, Vault};
 
 const MAGIC: &[u8] = b"termirust backup";
 const VERSION: u8 = 1;
 const HEADER: usize = MAGIC.len() + 1 + Kdf::LEN;
+/// Type, id and length in front of a record.
+const RECORD_HEADER: usize = 1 + 16 + 4;
 /// Far more than any vault, and small enough to be kept in memory.
 const MAX_SIZE: usize = 256 * 1024 * 1024;
 
@@ -60,50 +63,73 @@ impl Vault {
         }
         let kdf = Kdf::new()?;
         let key = kdf.derive(password)?;
+        let records = self.collect(MAX_SIZE - HEADER - Key::OVERHEAD)?;
+        let header = [MAGIC, &[VERSION], &kdf.to_bytes()].concat();
+        let sealed = key.seal(&records, &header)?;
+        Ok(write_private(path, &[&header, &sealed])?)
+    }
+
+    /// All records in the format of the file, if they need at most `limit` bytes.
+    fn collect(&self, limit: usize) -> Result<Zeroizing<Vec<u8>>, BackupError> {
         let mut records = SecretBuffer::new();
-        self.for_each_encoded(|kind, id, data| {
+        let mut too_large = false;
+        let result = self.for_each_encoded(|kind, id, data| {
+            if records.len() + RECORD_HEADER + data.len() > limit {
+                too_large = true;
+                // Any error stops the loop.
+                return Err(Error::Damaged);
+            }
             let len = u32::try_from(data.len()).map_err(|_| Error::Damaged)?;
             records.push(&[kind]);
             records.push(id.as_bytes());
             records.push(&len.to_be_bytes());
             records.push(data);
             Ok(())
-        })?;
-        let records = records.into_inner();
-        let header = [MAGIC, &[VERSION], &kdf.to_bytes()].concat();
-        let sealed = key.seal(&records, &header)?;
-        if header.len() + sealed.len() > MAX_SIZE {
+        });
+        if too_large {
             return Err(BackupError::TooLarge);
         }
-        Ok(write_private(path, &[&header, &sealed])?)
+        result?;
+        Ok(records.into_inner())
     }
 
     /// Adds the records of a backup that the vault does not have. Records it has stay as they
     /// are, deleted ones come back. Either everything is added or nothing. Slow on purpose:
     /// call it off the UI thread.
     pub fn import(&self, password: &Secret, path: &Path) -> Result<Restored, BackupError> {
-        let mut file = Vec::new();
-        File::open(path)?
-            .take(MAX_SIZE as u64 + 1)
-            .read_to_end(&mut file)?;
-        if !file.starts_with(MAGIC) {
+        // Checked before opening as well, because opening a pipe could wait forever.
+        if !std::fs::metadata(path)?.is_file() {
             return Err(BackupError::NotABackup);
         }
-        if file.len() > MAX_SIZE {
+        let mut file = File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(BackupError::NotABackup);
+        }
+        if meta.len() > MAX_SIZE as u64 {
             return Err(BackupError::TooLarge);
         }
-        if file.get(MAGIC.len()).is_some_and(|&v| v > VERSION) {
-            return Err(BackupError::NewerFormat);
-        }
-        let (header, sealed) = file
-            .split_at_checked(HEADER)
-            .ok_or(BackupError::Unreadable)?;
-        let kdf = Kdf::from_bytes(&header[MAGIC.len() + 1..]).ok_or(BackupError::Unreadable)?;
+        let mut header = Vec::with_capacity(HEADER);
+        (&mut file).take(HEADER as u64).read_to_end(&mut header)?;
+        let rest = header.strip_prefix(MAGIC).ok_or(BackupError::NotABackup)?;
+        let kdf = match rest.split_first() {
+            Some((&VERSION, kdf)) => Kdf::from_bytes(kdf).ok_or(BackupError::Unreadable)?,
+            Some((&version, _)) if version > VERSION => return Err(BackupError::NewerFormat),
+            _ => return Err(BackupError::Unreadable),
+        };
+        // Refuses absurd settings, so this comes before reading the rest.
         let key = kdf.derive(password).map_err(|err| match err {
             Error::Damaged => BackupError::Unreadable,
             err => err.into(),
         })?;
-        let records = key.open(sealed, header).ok_or(BackupError::Unreadable)?;
+        let limit = MAX_SIZE - HEADER;
+        let mut sealed = Vec::new();
+        // The file could have grown in the meantime.
+        file.take(limit as u64 + 1).read_to_end(&mut sealed)?;
+        if sealed.len() > limit {
+            return Err(BackupError::TooLarge);
+        }
+        let records = key.open(&sealed, &header).ok_or(BackupError::Unreadable)?;
         // The data is authentic, so if it makes no sense, this version is too old for it.
         let records = split(&records).ok_or(BackupError::NewerFormat)?;
 
@@ -143,7 +169,8 @@ fn write_private(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     if path.file_name().is_none() {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let temporary = path.with_file_name(format!(".{}.tmp", Uuid::now_v7().simple()));
+    let folder = folder(path);
+    let temporary = folder.join(format!(".{}.tmp", Uuid::now_v7().simple()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // On Windows the folder decides who can read the file.
@@ -163,10 +190,18 @@ fn write_private(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     renamed?;
     // Makes the new name survive a power failure. The file is complete either way.
     #[cfg(unix)]
-    if let Some(dir) = path.parent().and_then(|dir| File::open(dir).ok()) {
+    if let Ok(dir) = File::open(folder) {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// The folder of a file. Can be opened even if `path` is only a name.
+fn folder(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
 }
 
 #[cfg(test)]
@@ -310,6 +345,39 @@ mod tests {
             import(b"SQLite format 3"),
             Err(BackupError::NotABackup)
         ));
+        let mut older = file.clone();
+        older[MAGIC.len()] = 0;
+        assert!(matches!(import(&older), Err(BackupError::Unreadable)));
+    }
+
+    #[test]
+    fn only_files_of_a_sane_size_are_read() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        let result = vault.import(&password(), f.dir.path());
+        assert!(matches!(result, Err(BackupError::NotABackup)));
+        let path = f.dir.path().join("backup");
+        let file = File::create(&path).expect("created");
+        file.set_len(MAX_SIZE as u64 + 1).expect("resized");
+        let result = vault.import(&password(), &path);
+        assert!(matches!(result, Err(BackupError::TooLarge)));
+    }
+
+    #[test]
+    fn collecting_stops_at_the_limit() {
+        let backup = Backup::new();
+        let vault = backup.from.unlocked();
+        let all = vault.collect(usize::MAX).expect("records");
+        assert_eq!(vault.collect(all.len()).expect("fits"), all);
+        let result = vault.collect(all.len() - 1);
+        assert!(matches!(result, Err(BackupError::TooLarge)));
+    }
+
+    #[test]
+    fn a_bare_name_is_in_the_current_folder() {
+        assert_eq!(folder(Path::new("backup")), Path::new("."));
+        assert_eq!(folder(Path::new("a/backup")), Path::new("a"));
+        assert_eq!(folder(Path::new("/backup")), Path::new("/"));
     }
 
     #[test]

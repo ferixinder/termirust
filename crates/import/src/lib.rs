@@ -47,12 +47,15 @@ pub struct Skipped {
     pub unreadable: usize,
     /// Hosts that only use Telnet.
     pub telnet_hosts: usize,
-    /// Hidden behind a hash, with wildcards or with a marker.
+    /// Hidden behind a hash, with wildcards, with a marker or revoked.
     pub known_hosts: usize,
     /// Sessions that use neither SSH nor Telnet, such as serial ones.
     pub other_protocols: usize,
     /// `Match` blocks of an OpenSSH config. Their settings are missing.
     pub match_blocks: usize,
+    /// Hosts behind a proxy or jump host that cannot be imported. Without it they would be
+    /// connected to directly.
+    pub unsupported_proxies: usize,
 }
 
 /// How many records an import added. The others existed already and were not changed.

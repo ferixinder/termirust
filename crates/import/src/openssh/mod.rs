@@ -12,13 +12,16 @@ use termirust_vault::{
 };
 
 use crate::common::{
-    KeyFiles, forward, known_host, parse_port, public_key, read_certificate, read_file, uuid,
+    KeyFiles, forward, is_plain, known_host, parse_port, public_key, read_certificate, read_file,
+    uuid, wildcard,
 };
 use crate::{Error, Import};
 use config::{Config, Directive, MAX_HOSTS, expand_home};
 
 const MAX_KNOWN_HOSTS_FILE: usize = 4 * 1024 * 1024;
 const MAX_KNOWN_HOSTS: usize = 50_000;
+/// Patterns such as `!host` in one line. Every name of the line is compared with all of them.
+const MAX_EXCLUDED: usize = 100;
 /// `Host *` can give every host the same forwards.
 const MAX_FORWARDS: usize = 100_000;
 const MAX_JUMPS: usize = 16;
@@ -63,6 +66,15 @@ pub fn read(config: &Path, known_hosts: &Path, home: &Path) -> Result<Import, Er
 }
 
 fn read_known_hosts(text: &str, out: &mut Import) -> Result<(), Error> {
+    // The host patterns of these lines are ignored: such a key is not trusted anywhere.
+    let revoked: HashSet<_> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next().filter(|marker| *marker == "@revoked")?;
+            fields.nth(2)
+        })
+        .collect();
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -73,12 +85,24 @@ fn read_known_hosts(text: &str, out: &mut Import) -> Result<(), Error> {
         }
         let mut fields = line.split_whitespace();
         let (names, kind, data) = (fields.next(), fields.next(), fields.next());
+        if data.is_some_and(|data| revoked.contains(data)) {
+            out.skipped.known_hosts += 1;
+            continue;
+        }
         let key = kind.zip(data);
         let key = key.and_then(|(kind, data)| public_key(kind, data));
         let (Some(names), Some(key)) = (names, key) else {
             out.skipped.unreadable += 1;
             continue;
         };
+        let excluded: Vec<_> = names
+            .split(',')
+            .filter_map(|name| name.strip_prefix('!'))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        if excluded.len() > MAX_EXCLUDED {
+            return Err(Error::TooLarge);
+        }
         for name in names.split(',').filter(|name| !name.is_empty()) {
             if name.contains(['|', '*', '?', '!']) {
                 out.skipped.known_hosts += 1;
@@ -91,10 +115,19 @@ fn read_known_hosts(text: &str, out: &mut Import) -> Result<(), Error> {
                     None => (rest, None),
                 },
             };
-            let Some(port) = port else {
+            let Some(port) = port.filter(|_| !address.is_empty()) else {
                 out.skipped.unreadable += 1;
                 continue;
             };
+            // What OpenSSH looks for when it connects to this address.
+            let mut full = address.to_ascii_lowercase();
+            if port != 22 {
+                full = format!("[{full}]:{port}");
+            }
+            if excluded.iter().any(|pattern| wildcard(pattern, &full)) {
+                out.skipped.known_hosts += 1;
+                continue;
+            }
             if out.known_hosts.len() >= MAX_KNOWN_HOSTS {
                 return Err(Error::TooLarge);
             }
@@ -127,7 +160,10 @@ impl Target {
         let (name, port) = match rest.strip_prefix('[') {
             Some(rest) => {
                 let (name, port) = rest.split_once(']')?;
-                (name, port.strip_prefix(':'))
+                match port {
+                    "" => (name, None),
+                    port => (name, Some(port.strip_prefix(':')?)),
+                }
             }
             // More than one colon is an IPv6 address.
             None => match rest.split_once(':') {
@@ -221,6 +257,21 @@ impl<'a> Resolved<'a> {
         expand(text, &tokens)
     }
 
+    /// The command that opens the connection. Tokens it cannot replace stay.
+    fn proxy_command(&self) -> Option<String> {
+        // Of these two OpenSSH only uses the one that comes first.
+        let command = self
+            .first(&["proxyjump", "proxycommand"])
+            .filter(|d| d.keyword == "proxycommand")
+            .map(|d| &*d.args[0])
+            .filter(|command| !command.eq_ignore_ascii_case("none"))?;
+        let mut command = replace_token(command, "%n", &self.name);
+        if let Some(user) = &self.user {
+            command = replace_token(&command, "%r", user);
+        }
+        Some(command)
+    }
+
     fn path(&self, text: &str, home: &Path) -> Option<PathBuf> {
         Some(home.join(expand_home(&self.expand(text, home)?, home)))
     }
@@ -251,8 +302,10 @@ struct Converter<'a> {
     /// All hosts to import. Jump hosts that are not listed get added on the way.
     targets: Vec<Target>,
     known: HashSet<Target>,
+    /// The jump hosts of every host that can be imported.
+    routes: HashMap<Target, Vec<Target>>,
     /// Remembers the results of the function with this name.
-    direct_jumps: HashMap<Target, Vec<Target>>,
+    direct_jumps: HashMap<Target, Option<Vec<Target>>>,
     proxies: HashSet<ProxyId>,
     /// Lines that could not be used. Each one counts once, however many hosts it applies to.
     bad: HashSet<usize>,
@@ -270,16 +323,23 @@ fn convert(config: &Config, home: &Path) -> Result<Import, Error> {
         home,
         out: Import::default(),
         keys: KeyFiles::default(),
-        known: targets.iter().cloned().collect(),
-        targets,
+        targets: Vec::new(),
+        known: HashSet::new(),
+        routes: HashMap::new(),
         direct_jumps: HashMap::new(),
         proxies: HashSet::new(),
         bad: HashSet::new(),
     };
+    converter.find_routes(&targets)?;
+    converter.targets = targets;
+    let routes = &converter.routes;
+    converter.targets.retain(|host| routes.contains_key(host));
+    converter.known = converter.targets.iter().cloned().collect();
+    let listed = converter.targets.len();
     let mut next = 0;
     while let Some(target) = converter.targets.get(next).cloned() {
         // OpenSSH opens no forwards on the way to another host.
-        let with_forwards = next < config.names.len();
+        let with_forwards = next < listed;
         converter.host(&target, with_forwards)?;
         next += 1;
     }
@@ -287,6 +347,7 @@ fn convert(config: &Config, home: &Path) -> Result<Import, Error> {
     out.keys = converter.keys.keys;
     out.skipped.unreadable = config.unreadable + converter.bad.len();
     out.skipped.match_blocks = config.match_blocks;
+    out.skipped.unsupported_proxies = config.names.len() - listed;
     Ok(out)
 }
 
@@ -303,6 +364,41 @@ impl Converter<'_> {
             self.bad.insert(directive.index);
         }
         value
+    }
+
+    /// Fills `routes` for these hosts and their jump hosts. Leaves out every host that has a
+    /// proxy or jumps that cannot be converted, and all hosts that jump through one of them.
+    fn find_routes(&mut self, listed: &[Target]) -> Result<(), Error> {
+        let mut targets = listed.to_vec();
+        let mut known: HashSet<_> = listed.iter().cloned().collect();
+        let mut used_by: HashMap<Target, Vec<Target>> = HashMap::new();
+        let mut unsupported = Vec::new();
+        let mut next = 0;
+        while let Some(target) = targets.get(next).cloned() {
+            next += 1;
+            let command = Resolved::new(self.config, &target).proxy_command();
+            let jumps = self.jumps(&target);
+            let Some(jumps) = jumps.filter(|_| command.is_none_or(|c| is_supported(&c))) else {
+                unsupported.push(target);
+                continue;
+            };
+            for jump in &jumps {
+                let users = used_by.entry(jump.clone()).or_default();
+                users.push(target.clone());
+                if known.insert(jump.clone()) {
+                    if targets.len() >= MAX_HOSTS {
+                        return Err(Error::TooLarge);
+                    }
+                    targets.push(jump.clone());
+                }
+            }
+            self.routes.insert(target, jumps);
+        }
+        while let Some(target) = unsupported.pop() {
+            self.routes.remove(&target);
+            unsupported.extend(used_by.remove(&target).into_iter().flatten());
+        }
+        Ok(())
     }
 
     fn host(&mut self, target: &Target, with_forwards: bool) -> Result<(), Error> {
@@ -335,12 +431,9 @@ impl Converter<'_> {
         });
         let environment = self.parse(resolved.first(&["setenv"]), |d| variables(&d.args));
         let proxy = self.proxy(&resolved);
-        let jumps = self.jumps(target);
+        let jumps = self.routes.get(target).cloned().unwrap_or_default();
         for jump in &jumps {
             if self.known.insert(jump.clone()) {
-                if self.targets.len() >= MAX_HOSTS {
-                    return Err(Error::TooLarge);
-                }
                 self.targets.push(jump.clone());
             }
         }
@@ -401,17 +494,7 @@ impl Converter<'_> {
     }
 
     fn proxy(&mut self, resolved: &Resolved) -> Option<ProxyId> {
-        // Of these two OpenSSH only uses the one that comes first.
-        let command = resolved
-            .first(&["proxyjump", "proxycommand"])
-            .filter(|d| d.keyword == "proxycommand")
-            .map(|d| &*d.args[0])
-            .filter(|command| !command.eq_ignore_ascii_case("none"))?;
-        // The vault knows `%h` and `%p` only.
-        let mut command = replace_token(command, "%n", &resolved.name);
-        if let Some(user) = &resolved.user {
-            command = replace_token(&command, "%r", user);
-        }
+        let command = resolved.proxy_command()?;
         let id = ProxyId::from_uuid(uuid("ssh proxy command", &[&command]));
         if self.proxies.insert(id) {
             self.out.proxies.push(Proxy {
@@ -429,39 +512,43 @@ impl Converter<'_> {
     }
 
     /// All hosts on the way, first hop first. OpenSSH also follows the jumps in the settings
-    /// of the first hop, while the vault wants a complete list.
-    fn jumps(&mut self, target: &Target) -> Vec<Target> {
-        let mut chain = self.direct_jumps(target);
-        chain.retain(|jump| jump != target);
-        let mut followed = HashSet::new();
-        while let Some(first) = chain.first().cloned()
-            && chain.len() < MAX_JUMPS
-            && followed.insert(first.clone())
-        {
-            let mut outer = self.direct_jumps(&first);
-            // `Host *` often applies to the jump hosts as well.
-            outer.retain(|jump| jump != target && !chain.contains(jump));
+    /// of the first hop, while the vault wants a complete list. Returns `None` if a hop cannot
+    /// be read, comes twice on the way or if there are too many.
+    fn jumps(&mut self, target: &Target) -> Option<Vec<Target>> {
+        let mut chain = self.direct_jumps(target)?;
+        let mut next = chain.first().cloned();
+        while let Some(first) = next {
+            if chain.len() > MAX_JUMPS || chain.contains(target) {
+                return None;
+            }
+            let mut outer = self.direct_jumps(&first)?;
+            if outer.iter().any(|jump| chain.contains(jump)) {
+                return None;
+            }
+            next = outer.first().cloned();
             outer.append(&mut chain);
             chain = outer;
         }
-        chain
+        Some(chain)
     }
 
-    /// The hosts of the `ProxyJump` line for a target.
-    fn direct_jumps(&mut self, target: &Target) -> Vec<Target> {
+    /// The hosts of the `ProxyJump` line for a target, or `None` if it cannot be used.
+    fn direct_jumps(&mut self, target: &Target) -> Option<Vec<Target>> {
         if let Some(jumps) = self.direct_jumps.get(target) {
             return jumps.clone();
         }
         let resolved = Resolved::new(self.config, target);
-        let home = self.home;
         let jump = resolved
             .first(&["proxyjump", "proxycommand"])
             .filter(|d| d.keyword == "proxyjump" && !d.args[0].eq_ignore_ascii_case("none"));
-        let jumps = self.parse(jump, |d| {
-            let list = resolved.expand(&d.args[0], home)?;
-            let jumps: Vec<_> = list.split(',').map(Target::parse).collect::<Option<_>>()?;
-            (jumps.len() <= MAX_JUMPS).then_some(jumps)
-        });
+        let jumps: Option<Vec<_>> = match jump.map(|d| &*d.args) {
+            None => Some(Vec::new()),
+            Some([list]) => resolved
+                .expand(list, self.home)
+                .and_then(|list| list.split(',').map(Target::parse).collect()),
+            // Such as a list with spaces.
+            Some(_) => None,
+        };
         // `user@host` is simply the listed host if that has the same user anyway.
         let simplify = |jump: Target| {
             let plain = Target {
@@ -480,7 +567,12 @@ impl Converter<'_> {
                 jump
             }
         };
-        let jumps: Vec<_> = jumps.into_iter().flatten().map(simplify).collect();
+        let mut jumps: Option<Vec<_>> =
+            jumps.map(|jumps| jumps.into_iter().map(simplify).collect());
+        // `Host *` often applies to the jump host as well.
+        if jumps.as_deref() == Some(std::slice::from_ref(target)) {
+            jumps = Some(Vec::new());
+        }
         self.direct_jumps.insert(target.clone(), jumps.clone());
         jumps
     }
@@ -519,11 +611,15 @@ fn variables(args: &[String]) -> Option<Vec<(String, String)>> {
     Some(variables)
 }
 
-/// Puts a value into a command. The token stays, and the command will be refused when it is
-/// used, if the value contains anything that could have a meaning for a shell.
+/// Whether the vault knows all tokens of a proxy command.
+fn is_supported(command: &str) -> bool {
+    !command.is_empty() && expand(command, &[('h', ""), ('p', "")]).is_some()
+}
+
+/// Puts a value into a command. The token stays, which makes the command unsupported, if the
+/// value contains anything that could have a meaning for a shell.
 fn replace_token(command: &str, token: &str, value: &str) -> String {
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-    if value.is_empty() || value.starts_with('-') || !value.chars().all(is_plain) {
+    if !is_plain(value) {
         return command.to_owned();
     }
     let mut out = String::with_capacity(command.len());

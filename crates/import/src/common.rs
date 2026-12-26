@@ -151,6 +151,12 @@ pub(crate) fn read_certificate(path: &Path) -> Option<String> {
         .then(|| line.to_owned())
 }
 
+/// Whether a value can be put into a command without having a meaning for a shell.
+pub(crate) fn is_plain(value: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    !value.is_empty() && !value.starts_with('-') && value.chars().all(is_plain)
+}
+
 /// Returns `type base64` if the data really is a key of that type.
 pub(crate) fn public_key(kind: &str, data: &str) -> Option<String> {
     // Enough for RSA with 16384 bits.
@@ -158,9 +164,24 @@ pub(crate) fn public_key(kind: &str, data: &str) -> Option<String> {
         return None;
     }
     let bytes = STANDARD.decode(data).ok()?;
+    let (name, mut rest) = split_field(&bytes)?;
+    if name != kind.as_bytes() || rest.is_empty() {
+        return None;
+    }
+    while !rest.is_empty() {
+        let (field, after) = split_field(rest)?;
+        if field.is_empty() {
+            return None;
+        }
+        rest = after;
+    }
+    Some(format!("{kind} {data}"))
+}
+
+/// Splits off a field that has its length in front.
+fn split_field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (len, rest) = bytes.split_first_chunk::<4>()?;
-    let inner = rest.get(..u32::from_be_bytes(*len) as usize)?;
-    (inner == kind.as_bytes()).then(|| format!("{kind} {data}"))
+    rest.split_at_checked(u32::from_be_bytes(*len) as usize)
 }
 
 pub(crate) fn known_host(address: &str, port: u16, key: String) -> KnownHost {
@@ -251,6 +272,24 @@ mod tests {
         }
         for (pattern, text) in [("", "a"), ("a?", "a"), ("*.example", "example"), ("a", "A")] {
             assert!(!wildcard(pattern, text), "{pattern} {text}");
+        }
+    }
+
+    #[test]
+    fn public_keys_need_their_data() {
+        use testing::HOST_KEY;
+        let kind = "ssh-ed25519";
+        assert!(public_key(kind, HOST_KEY).is_some());
+        assert!(public_key("ssh-rsa", HOST_KEY).is_none());
+        let key = STANDARD.decode(HOST_KEY).expect("base64");
+        let name = &key[..4 + kind.len()];
+        for bad in [
+            name.to_vec(),
+            [name, &[0; 4]].concat(),
+            key[..key.len() - 1].to_vec(),
+            [&*key, b"x"].concat(),
+        ] {
+            assert_eq!(public_key(kind, &STANDARD.encode(bad)), None);
         }
     }
 

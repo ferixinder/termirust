@@ -11,7 +11,9 @@ use termirust_vault::{
 };
 use zeroize::Zeroizing;
 
-use crate::common::{KeyFiles, forward, known_host, parse_port, read_certificate, read_file, uuid};
+use crate::common::{
+    KeyFiles, forward, is_plain, known_host, parse_port, read_certificate, read_file, uuid,
+};
 use crate::{Error, Import};
 
 const MAX_SESSIONS: usize = 10_000;
@@ -201,6 +203,16 @@ impl Session<'_> {
             out.skipped.unreadable += 1;
             return Ok(());
         }
+        let has_proxy = match self.text("ProxyMethod") {
+            // Very old versions had another setting, which is not converted.
+            "" => !matches!(self.text("ProxyType"), "" | "0"),
+            method => method != "0",
+        };
+        let proxy = if has_proxy { self.proxy() } else { None };
+        if has_proxy && proxy.is_none() {
+            out.skipped.unsupported_proxies += 1;
+            return Ok(());
+        }
         let id = HostId::from_uuid(uuid("putty host", &[self.name]));
 
         let mut key = None;
@@ -222,10 +234,6 @@ impl Session<'_> {
             password: None,
             key,
         });
-
-        let has_proxy = !matches!(self.text("ProxyMethod"), "" | "0");
-        let proxy = if has_proxy { self.proxy() } else { None };
-        out.skipped.unreadable += usize::from(has_proxy && proxy.is_none());
 
         for (listen, target) in pairs(self.text("PortForwardings")) {
             match self.forward(id, &listen, &target) {
@@ -295,27 +303,28 @@ impl Session<'_> {
         let password = self.values.get("ProxyPassword");
         let password = password.filter(|password| !password.is_empty());
         proxy.password = password.map(|password| Secret::new(password.as_str()));
-        (!proxy.address.is_empty()).then_some(proxy)
+        let is_valid = !proxy.address.is_empty() && !proxy.address.contains(char::is_whitespace);
+        is_valid.then_some(proxy)
     }
 
     /// Rewrites PuTTY's placeholders and escapes. Returns `None` for a command that needs the
-    /// password or special characters.
+    /// password, special characters or values that could have a meaning for a shell.
     fn proxy_command(&self) -> Option<String> {
         let mut rest = self.text("ProxyTelnetCommand");
         if rest.is_empty() {
             return None;
         }
-        let literal = |name| self.text(name).replace('%', "%%");
+        let plain = |name| Some(self.text(name)).filter(|value| is_plain(value));
         let known = [
-            ("%host", "%h".to_owned()),
-            ("%port", "%p".to_owned()),
-            ("%proxyhost", literal("ProxyHost")),
-            ("%proxyport", literal("ProxyPort")),
-            ("%user", literal("ProxyUsername")),
-            ("%%", "%%".to_owned()),
-            ("\\%", "%%".to_owned()),
-            ("\\\\", "\\".to_owned()),
-            ("%", "%%".to_owned()),
+            ("%host", Some("%h")),
+            ("%port", Some("%p")),
+            ("%proxyhost", plain("ProxyHost")),
+            ("%proxyport", plain("ProxyPort")),
+            ("%user", plain("ProxyUsername")),
+            ("%%", Some("%%")),
+            ("\\%", Some("%%")),
+            ("\\\\", Some("\\")),
+            ("%", Some("%%")),
         ];
         let unsupported = ["%pass", "\\n", "\\r", "\\t", "\\x"];
         let mut out = String::new();
@@ -329,7 +338,7 @@ impl Session<'_> {
             }
             let len = match known.iter().find(|(name, _)| starts_with(name)) {
                 Some((name, value)) => {
-                    out.push_str(value);
+                    out.push_str((*value)?);
                     name.len()
                 }
                 None => {
@@ -564,10 +573,13 @@ mod tests {
     #[test]
     fn proxies() {
         let proxy = |values: &[(&str, &str)]| {
-            let mut all = vec![("HostName", "a"), ("ProxyHost", "p%q"), ("ProxyPort", "3")];
+            let mut all = vec![("HostName", "a"), ("ProxyHost", "p.q"), ("ProxyPort", "3")];
             all.extend(values);
             let import = import(vec![session("a", &all)]);
-            assert_eq!(import.skipped.unreadable, 1 - import.proxies.len());
+            // Never a host without its proxy.
+            assert_eq!(import.hosts.len(), import.proxies.len());
+            assert_eq!(import.skipped.unsupported_proxies, 1 - import.hosts.len());
+            assert_eq!(import.skipped.unreadable, 0);
             import.proxies.into_iter().next()
         };
         let command = |command| {
@@ -575,15 +587,39 @@ mod tests {
             proxy(&values).map(|proxy| proxy.command)
         };
         let converted = command(r"C:\\nc.exe %host %PORT -x %proxyhost:%proxyport 5% ş%%");
-        let expected = r"C:\nc.exe %h %p -x p%%q:3 5%% ş%%";
+        let expected = r"C:\nc.exe %h %p -x p.q:3 5%% ş%%";
         assert_eq!(converted.as_deref(), Some(expected));
         assert_eq!(command("nc %pass"), None);
         assert_eq!(command(r"connect %host\n"), None);
         assert_eq!(command(""), None);
+        for unsafe_value in ["", "-x", "a b", "a;b", "$(a)", "%h", "a\"b", "a&b"] {
+            for (setting, token) in [
+                ("ProxyHost", "%proxyhost"),
+                ("ProxyPort", "%proxyport"),
+                ("ProxyUsername", "%USER"),
+            ] {
+                let command = format!("nc {token}");
+                let values = [
+                    ("ProxyMethod", "5"),
+                    ("ProxyTelnetCommand", &*command),
+                    (setting, unsafe_value),
+                ];
+                assert!(proxy(&values).is_none(), "{token} {unsafe_value}");
+            }
+        }
         let http = proxy(&[("ProxyMethod", "3")]).expect("proxy");
         assert_eq!(http.kind, ProxyKind::Http);
         for other in ["1", "4", "6", "x"] {
             assert!(proxy(&[("ProxyMethod", other)]).is_none());
+        }
+        assert!(proxy(&[("ProxyType", "1")]).is_none());
+        for (setting, wrong) in [
+            ("ProxyHost", ""),
+            ("ProxyHost", "a b"),
+            ("ProxyPort", "0"),
+            ("ProxyPort", "x"),
+        ] {
+            assert!(proxy(&[("ProxyMethod", "2"), (setting, wrong)]).is_none());
         }
     }
 
