@@ -54,6 +54,10 @@ impl Encoder {
 pub struct Decoder<'a>(&'a [u8]);
 
 impl<'a> Decoder<'a> {
+    pub fn remaining(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn new(input: &'a [u8], limit: usize) -> Result<Self> {
         if input.len() > limit {
             return Err(Error::Framing);

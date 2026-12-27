@@ -1,8 +1,12 @@
 //! Personal vault sync v1. See docs/SYNC.md.
 
+mod chain;
+mod content;
 mod keys;
 mod wire;
 
+pub use chain::{Action, Chain, EpochKey, Proposal, Roster, VerifiedBatch, VerifiedManifest};
+pub use content::Plaintext;
 pub use keys::{Bundle, Keys, Secret, hash};
 pub use wire::{Context, Decoder, Encoder, Endpoint, Id, MAX_COUNTER, Pin};
 
