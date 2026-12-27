@@ -972,6 +972,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn active_id(&self) -> Option<usize> {
+        self.active
+    }
+
+    #[cfg(test)]
     pub fn tab_ids(&self) -> Vec<usize> {
         self.tabs.iter().map(|tab| tab.id).collect()
     }
@@ -1255,15 +1260,20 @@ impl Workspace {
             .child(Icon::new(icon).small())
             .child(div().min_w_0().truncate().child(title))
             .child(
-                Button::new(("close", id))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .accessibility_label(t(Msg::TabClose, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(id, window, cx);
-                    })),
+                div()
+                    // Otherwise a small movement would drag the tab.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(("close", id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label(t(Msg::TabClose, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(id, window, cx);
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(Some(id), window, cx)))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1284,7 +1294,12 @@ impl Workspace {
                 })
                 .on_drop(cx.listener(
                     move |this, dragged: &DraggedTab, window, cx| {
-                        this.merge_tab(dragged.0, id, None, window, cx);
+                        if dragged.0 == id {
+                            // The pointer moved a little during a click.
+                            this.activate(Some(id), window, cx);
+                        } else {
+                            this.merge_tab(dragged.0, id, None, window, cx);
+                        }
                     },
                 ))
             })

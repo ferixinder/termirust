@@ -95,7 +95,9 @@ impl Render for Setup {
             .overflow_y_scroll()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && this.focus.is_focused(window) {
+                // A key still held from the page before does not count.
+                let is_enter = event.keystroke.key == "enter" && !event.is_held;
+                if is_enter && this.focus.is_focused(window) {
                     this.finish(cx);
                 }
             }))

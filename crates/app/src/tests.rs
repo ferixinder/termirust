@@ -58,6 +58,9 @@ struct Window {
 
 fn open(cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
+    // The check runs on a thread of its own, which most tests do not allow.
+    let settings = r#"{"disable_update_check": true}"#;
+    std::fs::write(dir.path().join("settings.json"), settings).expect("settings");
     open_in(dir, Arc::new(|| anyhow::bail!("offline")), cx)
 }
 
@@ -457,6 +460,33 @@ fn drag_tab(
     window.act(cx, |window, cx| {
         window.pointer_up(to, MouseButton::Left, cx)
     });
+}
+
+#[gpui_kit::test]
+fn a_click_that_moves_a_little_is_still_a_click(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.connect(host, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let shaky_click = |element: ElementId, cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| {
+            let from = window.find(element).bounds().center();
+            let to = from + point(px(3.), px(0.));
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+    };
+    let active = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).active_id());
+    assert_eq!(active(cx), Some(ids[1]));
+    shaky_click(("tab", ids[0]).into(), cx);
+    assert_eq!(active(cx), Some(ids[0]));
+    shaky_click(("close", ids[0]).into(), cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
 }
 
 #[gpui_kit::test]
@@ -1036,6 +1066,7 @@ fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
+    window.act(cx, |window, cx| window.key_down("enter", true, cx));
     let stored = || std::fs::read_to_string(path.join("settings.json")).expect("settings");
     assert!(stored().contains(r#""setup_pending": true"#));
 
