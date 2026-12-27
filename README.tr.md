@@ -124,8 +124,9 @@ Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
 çalıştırırsın. Ayarlardan kurana kadar kapalıdır.
 
 - Her şey bilgisayarından çıkmadan şifrelenir. Sunucu içeriği okuyamaz.
-- Parolalar ve özel anahtarlar yalnızca istersen eşitlenir.
-- Yeni bilgisayar bir kodla eklenir ve iki ekrandaki kısa kodu karşılaştırırsın.
+- Kapatmadığın sürece parolalar ve özel anahtarlar da eşitlenir.
+- Yeni bilgisayar sunucunun adresi, bir kullanıcı adı ve parolayla giriş yapar ve her şeyi hemen
+  alır. Başka bir bilgisayardan alınan kodla da eklenebilir.
 - Bir kayıt iki bilgisayarda birden değiştiyse hangisinin kalacağını sen seçersin.
 - Kaybolan bir bilgisayarı istediğin an çıkarabilirsin. Hiç bilgisayarın kalmazsa kurtarma kodu
   her şeyi geri getirir.

@@ -31,6 +31,7 @@ mod settings_page;
 mod setup;
 mod shortcuts;
 mod shortcuts_page;
+mod sign_in;
 mod store;
 mod sync;
 mod sync_page;

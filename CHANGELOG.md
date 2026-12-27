@@ -7,6 +7,9 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sign in on a new computer with the address of your server, a user name and a password. Hosts,
+  logins and passwords arrive at once, also at the first start. Set the password in the settings
+  of a connected computer. The server has to be updated first.
 - Select several entries in the side panel with Ctrl or Cmd and Shift, and delete them together.
 - A right click in the side panel opens a menu, for example to connect, edit or delete. A group
   can be deleted with everything inside it.

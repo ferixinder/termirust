@@ -9,11 +9,14 @@ use gpui::component::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_sync_client::{Choice, Conflict, Device, Draft, Fault, Kind, Problem, Value};
+use termirust_sync_client::{
+    Choice, Conflict, Device, Draft, Fault, Id, Kind, Problem, Status, Value,
+};
 
 use crate::form::{field, input, password, password_input, section, text, value};
 use crate::i18n::{i18n, t};
 use crate::recording::local_time;
+use crate::sign_in::{Outcome, Purpose, SignInForm};
 use crate::store::store;
 use crate::sync::{Command, Found, Pairing, Sync, error_text, news_text, send, sync};
 
@@ -37,16 +40,37 @@ struct Form {
 
 pub struct SyncPage {
     form: Option<Form>,
+    sign_in: Option<Entity<SignInForm>>,
     error: Option<SharedString>,
+    /// A computer that may know the password. Once it is gone, a new one is asked for.
+    leaving: Option<Id>,
     _sync: Subscription,
 }
 
 impl SyncPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             form: None,
+            sign_in: None,
             error: None,
-            _sync: cx.observe(&sync(cx), |_, _, cx| cx.notify()),
+            leaving: None,
+            _sync: cx.observe_in(&sync(cx), window, |this, _, window, cx| {
+                this.on_sync(window, cx);
+                cx.notify();
+            }),
+        }
+    }
+
+    fn on_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = sync(cx).read(cx);
+        let Some(status) = &state.status else {
+            self.leaving = None;
+            return;
+        };
+        let is_gone = |id: &mut Id| status.devices.iter().all(|device| device.id != *id);
+        let is_free = !state.busy && self.sign_in.is_none() && self.form.is_none();
+        if is_free && self.leaving.take_if(is_gone).is_some() {
+            self.open_sign_in(Purpose::AfterRemoval, window, cx);
         }
     }
 
@@ -67,6 +91,26 @@ impl SyncPage {
             secrets: true,
             draft: None,
         });
+        cx.notify();
+    }
+
+    fn open_sign_in(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let status = sync(cx).read(cx).status.as_ref();
+        let user = status.and_then(|status| status.signin.as_ref());
+        let user = user
+            .and_then(|signin| signin.name.clone())
+            .unwrap_or_default();
+        let form = cx.new(|cx| SignInForm::new(purpose, &user, window, cx));
+        cx.subscribe(&form, |this, form, _: &Outcome, cx| {
+            if this.sign_in.as_ref() == Some(&form) {
+                this.sign_in = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.form = None;
+        self.error = None;
+        self.sign_in = Some(form);
         cx.notify();
     }
 
@@ -110,7 +154,7 @@ impl SyncPage {
         }
     }
 
-    fn confirm(&mut self, cx: &mut Context<Self>) {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else { return };
         // Gone while it is being checked, so a second click does nothing.
         let Some(draft) = form.draft.take() else {
@@ -124,13 +168,14 @@ impl SyncPage {
                 Ok::<_, termirust_vault::Error>((draft, result))
             })
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((_, Ok(()))) => {
-                        this.form = None;
                         sync(cx).update(cx, |sync, cx| sync.set_up(cx));
+                        // The other computers come in with it.
+                        this.open_sign_in(Purpose::Set, window, cx);
                     }
                     Ok((draft, Err(err))) => {
                         if let Some(form) = &mut this.form {
@@ -195,7 +240,9 @@ impl SyncPage {
                             Button::new("sync-confirm")
                                 .primary()
                                 .label(t(Msg::SyncStart, cx))
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm(window, cx);
+                                })),
                         )
                         .child(cancel),
                 );
@@ -248,7 +295,14 @@ impl SyncPage {
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.begin(way, window, cx)))
         });
-        h_flex().flex_wrap().gap_2().children(ways)
+        let sign_in = Button::new("sync-sign-in")
+            .primary()
+            .label(t(Msg::SignIn, cx))
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_sign_in(Purpose::SignIn, window, cx);
+            }));
+        h_flex().flex_wrap().gap_2().child(sign_in).children(ways)
     }
 
     fn render_found(&self, found: Found, busy: bool, cx: &Context<Self>) -> Div {
@@ -361,6 +415,7 @@ impl SyncPage {
                 field(Msg::SyncSecrets, h_flex().gap_2().children(secrets), cx)
                     .child(small(t(Msg::SyncSecretsHint, cx), cx)),
             )
+            .child(self.render_password(status, state, cx))
             .child(field(
                 Msg::SyncDevices,
                 v_flex().gap_2().children(devices),
@@ -399,13 +454,67 @@ impl SyncPage {
                                 ask(
                                     Msg::SyncTurnOff,
                                     Msg::SyncTurnOffHint,
-                                    |cx| sync(cx).update(cx, |sync, cx| sync.turn_off(cx)),
+                                    |_, cx| sync(cx).update(cx, |sync, cx| sync.turn_off(cx)),
                                     window,
                                     cx,
                                 );
                             }),
                     ),
             )
+    }
+
+    /// About the user name and password for new computers.
+    fn render_password(&self, status: &Status, state: &Sync, cx: &Context<Self>) -> Div {
+        let text = match &status.signin {
+            Some(signin) => {
+                let name = signin.name.clone().unwrap_or_else(|| "?".into());
+                i18n(cx).text_with(Msg::SignInIsSet, "name", name).into()
+            }
+            None => t(Msg::SignInIsNot, cx),
+        };
+        let is_set = status.signin.is_some();
+        let label = match is_set {
+            true => Msg::SignInChange,
+            false => Msg::SignInSet,
+        };
+        let disabled = state.busy || state.problem.is_some();
+        let buttons = h_flex()
+            .gap_2()
+            .child(
+                Button::new("password-set")
+                    .outline()
+                    .label(t(label, cx))
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_sign_in(Purpose::Set, window, cx);
+                    })),
+            )
+            .when(is_set || status.is_signin_unfinished, |this| {
+                this.child(
+                    Button::new("password-off")
+                        .ghost()
+                        .label(t(Msg::SignInTurnOff, cx))
+                        .disabled(disabled)
+                        .on_click(|_, window, cx| {
+                            ask(
+                                Msg::SignInTurnOff,
+                                Msg::SignInTurnOffHint,
+                                |_, cx| send(Command::NoPassword, cx),
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+            });
+        field(Msg::SignInTitle, div().text_sm().child(text), cx)
+            .gap_2()
+            .when(status.is_signin_unfinished, |this| {
+                this.child(warning(t(Msg::SignInUnfinished, cx), cx))
+            })
+            .when(status.is_removing, |this| {
+                this.child(warning(t(Msg::SignInRemoving, cx), cx))
+            })
+            .child(buttons)
     }
 
     fn render_device(
@@ -420,6 +529,13 @@ impl SyncPage {
             name = format!("{name} · {}", t(Msg::SyncThisDevice, cx));
         }
         let id = device.id;
+        let is_signin = device.is_signin;
+        if is_signin {
+            name = format!("{} ({name})", t(Msg::SignInDevice, cx));
+        }
+        let signin = state.status.as_ref().and_then(|s| s.signin.as_ref());
+        let page = cx.entity().downgrade();
+        let has_password = signin.is_some() && !is_signin;
         card(cx).child(
             h_flex()
                 .gap_3()
@@ -440,10 +556,20 @@ impl SyncPage {
                             .label(t(Msg::SyncRemove, cx))
                             .disabled(state.busy)
                             .on_click(move |_, window, cx| {
+                                let page = page.clone();
+                                let (question, hint) = match is_signin {
+                                    true => (Msg::SignInTurnOff, Msg::SignInTurnOffHint),
+                                    false => (Msg::SyncRemoveQuestion, Msg::SyncRemoveHint),
+                                };
                                 ask(
-                                    Msg::SyncRemoveQuestion,
-                                    Msg::SyncRemoveHint,
-                                    move |cx| send(Command::Remove(vec![id]), cx),
+                                    question,
+                                    hint,
+                                    move |_, cx| {
+                                        send(Command::Remove(vec![id]), cx);
+                                        let _ = page.update(cx, |page, _| {
+                                            page.leaving = has_password.then_some(id);
+                                        });
+                                    },
                                     window,
                                     cx,
                                 );
@@ -454,7 +580,7 @@ impl SyncPage {
     }
 }
 
-fn small(text: SharedString, cx: &App) -> Div {
+pub fn small(text: SharedString, cx: &App) -> Div {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -465,7 +591,7 @@ fn warning(text: SharedString, cx: &App) -> Div {
     div().text_sm().text_color(cx.theme().warning).child(text)
 }
 
-fn card(cx: &App) -> Div {
+pub fn card(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .w_full()
@@ -493,7 +619,7 @@ fn code_box(code: String, cx: &App) -> Div {
 fn ask(
     title: Msg,
     hint: Msg,
-    then: impl Fn(&mut App) + Clone + 'static,
+    then: impl Fn(&mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -506,8 +632,8 @@ fn ask(
             .ok_variant(ButtonVariant::Danger)
             .cancel_text(t(Msg::Cancel, cx))
             .show_cancel(true)
-            .on_ok(move |_, _, cx| {
-                then(cx);
+            .on_ok(move |_, window, cx| {
+                then(window, cx);
                 true
             })
     });
@@ -533,7 +659,7 @@ fn render_problem(problem: &Problem, busy: bool, cx: &App) -> Div {
             ask(
                 Msg::SyncRepair,
                 Msg::SyncRepairHint,
-                |cx| send(Command::Repair, cx),
+                |_, cx| send(Command::Repair, cx),
                 window,
                 cx,
             );
@@ -546,7 +672,7 @@ fn render_problem(problem: &Problem, busy: bool, cx: &App) -> Div {
             ask(
                 Msg::SyncRemoveQuestion,
                 Msg::SyncRepairHint,
-                move |cx| send(Command::Remove(vec![id]), cx),
+                move |_, cx| send(Command::Remove(vec![id]), cx),
                 window,
                 cx,
             );
@@ -634,7 +760,7 @@ fn render_conflict(index: usize, conflict: &Conflict, cx: &App) -> Div {
         .child(h_flex().flex_wrap().gap_2().children(buttons))
 }
 
-fn render_pairing(pairing: &Pairing, cx: &App) -> Div {
+pub fn render_pairing(pairing: &Pairing, cx: &App) -> Div {
     let answer = |id: &'static str, label: Msg, matches: bool| {
         Button::new(id)
             .label(t(label, cx))
@@ -672,6 +798,15 @@ fn render_pairing(pairing: &Pairing, cx: &App) -> Div {
                         .child(cancel()),
                 )
         }
+        Pairing::Elsewhere(origin) => {
+            let text = i18n(cx).text_with(Msg::SignInElsewhere, "origin", origin.clone());
+            v_flex().gap_3().child(div().text_sm().child(text)).child(
+                h_flex()
+                    .gap_2()
+                    .child(answer("sign-in-go-on", Msg::Continue, true).primary())
+                    .child(cancel()),
+            )
+        }
         Pairing::Digits(digits) => v_flex()
             .gap_3()
             .child(div().text_sm().child(t(Msg::SyncDigitsHint, cx)))
@@ -700,12 +835,17 @@ impl Render for SyncPage {
         let error = self
             .error
             .clone()
-            .or_else(|| state.error.as_ref().map(|err| error_text(err, cx)));
+            .or_else(|| state.error.as_ref().map(|err| error_text(err, cx)))
+            // The form has a place of its own for it.
+            .filter(|_| self.sign_in.is_none());
         let busy = state.busy && state.pairing.is_none();
+        let sign_in = self.sign_in.clone();
         let found = state.found.filter(|_| !is_on);
         section(Msg::Sync, Some(Msg::SyncHint), cx)
             .child(if let Some(pairing) = &state.pairing {
                 render_pairing(pairing, cx)
+            } else if let Some(form) = &sign_in {
+                div().child(form.clone())
             } else if let Some(form) = &self.form {
                 self.render_form(form, cx)
             } else if let Some(found) = found {
@@ -715,7 +855,9 @@ impl Render for SyncPage {
             } else {
                 self.render_off(busy, cx)
             })
-            .when(busy, |this| this.child(h_flex().child(Spinner::new())))
+            .when(busy && sign_in.is_none(), |this| {
+                this.child(h_flex().child(Spinner::new()))
+            })
             .children(error.map(|error| {
                 div()
                     .id("sync-error")

@@ -48,6 +48,38 @@ Windows ve macOS'taki Docker Desktop, rootless Docker ve IPv6 çoğu zaman istem
 gizler. Bu durumda tüm istemciler aynı sınırları paylaşır ve bir yabancı bu sınırları
 doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan çalıştır.
 
+## Coolify ile
+
+**Docker Compose Empty** türünde bir kaynak oluştur ve bunu kendi adresinle yapıştır:
+
+```yaml
+services:
+  sync:
+    image: ghcr.io/ferixinder/termirust-sync:latest
+    restart: unless-stopped
+    environment:
+      TERMIRUST_SYNC_ORIGIN: https://sync.example.org:8443
+    ports:
+      - "8443:8443"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
+```
+
+- **Domains** alanını boş bırak. Bağlantıyı program kendisi şifreler ve port doğrudan ona
+  ulaşmalıdır. Alan adının yalnızca makineyi göstermesi yeterli.
+- Dışarıda başka bir port da olur, örneğin `"3423:8443"`. O zaman adreste de o port yazmalı. Portu
+  güvenlik duvarında aç.
+- Kapsayıcıda kabuk yok. Kurulum kodu için kapsayıcının değil sunucunun terminalini aç ve şunu
+  çalıştır:
+  `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
+- Güncellemek için **Pull latest images** ile **Redeploy** yap. Veriler birimde kalır.
+
 ## Docker olmadan
 
 0.1.0'dan sonraki sürümlerde Windows, macOS ve Linux için, ayar dosyasını da içeren bir
@@ -104,11 +136,19 @@ kullanıcının açabildiği bir yere koy.
 
 1. Her kişi için `enroll` çalıştır. Kod bir kez ve 15 dakika geçerlidir. Kodu alan kişi
    sunucunda hesap açabilir, bu yüzden kodu gizli bir yoldan ilet.
-2. termirust'ta ayarları aç, **Eşitlemeyi kur**'u seç ve kodu gir.
-3. Kurtarma kodunu sakla. Tüm bilgisayarlarını kaybedersen verilerine yalnızca onunla
-   ulaşabilirsin.
-4. Diğer bilgisayarlarda **Başka bir bilgisayara katıl**'ı seç. Gereken kodu ilk bilgisayardaki
-   **Bilgisayar ekle** verir. İki ekrandaki kısa kodu karşılaştır.
+2. termirust'ta ayarları aç, **Yeni sunucu kur**'u seç ve kodu gir.
+3. Kurtarma kodunu sakla. Tüm bilgisayarlarını kaybeder ve parolayı da bilmezsen verilerine
+   yalnızca onunla ulaşabilirsin.
+4. Bir kullanıcı adı ve parola belirle. Bunları sonra eşitlenen her bilgisayardan
+   değiştirebilirsin.
+5. Diğer bilgisayarlarda, ilk açılışta veya ayarlarda **Giriş yap**'ı seç. Sunucunun adresini
+   (örneğin `sync.example.org:8443`), kullanıcı adını ve parolayı gir. Her şey hemen gelir.
+
+Parola her şeyi açar ve sunucudaki verileri ele geçiren biri onu tahmin etmeyi deneyebilir. Bu
+yüzden parolayı termirust'a önerttir ve bir parola yöneticisinde sakla.
+
+Parola olmadan da **Kodla bağlan** ile bilgisayar ekleyebilirsin. Kodu bağlı bir bilgisayardaki
+**Bilgisayar ekle** verir. İki ekrandaki kısa kodu karşılaştır.
 
 ## Bakım
 
