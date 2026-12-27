@@ -108,7 +108,15 @@ impl Connection {
             let (writer, write) = async_channel::bounded(1);
             let (resize, sizes) = watch::channel(size);
             let closed = connection.0.link.closed.clone();
-            tokio::spawn(shell_task(channel, agent, read, write, sizes, exit, closed));
+            tokio::spawn(shell_task(
+                channel,
+                agent,
+                read,
+                Requests(write),
+                sizes,
+                exit,
+                closed,
+            ));
             let backend = Backend {
                 reader: Box::new(ShellReader {
                     reader,
@@ -310,11 +318,22 @@ struct WriteRequest {
     done: async_channel::Sender<()>,
 }
 
+struct Requests(async_channel::Receiver<WriteRequest>);
+
+// The writer keeps the queue alive. A request left in it would never be answered, and the
+// writer would wait forever.
+impl Drop for Requests {
+    fn drop(&mut self) {
+        self.0.close();
+        while self.0.try_recv().is_ok() {}
+    }
+}
+
 async fn shell_task(
     channel: ClientChannel,
     agent: Option<AgentAccess>,
     output: mpsc::Sender<Vec<u8>>,
-    input: async_channel::Receiver<WriteRequest>,
+    input: Requests,
     sizes: watch::Receiver<TermSize>,
     exit: oneshot::Sender<Option<u32>>,
     closed: watch::Receiver<Option<Error>>,
@@ -376,11 +395,8 @@ async fn shell_read(
     }
 }
 
-async fn shell_write(
-    write: &ChannelWriteHalf<client::Msg>,
-    requests: async_channel::Receiver<WriteRequest>,
-) {
-    while let Ok(request) = requests.recv().await {
+async fn shell_write(write: &ChannelWriteHalf<client::Msg>, requests: Requests) {
+    while let Ok(request) = requests.0.recv().await {
         if write.data_bytes(request.data).await.is_err() {
             return;
         }
@@ -455,5 +471,26 @@ impl Write for ShellWriter {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_during_the_end_of_a_session_does_not_wait_forever() {
+        let (sender, receiver) = async_channel::bounded(1);
+        let requests = Requests(receiver);
+        let queue = requests.0.clone();
+        let (result, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || result.send(ShellWriter(sender).write(b"late")));
+        while queue.is_empty() {
+            std::thread::yield_now();
+        }
+        drop(requests);
+        let answer = done.recv_timeout(std::time::Duration::from_secs(10));
+        let error = answer.expect("an answer").expect_err("a closed session");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }
