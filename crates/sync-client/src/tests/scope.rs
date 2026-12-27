@@ -584,3 +584,34 @@ fn a_login_entered_on_a_kept_host_stays_with_it() {
             .any(|it| Some(it.id) == login && it.password.is_some())
     );
 }
+
+#[test]
+fn a_login_of_several_hosts_stays_with_the_last_one() {
+    let mut account = Account::new(true);
+    let (mut a, mut b) = (Device::new(), Device::new());
+    let login = identity("");
+    a.put(&login);
+    let [one, two] = ["one", "two"].map(|label| {
+        let mut host = host(label);
+        host.settings.identity = Some(login.id);
+        a.put(&host);
+        host
+    });
+    a.sync(&mut account);
+    b.sync(&mut account);
+    a.keep(&[one.id.uuid()]);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.all::<Identity>().len(), 1);
+
+    a.keep(&[two.id.uuid()]);
+    // Before anything is sent, nothing refers to it any more.
+    for host in [&one, &two] {
+        a.vault.delete::<Host>(host.id.uuid()).expect("deleted");
+    }
+    assert_eq!(a.all::<Identity>().len(), 1);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert!(b.all::<Identity>().is_empty());
+    assert_eq!(count(&account), 0);
+}
