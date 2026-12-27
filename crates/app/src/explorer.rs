@@ -482,12 +482,15 @@ impl Explorer {
                 (is_here || matches!(item, Item::Group(_))).then_some(id)
             }
         });
-        // A host can be synced because others use it, while its forwards stay.
+        // A host can be synced because others use it, while its forwards stay. It is in both.
         let forwards = data(cx).forwards.iter();
         let forwards = forwards.filter(|forward| status.here.contains(&forward.id.uuid()));
         let partly: HashSet<Uuid> = forwards.map(|forward| forward.host.uuid()).collect();
-        let (here, synced) = ids.partition(|id| status.here.contains(id) || partly.contains(id));
-        [here, synced]
+        let ids: Vec<Uuid> = ids.collect();
+        let is_here = |id: &&Uuid| status.here.contains(id);
+        let here = ids.iter().filter(|id| is_here(id) || partly.contains(id));
+        let synced = ids.iter().filter(|id| !is_here(id));
+        [here.copied().collect(), synced.copied().collect()]
     }
 
     /// The menu for the selected entries, and for the section below that.
