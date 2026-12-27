@@ -1,6 +1,12 @@
+use opaque_ke::CipherSuite;
+use opaque_ke::generic_array::GenericArray;
+use opaque_ke::generic_array::typenum::U64;
+use opaque_ke::ksf::Ksf as _;
+use zeroize::Zeroizing;
+
 use super::{
-    Attempt, Locker, Password, RECORD, Registration, SEALED_LOCKER, SETUP, Setup, Stretch,
-    UserName, check_record,
+    Attempt, Locker, MAX_ANSWER, Password, Proven, RECORD, Random, Registration, SEALED_LOCKER,
+    SETUP, Setup, Suite, UserName, check_record,
 };
 use crate::{Context, Endpoint, Error, Id, Pin, Secret};
 
@@ -134,13 +140,71 @@ fn names_and_passwords_have_one_spelling() {
     assert!(Password::new(&"a".repeat(257)).is_err());
 }
 
-/// Every computer has to come to the same key, in this version and in all later ones.
+/// Every computer has to come to the same key, in this version and in all later ones. The
+/// values in here come from other implementations.
 #[test]
 fn the_password_is_stretched_as_agreed() {
-    let mut key = [0; 32];
-    Stretch::derive(b"termirust", &mut key).expect("derived");
-    assert_eq!(
-        hex::encode(key),
-        "756025edbc2646c5ba52cc0b104872e15d9e1b6832797c33bfb3582eca508ae7"
-    );
+    let stretch = <Suite as CipherSuite>::Ksf::default();
+    let input = GenericArray::<u8, U64>::from([7; 64]);
+    let key = stretch.hash(input).expect("stretched");
+    let expected = "8fe3a741443f436efb4f2a619f74a23b93ad1ceb3db178c0dac8e52a012e347f06a3dd94eaba9a60ca9ad14d753a84f4d226bc0bcd4f21e8dfaf456cf32f5563";
+    assert_eq!(hex::encode(key), expected);
+}
+
+const ANSWER: &str = "000000380000001468747470733a2f2f73796e632e6578616d706c650d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000012a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0cdbbb2348fe6f322026e0b8eea56d3fa7cd09a89bba910eee185e48254f034b52f656894368d7ab4a4d009127cf2c5458124d0c28b89c611133d16a91eb6ca8c08694b54c7e0e21102e06d0551b661786c5de707eaf3bba532cdcc850da8461e6be09d837c52ca6b5ca3757d4384daf4f62965db20c4d0a919b6444eda24197f135a9040a23066314f35ea875952d27ab8ef7e4e03e70ceba0b3aca0ec38c57289be6c6acb15f1373f6379fa4a807b455e4febdf70c681e47425530768079eee863e3f5686d70a4b2d31ce52a5cd6ced65bc22b9cfb16004f54e1a7bd7cc23bff141ac83c62c48c9c6f88f92b60b6611f1bb47f959c7ba3382bbf2a45dbe8ecbd23877c56581c20bb6898d19425629a885f37a5a59171be92967f7222ede82ee78f6b77d315e32ae8cecae54c46dcfc137496";
+
+fn proven() -> Proven {
+    Proven {
+        name: name("ferit"),
+        session: Zeroizing::new(vec![2; 64]),
+        export: Zeroizing::new(vec![1; 64]),
+    }
+}
+
+#[test]
+fn answers_and_lockers_are_laid_out_as_agreed() {
+    let answer = hex::decode(ANSWER).expect("hex");
+    let (endpoint, opened) = proven().open(&answer).expect("opened");
+    let expected = Endpoint::new("https://sync.example", [13; 32]).expect("endpoint");
+    assert_eq!(endpoint, expected);
+    let expected = locker();
+    assert_eq!(opened.context, expected.context);
+    assert_eq!(opened.genesis, expected.genesis);
+    assert_eq!(opened.pin, expected.pin);
+    assert_eq!(opened.device, expected.device);
+    assert_eq!(opened.signing.0, expected.signing.0);
+    assert_eq!(opened.wrapping.0, expected.wrapping.0);
+}
+
+#[test]
+fn messages_of_another_size_are_refused() {
+    let answer = hex::decode(ANSWER).expect("hex");
+    for wrong in [&[][..], &[0; 31], &[0; MAX_ANSWER + 1]] {
+        assert!(matches!(proven().open(wrong), Err(Error::Framing)));
+    }
+    assert!(matches!(
+        proven().open(&answer[..answer.len() - 1]),
+        Err(Error::Forbidden)
+    ));
+    let setup = Setup::generate().expect("setup");
+    let (name, password) = (name("ferit"), password("correct horse battery"));
+    for len in [0, 31, 33, 95, 97] {
+        let bytes = vec![1; len];
+        assert!(setup.register(&name, &bytes).is_err());
+        assert!(setup.login(&name, None, &bytes).is_err());
+        assert!(check_record(&bytes).is_err());
+        assert!(Setup::decode(&bytes).is_err());
+        let (attempt, _) = Attempt::start(&name, &password).expect("started");
+        assert!(attempt.finish(&bytes).is_err());
+        let (registration, _) = Registration::start(&name, &password).expect("started");
+        assert!(registration.finish(&bytes, &locker()).is_err());
+    }
+}
+
+#[test]
+fn nothing_leaves_that_was_made_without_randomness() {
+    let mut random = Random::default();
+    assert!(random.check(()).is_ok());
+    random.failed = true;
+    assert!(matches!(random.check(()), Err(Error::Random)));
 }

@@ -19,7 +19,7 @@ use opaque_ke::{
     Ristretto255, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup, TripleDh,
 };
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{Context, Decoder, Encoder, Endpoint, Error, Hash, Id, Pin, Result, Secret};
 
@@ -135,6 +135,13 @@ fn expand(key: &[u8], info: &[&[u8]]) -> Result<Zeroizing<[u8; 32]>> {
     Ok(out)
 }
 
+/// The library does not wipe the keys that it hands out.
+fn take(key: &mut [u8]) -> Zeroizing<Vec<u8>> {
+    let copy = Zeroizing::new(key.to_vec());
+    key.zeroize();
+    copy
+}
+
 /// In the one spelling that everything uses.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UserName(String);
@@ -185,7 +192,7 @@ impl Setup {
     }
 
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(self.0.serialize().to_vec())
+        take(&mut self.0.serialize())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -258,8 +265,8 @@ impl Pending {
             identifiers: Identifiers::default(),
         };
         let done = self.0.finish(proof, parameters);
-        let done = done.map_err(|_| Error::Forbidden)?;
-        let session = Zeroizing::new(done.session_key.to_vec());
+        let mut done = done.map_err(|_| Error::Forbidden)?;
+        let session = take(&mut done.session_key);
         exact(locker, SEALED_LOCKER)?;
         let mut answer = Encoder::new(MAX_ANSWER);
         answer.bytes(&endpoint.encode()?)?;
@@ -309,11 +316,11 @@ impl<'a> Registration<'a> {
         let response = RegistrationResponse::deserialize(response).map_err(|_| Error::Framing)?;
         let mut random = Random::default();
         let parameters = ClientRegistrationFinishParameters::new(self.name.identifiers(), None);
-        let done = self
+        let mut done = self
             .state
             .finish(&mut random, self.password.as_bytes(), response, parameters)
             .map_err(|_| Error::Unusable)?;
-        let export = Zeroizing::new(done.export_key.to_vec());
+        let export = take(&mut done.export_key);
         let record: RegistrationUpload<Suite> = done.message;
         let record = ServerRegistration::finish(record).serialize().to_vec();
         random.check((record, locker.seal(self.name, &export)?))
@@ -363,14 +370,14 @@ impl<'a> Attempt<'a> {
         let done = self
             .state
             .finish(&mut random, self.password.as_bytes(), response, parameters);
-        let done = done.map_err(|err| match err {
+        let mut done = done.map_err(|err| match err {
             opaque_ke::errors::ProtocolError::InvalidLoginError => Error::Forbidden,
             _ => Error::Unusable,
         })?;
         let proven = Proven {
             name: self.name.clone(),
-            session: Zeroizing::new(done.session_key.to_vec()),
-            export: Zeroizing::new(done.export_key.to_vec()),
+            session: take(&mut done.session_key),
+            export: take(&mut done.export_key),
         };
         random.check((proven, done.message.serialize().to_vec()))
     }
@@ -379,6 +386,9 @@ impl<'a> Attempt<'a> {
 impl Proven {
     /// Where the server is, and what the locker holds.
     pub fn open(self, answer: &[u8]) -> Result<(Endpoint, Locker)> {
+        if answer.len() > MAX_ANSWER {
+            return Err(Error::Framing);
+        }
         let start = answer.len().checked_sub(32).ok_or(Error::Framing)?;
         let (body, tag) = answer.split_at(start);
         let mac = mac(&self.session, body)?;
