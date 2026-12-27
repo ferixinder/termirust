@@ -111,6 +111,8 @@ pub struct Sync {
     pub too_large: usize,
     pub pairing: Option<Pairing>,
     pub found: Option<Found>,
+    /// Another computer removed this one, and nobody was told yet.
+    was_removed: bool,
     worker: Option<Worker>,
     settle: Option<Task<()>>,
     was_open: bool,
@@ -135,6 +137,7 @@ pub fn init(connect: Connect, cx: &mut App) {
         too_large: 0,
         pairing: None,
         found: None,
+        was_removed: false,
         worker: None,
         settle: None,
         was_open: false,
@@ -167,6 +170,7 @@ pub fn error_text(err: &Error, cx: &App) -> SharedString {
         Error::Busy { .. } => Msg::SyncErrorBusy,
         Error::Full => Msg::SyncErrorFull,
         Error::Removed => Msg::SyncErrorRemoved,
+        Error::Left => Msg::SyncErrorLeft,
         Error::Rollback => Msg::SyncErrorRollback,
         Error::WrongCode => Msg::SyncErrorCode,
         Error::Expired => Msg::SyncErrorExpired,
@@ -342,6 +346,7 @@ impl Sync {
                     // Without an account there is nothing to say about a round of its own.
                     Err(Error::Off) if !is_command => (),
                     Err(err) => {
+                        self.was_removed |= matches!(err, Error::Left);
                         self.error = Some(err);
                         self.is_answer = is_command;
                     }
@@ -420,6 +425,10 @@ fn is_command(command: &Command) -> bool {
 
 /// Tells about devices that came or went, wherever the user is.
 pub fn announce(told: &mut usize, window: &mut Window, cx: &mut App) {
+    if sync(cx).update(cx, |sync, _| std::mem::take(&mut sync.was_removed)) {
+        let text = t(Msg::SyncErrorLeft, cx);
+        window.push_notification(Notification::warning(text).autohide(false), cx);
+    }
     let news = sync(cx).read(cx).status.as_ref();
     let news = news.map_or(&[][..], |status| &status.news);
     let texts: Vec<_> = news.iter().skip(*told).map(|n| news_text(n, cx)).collect();

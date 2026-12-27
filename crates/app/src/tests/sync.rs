@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use termirust_sync_client::{Answer, Ask, Compare, Endpoint, Engine, Error, Transport, join};
+use termirust_sync_client::{
+    Answer, Ask, Compare, Endpoint, Engine, Error, Status, Transport, join,
+};
 use termirust_sync_server::{Relay, http};
 use termirust_vault::{Opened, Vault};
 
@@ -188,13 +190,20 @@ fn vault(dir: &tempfile::TempDir) -> Vault {
     }
 }
 
-#[gpui_kit::test]
-fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContext) {
-    let service = Service::start();
-    let window = open_with(&service, cx);
-    add_host("first", cx);
-    set_up(&window, &service, cx);
+fn devices(cx: &mut TestAppContext) -> usize {
+    cx.read(|cx| {
+        let status = &sync(cx).read(cx).status;
+        status.as_ref().map_or(0, |status| status.devices.len())
+    })
+}
 
+/// Adds a second computer with clicks.
+fn add_computer(
+    window: &Window,
+    service: &Service,
+    dir: &tempfile::TempDir,
+    cx: &mut TestAppContext,
+) -> Vault {
     window.click("sync-invite", cx);
     let mut code = None;
     window.wait("invitation", cx, |cx| {
@@ -205,8 +214,7 @@ fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContex
         });
         code.is_some()
     });
-    let dir = tempfile::tempdir().expect("temp dir");
-    let other = vault(&dir);
+    let other = vault(dir);
     let (tell, told) = std::sync::mpsc::channel();
     let joining = std::thread::spawn({
         let (other, mut wire) = (other.clone(), service.wire());
@@ -221,13 +229,45 @@ fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContex
     });
     window.click("sync-same", cx);
     joining.join().expect("no panic").expect("joined");
-    let devices = |cx: &mut TestAppContext| {
-        cx.read(|cx| {
-            let status = &sync(cx).read(cx).status;
-            status.as_ref().map_or(0, |status| status.devices.len())
-        })
-    };
     window.wait("second computer", cx, |cx| devices(cx) == 2);
+    other
+}
+
+#[gpui_kit::test]
+fn a_removed_computer_loses_the_synced_hosts(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let window = open_with(&service, cx);
+    add_host("first", cx);
+    set_up(&window, &service, cx);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let other = add_computer(&window, &service, &dir, cx);
+    let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
+    engine.sync().expect("synced");
+    let status = Status::read(&other).expect("read").expect("on");
+    let app = status.devices.iter().find(|device| !device.is_this);
+    engine
+        .remove(vec![app.expect("the app").id])
+        .expect("removed");
+
+    window.click("sync-now", cx);
+    window.wait_for_way(cx);
+    window.wait("empty list", cx, |cx| {
+        cx.read(|cx| data(cx).hosts.is_empty())
+    });
+    // It says why.
+    assert!(window.shows("sync-error", cx));
+    cx.read(|cx| assert!(matches!(sync(cx).read(cx).error, Some(Error::Left))));
+    assert_eq!(other.list::<Host>().expect("read").len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let window = open_with(&service, cx);
+    add_host("first", cx);
+    set_up(&window, &service, cx);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let other = add_computer(&window, &service, &dir, cx);
 
     // What the other one writes shows up here without a click on anything but "now".
     let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
@@ -255,7 +295,8 @@ fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContex
     window.click(("sync-remove", index.expect("the other")), cx);
     window.click("ok", cx);
     window.wait("removal", cx, |cx| devices(cx) == 1);
-    assert!(matches!(engine.sync(), Err(Error::Removed)));
+    assert!(matches!(engine.sync(), Err(Error::Left)));
+    assert!(other.list::<Host>().expect("read").is_empty());
 
     window.click("sync-off", cx);
     window.click("ok", cx);

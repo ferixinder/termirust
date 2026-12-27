@@ -125,6 +125,18 @@ impl Remote<'_> {
         Ok(())
     }
 
+    /// What the others signed after `head`, up to the removal of this device.
+    pub fn removal(&mut self, keys: &Keys, head: Hash) -> Result<Vec<u8>> {
+        let request = Login::sign_leave(self.context, &self.endpoint, keys, head)?.encode();
+        for _ in 0..PATIENCE {
+            match self.open_call(true, "removal", &request, relay::MAX_AFTER) {
+                Err(Error::Busy { wait }) => self.pause(wait)?,
+                result => return result,
+            }
+        }
+        self.open_call(true, "removal", &request, relay::MAX_AFTER)
+    }
+
     /// Logs in when needed. Every change of the devices ends all sessions.
     fn member_call(
         &mut self,

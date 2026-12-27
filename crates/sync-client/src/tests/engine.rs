@@ -492,7 +492,7 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     let lost = b.account().device;
     c.vault.put(&host("from c"));
     c.engine.remove(vec![lost]).expect("removed");
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     a.sync();
     let c_name = c.status().devices.into_iter().find(|d| d.is_this);
     assert!(
@@ -513,6 +513,66 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     Status::forget_news(&a.vault.vault).expect("forgotten");
     assert!(a.status().news.is_empty());
     assert_eq!(a.labels(), ["from c"]);
+}
+
+#[test]
+fn a_removed_device_deletes_what_the_account_has() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let login = identity("secret");
+    a.vault.put(&login);
+    a.vault.put(&host("shared"));
+    let mut b = add_device(&server, &mut a);
+    b.sync();
+    let theirs = b.vault.one::<Identity>().id;
+    rename(&b.vault, "changed there");
+    b.sync();
+    a.sync();
+    // Never sent, but it uses something that was.
+    let mut own = host("own");
+    own.settings.identity = Some(theirs);
+    b.vault.put(&own);
+    // Many pages of history, and more after the removal.
+    for count in 0..150 {
+        rename(&a.vault, &format!("name {count}"));
+        a.sync();
+    }
+    a.engine.remove(vec![b.account().device]).expect("removed");
+    a.vault.put(&host("later"));
+    a.sync();
+
+    // Nothing happens without the proof, whatever the server says.
+    b.trouble.lock().expect("lock").block = Some("/removal");
+    assert!(matches!(b.engine.sync(), Err(Error::Offline(_))));
+    assert_eq!(b.labels(), ["changed there", "own"]);
+
+    b.engine.take_changed();
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
+    assert!(b.engine.take_changed());
+    assert_eq!(b.labels(), ["own"]);
+    assert_eq!(b.vault.one::<Host>().settings.identity, None);
+    assert!(b.vault.all::<Identity>().is_empty());
+    assert!(Status::read(&b.vault.vault).expect("read").is_none());
+    assert!(matches!(b.engine.sync(), Err(Error::Off)));
+    assert_eq!(a.labels(), ["later", "name 149"]);
+}
+
+#[test]
+fn a_locked_account_deletes_nothing() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("precious"));
+    a.sync();
+    let id = a.account().context().account;
+    let mut relay = Relay::reopen(&server.path).expect("opened");
+    relay.disable(id).expect("disabled");
+    assert!(matches!(a.engine.sync(), Err(Error::Removed)));
+    assert_eq!(a.labels(), ["precious"]);
+    relay.enable(id).expect("enabled");
+    a.sync();
+    relay.delete(id).expect("deleted");
+    assert!(matches!(a.engine.sync(), Err(Error::Removed)));
+    assert_eq!(a.labels(), ["precious"]);
 }
 
 #[test]
@@ -697,7 +757,7 @@ fn a_removed_device_does_not_get_what_was_waiting() {
         (before.epoch + 1, 1)
     );
     assert_ne!(after.key.to_bytes(), key);
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     assert!(b.vault.all::<Identity>().is_empty());
 
     // Nor does anybody get a secret that was entered just before they were turned off.
@@ -728,7 +788,7 @@ fn what_was_meant_to_go_first_still_does_after_a_failure() {
     a.sync();
     assert_eq!(a.account().chain.pin().epoch, before.epoch + 1);
     assert_eq!(a.status().devices.len(), 1);
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     assert!(b.vault.all::<Identity>().is_empty());
 
     let mut c = add_device(&server, &mut a);

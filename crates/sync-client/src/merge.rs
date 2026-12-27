@@ -297,6 +297,33 @@ impl View<'_> {
 }
 
 impl Links {
+    /// Deletes everything that the account has. What only this computer knows stays, but it
+    /// cannot use the rest any more.
+    pub fn wipe(&mut self, writer: &Writer<'_>, state: &State) -> Result<()> {
+        let mut view = View::new(writer, self, state)?;
+        let known = view
+            .names
+            .iter()
+            .filter(|(id, _)| state.row(**id).is_some());
+        let known: Vec<_> = known.map(|(id, local)| (*id, *local)).collect();
+        for (id, local) in &known {
+            if let Some(record) = view.locals.remove(local) {
+                delete(writer, record.kind(), *local)?;
+            }
+            view.unlink(*id);
+        }
+        for record in view.locals.values_mut() {
+            let mut is_changed = false;
+            for (_, local) in &known {
+                is_changed |= record.forget(*local);
+            }
+            if is_changed {
+                record.put(writer)?;
+            }
+        }
+        view.repair(writer)
+    }
+
     /// Takes over what changed between two accepted states.
     pub fn pull(
         &mut self,

@@ -16,7 +16,7 @@ use crate::account::{
 use crate::join::{Attempt, Compare, compact};
 use crate::merge::{Preference, inner, outer};
 use crate::remote::{Remote, Transport, short_id};
-use crate::walk::{Fault, Known, Walk};
+use crate::walk::{Fault, Known, Walk, was_removed};
 use crate::{Choice, Conflict, Error, Result};
 
 /// After this much, a new snapshot replaces the batches.
@@ -181,7 +181,10 @@ impl<T: Transport> Engine<T> {
             changed: false,
         };
         run.remote.connect()?;
-        let result = work(&mut run);
+        let result = match work(&mut run) {
+            Err(Error::Removed) => Err(run.leave()?),
+            result => result,
+        };
         self.token = run.remote.token.take();
         self.broken = run.broken.take();
         self.changed |= run.changed;
@@ -305,6 +308,19 @@ impl Run<'_> {
             problem: self.broken.as_ref().map(|broken| broken.problem.clone()),
             too_large: self.too_large.clone(),
         }
+    }
+
+    /// After the server did not let this device in. Its word is not enough to delete anything.
+    fn leave(&mut self) -> Result<Error> {
+        if !was_removed(&mut self.remote, &self.keys, &self.account.chain)? {
+            return Ok(Error::Removed);
+        }
+        self.write(|w| {
+            load_links(w)?.wipe(w, &self.account.state)?;
+            Ok(w.delete_sync()?)
+        })?;
+        self.changed = true;
+        Ok(Error::Left)
     }
 
     /// Only while this account is in use: the user can turn syncing off at any time.

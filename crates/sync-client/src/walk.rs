@@ -79,6 +79,43 @@ pub(crate) struct Found {
     pub id: Hash,
 }
 
+/// Whether another device removed this one. The server alone cannot make that up: every
+/// step up to the removal is signed by a device that was listed before it. A recovery does
+/// not count, because it can go on from less than what is here.
+pub(crate) fn was_removed(remote: &mut Remote<'_>, keys: &Keys, from: &Chain) -> Result<bool> {
+    let mut chain = from.clone();
+    let mut size = 0;
+    loop {
+        let page = match remote.removal(keys, chain.pin().head) {
+            // A server that does not know the question, or has nothing to say.
+            Err(Error::Refused(_)) => return Ok(false),
+            page => page?,
+        };
+        size += page.len();
+        if size > MAX_HISTORY {
+            return Err(Content::Framing.into());
+        }
+        let objects = relay::decode_after(&page)?;
+        if objects.is_empty() {
+            return Ok(false);
+        }
+        for object in objects {
+            match object {
+                Object::Batch(bytes) => {
+                    chain.verify_batch(bytes)?;
+                }
+                Object::Manifest(bytes) => {
+                    let action = chain.verify_manifest(bytes)?.action();
+                    let roster = chain.roster().ok_or(Error::Rollback)?;
+                    if !roster.devices.contains(&keys.bundle()) {
+                        return Ok(action == Action::Remove);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Walk {
     /// The way has to lead through all of `seen`. When it starts at the very beginning, `genesis`
     /// is the first object.
