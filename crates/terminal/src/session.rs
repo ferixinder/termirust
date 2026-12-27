@@ -378,6 +378,59 @@ impl Session {
         }
     }
 
+    /// The visible logical line up to the cursor, only when safe to check echo.
+    pub fn prompt_prefix(&self) -> Option<String> {
+        use alacritty_terminal::term::cell::Flags;
+        let term = self.term.try_lock()?;
+        let grid = term.grid();
+        if grid.display_offset() != 0
+            || term.mode().contains(TermMode::ALT_SCREEN)
+            || !term.mode().contains(TermMode::SHOW_CURSOR)
+            || self.shared.held.lock().is_some()
+        {
+            return None;
+        }
+        let cursor = grid.cursor.point;
+        let mut start = cursor.line;
+        let last = term.last_column();
+        while start.0 > 0
+            && grid[alacritty_terminal::index::Line(start.0 - 1)][last]
+                .flags
+                .contains(Flags::WRAPLINE)
+        {
+            start.0 -= 1;
+            if (cursor.line.0 - start.0) as usize * term.columns() > 2048 {
+                return None;
+            }
+        }
+        let mut text = String::new();
+        for y in start.0..=cursor.line.0 {
+            let end = if y == cursor.line.0 {
+                cursor.column.0 + usize::from(grid.cursor.input_needs_wrap)
+            } else {
+                term.columns()
+            };
+            for x in 0..end {
+                let cell = &grid[alacritty_terminal::index::Line(y)][Column(x)];
+                if cell.flags.contains(Flags::HIDDEN) || text.len() > 4096 {
+                    return None;
+                }
+                if !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    text.push(cell.c);
+                    text.extend(cell.zerowidth().unwrap_or_default());
+                }
+            }
+        }
+        Some(text)
+    }
+
+    pub fn key_bytes(&self, key: &str, modifiers: Modifiers) -> Option<Vec<u8>> {
+        encode_key(key, modifiers, *self.term.lock().mode())
+    }
+
     /// Sends typed text.
     pub fn input(&self, text: &str) {
         self.send_user_input(text.as_bytes().to_vec());
@@ -385,8 +438,7 @@ impl Session {
 
     /// Sends a special key. Returns `false` when the key produces plain text instead.
     pub fn key(&self, key: &str, modifiers: Modifiers) -> bool {
-        let mode = *self.term.lock().mode();
-        let bytes = encode_key(key, modifiers, mode);
+        let bytes = self.key_bytes(key, modifiers);
         let handled = bytes.is_some();
         if let Some(bytes) = bytes {
             self.send_user_input(bytes);
@@ -644,6 +696,22 @@ mod tests {
             while self.events.recv_blocking().expect("session is alive") != SessionEvent::Wakeup {}
             self.session.frame()
         }
+    }
+
+    #[test]
+    fn completion_sees_only_visible_echo() {
+        let h = harness();
+        h.feed("1234567890123456789ağ界");
+        assert_eq!(
+            h.session.prompt_prefix().as_deref(),
+            Some("1234567890123456789ağ界")
+        );
+        h.feed("\x1b[8mhidden");
+        assert_eq!(h.session.prompt_prefix(), None);
+        h.feed("\x1b[0m\r\n$ ");
+        assert_eq!(h.session.prompt_prefix().as_deref(), Some("$ "));
+        h.feed("\x1b[?1049h");
+        assert_eq!(h.session.prompt_prefix(), None);
     }
 
     #[test]

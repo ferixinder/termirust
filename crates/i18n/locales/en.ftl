@@ -338,3 +338,12 @@ mosh-server = Cannot start mosh-server. Check that it is installed and a UTF-8 l
 mosh-socket = Could not start the Mosh UDP connection.
 mosh-silent = No reply from Mosh. Waiting for the connection to return…
 mosh-no-reply = No reply from Mosh. Check UDP access to the server.
+
+autocomplete = Autocomplete
+completion-hint = Suggest commands from encrypted history, snippets and built-ins. Only visibly echoed input is eligible. A command can still contain secrets.
+completion-focus = Ctrl+Shift+Space to focus · Tab to insert
+clear-history = Clear command history
+history-cleared = History cleared.
+from-history = History
+from-snippet = Snippet
+from-builtin = Built-in

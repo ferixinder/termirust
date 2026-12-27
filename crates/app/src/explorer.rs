@@ -691,7 +691,7 @@ fn with_headings(parts: [(SharedString, Vec<Row>); 2]) -> Vec<Row> {
 fn snippets(data: &Data, search: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut package = "";
-    for snippet in &data.snippets {
+    for snippet in data.snippets.iter() {
         let text = format!("{} {}", snippet.label, snippet.package).to_lowercase();
         if !text.contains(search) {
             continue;

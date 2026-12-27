@@ -11,6 +11,7 @@ use crate::theme::ThemeChoice;
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    pub disable_completion: bool,
     /// A language tag. `None` follows the system.
     pub language: Option<String>,
 }

@@ -457,7 +457,7 @@ impl Workspace {
         if pane.is_some_and(|terminals| terminals.focused.read(cx).can_break()) {
             entries.push((command(Msg::SendBreak, IconName::Cable), Choice::Break));
         }
-        for snippet in &data(cx).snippets {
+        for snippet in data(cx).snippets.iter() {
             let item = CommandItem::new()
                 .label(snippet.label.clone())
                 .icon(IconName::Braces)

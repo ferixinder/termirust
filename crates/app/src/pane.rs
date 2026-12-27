@@ -472,7 +472,7 @@ impl Pane {
     fn run(&mut self, started: Started, window: &mut Window, cx: &mut Context<Self>) {
         let (session, events) = started;
         let palette = terminal_palette(cx);
-        let view = cx.new(|cx| TerminalView::new(session, events, palette, cx));
+        let view = cx.new(|cx| TerminalView::new(session, events, palette, Some(self.source), cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             TerminalEvent::TitleChanged => cx.emit(PaneEvent::Changed),
             TerminalEvent::Typed(typed) => cx.emit(PaneEvent::Typed(typed.clone())),

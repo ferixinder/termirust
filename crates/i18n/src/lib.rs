@@ -76,6 +76,14 @@ macro_rules! messages {
 }
 
 messages! {
+    Autocomplete => "autocomplete",
+    CompletionHint => "completion-hint",
+    CompletionFocus => "completion-focus",
+    ClearHistory => "clear-history",
+    HistoryCleared => "history-cleared",
+    FromHistory => "from-history",
+    FromSnippet => "from-snippet",
+    FromBuiltin => "from-builtin",
     Mosh => "mosh",
     MoshHint => "mosh-hint",
     MoshRoute => "mosh-route",

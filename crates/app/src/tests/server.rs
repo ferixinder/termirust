@@ -22,10 +22,10 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
-        Self::with_mosh(0)
+        Self::configured(0, true)
     }
 
-    pub fn with_mosh(mosh_port: u16) -> Self {
+    pub fn configured(mosh_port: u16, echo: bool) -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let public = key.public_key().to_openssh().expect("public key");
@@ -47,6 +47,7 @@ impl Server {
                     typed: shared.clone(),
                     line: Vec::new(),
                     mosh_port,
+                    echo,
                 };
                 let config = config.clone();
                 tokio::spawn(async move {
@@ -70,6 +71,7 @@ impl Server {
 }
 
 struct Handler {
+    echo: bool,
     mosh_port: u16,
     typed: Arc<Mutex<Vec<u8>>>,
     /// The same for this connection only.
@@ -162,7 +164,9 @@ impl server::Handler for Handler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        session.data(id, data.to_vec())?;
+        if self.echo {
+            session.data(id, data.to_vec())?;
+        }
         self.typed.lock().expect("lock").extend(data);
         self.line.extend(data);
         if self.line.ends_with(b"exit\r") {

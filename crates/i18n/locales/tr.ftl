@@ -311,3 +311,12 @@ mosh-server = mosh-server başlatılamadı. Kurulu olduğunu ve UTF-8 yerel ayar
 mosh-socket = Mosh UDP bağlantısı başlatılamadı.
 mosh-silent = Mosh yanıt vermiyor. Bağlantının geri gelmesi bekleniyor…
 mosh-no-reply = Mosh yanıt vermedi. Sunucuya UDP erişimini kontrol et.
+
+autocomplete = Otomatik tamamlama
+completion-hint = Şifreli geçmişten, komut parçalarından ve yerleşik komutlardan öneriler gösterir. Yalnızca ekranda görünen girdiler kullanılır. Komutlar yine de gizli bilgiler içerebilir.
+completion-focus = Ctrl+Shift+Space ile odaklan · Tab ile ekle
+clear-history = Komut geçmişini temizle
+history-cleared = Geçmiş temizlendi.
+from-history = Geçmiş
+from-snippet = Komut parçası
+from-builtin = Yerleşik

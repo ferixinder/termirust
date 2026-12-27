@@ -10,7 +10,7 @@
 | **3. Optional** | AI assistance, cloud provider imports, live session sharing |
 | **Later** | Mobile |
 
-Phase 1C now includes serial, Telnet, Mosh, encrypted backups and all four import sources in the app.
+Phase 1C now includes serial, Telnet, Mosh, autocomplete, encrypted backups and all four import sources in the app.
 
 ## Principles
 

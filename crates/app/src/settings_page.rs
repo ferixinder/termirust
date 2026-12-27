@@ -115,6 +115,40 @@ impl SettingsPage {
         .detach();
     }
 
+    fn render_completion(&self, cx: &mut Context<Self>) -> Div {
+        let disabled = crate::settings::settings(cx).disable_completion;
+        let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
+            Button::new(("completion", usize::from(off)))
+                .outline()
+                .label(t(label, cx))
+                .selected(disabled == off)
+                .on_click(move |_, _, cx| {
+                    crate::settings::update(cx, |s| s.disable_completion = off);
+                    cx.refresh_windows();
+                })
+        });
+        let clear = Button::new("clear-history")
+            .ghost()
+            .label(t(Msg::ClearHistory, cx))
+            .on_click(cx.listener(|_, _, window, cx| {
+                let cleared = store(cx).update(cx, |store, cx| store.history(None, cx));
+                cx.spawn_in(window, async move |_, cx| {
+                    use gpui::component::{WindowExt as _, notification::Notification};
+                    let result = cleared.await;
+                    let _ = cx.update(|window, cx| {
+                        let note = match result {
+                            Ok(()) => Notification::success(t(Msg::HistoryCleared, cx)),
+                            Err(err) => Notification::error(vault_error(&err, cx)),
+                        };
+                        window.push_notification(note, cx);
+                    });
+                })
+                .detach();
+            }));
+        section(Msg::Autocomplete, Some(Msg::CompletionHint), cx)
+            .child(h_flex().flex_wrap().gap_2().children(toggles).child(clear))
+    }
+
     fn render_security(&self, cx: &mut Context<Self>) -> Div {
         let set = if self.has_password {
             Msg::PasswordChange
@@ -215,6 +249,7 @@ impl Render for SettingsPage {
                 .into_any_element(),
         ];
         if matches!(store(cx).read(cx).state, State::Open(_)) {
+            content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());
             content.push(self.backups.clone().into_any_element());
             let imports = [

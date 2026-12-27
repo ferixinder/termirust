@@ -98,6 +98,17 @@ which of them are active.
   run automatically after connecting.
 - Record sessions per host or group. Recording is off by default, and the logs are encrypted.
 
+### Local autocomplete
+
+When a command is visibly echoed, suggestions come from local history, single-line
+snippets and built-in commands. Click a suggestion or press Ctrl+Shift+Space to focus
+the list, then use the arrows and Tab or Enter to insert text. Press Escape to return
+to the shell. Insertion never submits a command. Without focus the shell keeps these keys.
+
+History is encrypted in the vault. In **Settings** you can clear it or turn autocomplete
+and recording off. A leading space keeps a command out of history. Avoid typing secrets
+on command lines. Echo checks and filtering cannot recognize every secret.
+
 ### Appearance and language
 
 Light, dark and system themes. The interface is available in English and Turkish.
@@ -115,7 +126,7 @@ Light, dark and system themes. The interface is available in English and Turkish
 
 ## What is planned
 
-- Autocomplete, workspace templates and custom shortcuts
+- Workspace templates and custom shortcuts
 - Windows Hello and Secure Enclave keys
 - Optional sync through a server you host yourself, with end-to-end encryption
 - Shared vaults with permissions
@@ -141,7 +152,7 @@ What this does not cover:
 - Without a master password, anyone who can use your system account can open the vault.
 - Someone who can change the vault file can delete entries or put back an older copy of it,
   but cannot read or forge entries without the key.
-- Theme and language are stored in a plain `settings.json`.
+- Theme, language and the autocomplete preference are stored in a plain `settings.json`.
 
 The details are in [`crates/vault`](crates/vault/src).
 
@@ -247,6 +258,7 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/terminal`](crates/terminal) | Terminal emulation and local shells, without any UI |
 | [`crates/vault`](crates/vault) | Encrypted storage, session logs and backups |
 | [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |
+| [`crates/complete`](crates/complete) | Local suggestions and command history |
 | [`crates/mosh`](crates/mosh) | Mosh over UDP |
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |

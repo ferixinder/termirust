@@ -100,6 +100,18 @@ olduğunu listede görürsün.
   bağlanınca kendiliğinden çalışsın.
 - Oturumları sunucu veya grup bazında kaydet. Kayıt başta kapalıdır, kayıtlar şifrelenir.
 
+### Yerel otomatik tamamlama
+
+Komut ekranda göründüğünde geçmişten, tek satırlık komut parçalarından ve yerleşik
+komutlardan öneriler gelir. Öneriye tıkla veya Ctrl+Shift+Space ile listeye odaklanıp
+ok tuşlarıyla seç ve Tab ya da Enter ile ekle. Escape ile kabuğa dön. Öneri eklemek
+komutu çalıştırmaz. Listeye odaklanmadığında bu tuşlar kabuğa gider.
+
+Geçmiş kasada şifreli tutulur. **Ayarlar** sayfasından geçmişi temizleyebilir veya
+otomatik tamamlamayı ve geçmiş kaydını kapatabilirsin. Başında boşluk olan komutlar
+kaydedilmez. Komut satırına gizli bilgi yazma. Ekran ve içerik denetimleri her gizli
+bilgiyi tanıyamaz.
+
 ### Görünüm ve dil
 
 Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılabilir.
@@ -117,7 +129,7 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 
 ## Planlananlar
 
-- Otomatik tamamlama, çalışma alanı şablonları ve özel kısayollar
+- Çalışma alanı şablonları ve özel kısayollar
 - Windows Hello ve Secure Enclave anahtarları
 - Kendi sunucunda barındırabileceğin, uçtan uca şifreli, isteğe bağlı eşitleme
 - Yetkilendirmeli ortak kasalar
@@ -145,7 +157,7 @@ Korumanın sınırları:
 - Ana parola yoksa sistemdeki kullanıcı hesabına erişebilen herkes kasayı açabilir.
 - Kasa dosyasını değiştirebilen biri kayıt silebilir veya dosyanın eski bir kopyasını geri
   koyabilir; ama anahtar olmadan kayıtları okuyamaz ve sahte kayıt üretemez.
-- Tema ve dil tercihi şifrelenmeden `settings.json` dosyasında durur.
+- Tema, dil ve otomatik tamamlama tercihi şifrelenmeden `settings.json` dosyasında durur.
 
 Ayrıntılar [`crates/vault`](crates/vault/src) içinde.
 
@@ -254,6 +266,7 @@ başlatıp durdurur.
 | [`crates/terminal`](crates/terminal) | Arayüzden bağımsız terminal öykünmesi ve yerel kabuklar |
 | [`crates/vault`](crates/vault) | Şifreli depolama, oturum kayıtları ve yedekler |
 | [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
+| [`crates/complete`](crates/complete) | Yerel öneriler ve komut geçmişi |
 | [`crates/mosh`](crates/mosh) | UDP üzerinden Mosh |
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |

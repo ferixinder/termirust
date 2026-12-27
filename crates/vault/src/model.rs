@@ -79,6 +79,13 @@ ids! {
     ForwardId for Forward = 7,
     SnippetId for Snippet = 8,
     LogId for SessionLog = 9,
+    HistoryId for CommandHistory = 10,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CommandHistory {
+    pub id: HistoryId,
+    pub entries: termirust_complete::History,
 }
 
 /// Connection settings of a host or a group. `None` means "inherit from the group above".

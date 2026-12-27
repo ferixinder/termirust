@@ -7,6 +7,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Echo-checked terminal suggestions and clearable encrypted command history.
 - Mosh sessions over direct SSH and UDP, with a warning during network outages.
 - Password-protected vault backups and restore without overwriting existing records.
 - SSH with passwords, keys, agents, jump hosts and proxies; Telnet and serial ports.

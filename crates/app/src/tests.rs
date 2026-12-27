@@ -663,7 +663,7 @@ fn mosh_retries_the_locale_then_uses_udp(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("UDP");
     socket.set_nonblocking(true).expect("nonblocking");
-    let server = Server::with_mosh(socket.local_addr().expect("port").port());
+    let server = Server::configured(socket.local_addr().expect("port").port(), true);
     let window = open(cx);
     let id = known_host(&server, cx, |_| {});
     let mut host = cx.read(|cx| data(cx).host(id).expect("host").clone());
@@ -677,4 +677,86 @@ fn mosh_retries_the_locale_then_uses_udp(cx: &mut TestAppContext) {
     let first = commands.find("LC_ALL=en_US.UTF-8").expect("first");
     let second = commands.find("LC_ALL=C.UTF-8").expect("retry");
     assert!(first < second);
+}
+
+#[gpui_kit::test]
+fn confirmed_history_is_encrypted_ordered_and_clearable(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let save = |command: &str, cx: &mut TestAppContext| {
+        let mut line = termirust_complete::Line::default();
+        line.input(command.as_bytes(), "$ ", false);
+        let echo = format!("$ {command}");
+        let entry = line.input(b"\r", &echo, false).expect("visible echo");
+        cx.update(|cx| {
+            store(cx)
+                .update(cx, |s, cx| s.history(Some((entry, [0; 16])), cx))
+                .detach();
+        });
+    };
+    save("git status --short", cx);
+    save("git diff", cx);
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(data(cx).history.len(), 2));
+    let bytes = std::fs::read(window.dir.path().join("vault.db")).expect("vault");
+    assert!(!bytes.windows(10).any(|w| w == b"git status"));
+    cx.update(|cx| {
+        store(cx).update(cx, |s, cx| s.history(None, cx)).detach();
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(data(cx).history.is_empty()));
+}
+
+#[gpui_kit::test]
+fn completion_inserts_without_submitting(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("git stat", cx);
+    window.wait_for("completion-menu", cx);
+    window.press("ctrl-shift-space", cx);
+    window.press("tab", cx);
+    window.wait("completed command", cx, |_| {
+        server.typed().contains("git status")
+    });
+    assert_eq!(server.typed(), "git status");
+    window.input(" ", cx);
+    window.wait_for("completion-menu", cx);
+    window.press("enter", cx);
+    window.wait("real enter", cx, |_| server.typed().ends_with('\r'));
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(data(cx).history.len(), 1));
+}
+
+#[gpui_kit::test]
+fn unconfirmed_input_stays_out_of_suggestions_and_history(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, false);
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("git stat", cx);
+    window.wait("hidden input", cx, |_| server.typed() == "git stat");
+    assert!(!window.shows("completion-menu", cx));
+    window.press("enter", cx);
+    window.wait("hidden enter", cx, |_| server.typed().ends_with('\r'));
+    cx.read(|cx| assert!(data(cx).history.is_empty()));
+}
+
+#[gpui_kit::test]
+fn passive_suggestions_leave_shell_keys_alone(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("git stat", cx);
+    window.wait_for("completion-menu", cx);
+    window.press("tab", cx);
+    window.press("up", cx);
+    window.wait("shell keys", cx, |_| server.typed().ends_with("\t\x1b[A"));
 }
