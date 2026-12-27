@@ -42,7 +42,14 @@ pub(crate) struct Walk {
     pub first: Option<Hash>,
     /// Whether somebody turned syncing of secrets on or off on the way.
     pub is_flipped: bool,
+    /// Whether the choice at the end has to differ from the one at the start.
+    is_odd: bool,
+    /// Whether nothing is known about the choice: at the beginning and after a recovery.
+    is_open: bool,
 }
+
+/// All that a server may keep of the signed history of an account, with some framing.
+const MAX_HISTORY: usize = 136 * 1024 * 1024;
 
 /// Where a device was before.
 pub(crate) struct Known<'a> {
@@ -73,13 +80,15 @@ pub(crate) struct Found {
 }
 
 impl Walk {
-    /// The way has to lead through `newest`.
+    /// The way has to lead through `newest`. When it starts at the very beginning, `genesis`
+    /// is the first object.
     pub fn new(
         remote: &mut Remote<'_>,
         keys: &Keys,
         from: &Chain,
         target: Pin,
         newest: Pin,
+        genesis: Option<Hash>,
     ) -> Result<Self> {
         let mut walk = Self {
             start: from.clone(),
@@ -87,10 +96,22 @@ impl Walk {
             end: from.clone(),
             first: None,
             is_flipped: false,
+            is_odd: false,
+            is_open: genesis.is_some(),
         };
+        let mut size = 0;
         let mut has_newest = newest == from.pin();
         while walk.end.pin() != target {
-            let page = remote.after(keys, walk.end.pin().head, target.head)?;
+            let pin = walk.end.pin();
+            // There is no way back from beyond the target.
+            if (pin.epoch, pin.sequence) >= (target.epoch, target.sequence) {
+                return Err(Error::Rollback);
+            }
+            let page = remote.after(keys, pin.head, target.head)?;
+            size += page.len();
+            if size > MAX_HISTORY {
+                return Err(Content::Framing.into());
+            }
             let objects = relay::decode_after(&page)?;
             if objects.is_empty() {
                 return Err(Error::Rollback);
@@ -100,7 +121,10 @@ impl Walk {
                     Object::Manifest(bytes) => {
                         let before = walk.end.clone();
                         let manifest = walk.end.verify_manifest(bytes)?;
-                        walk.is_flipped |= manifest.action() == Action::ChangePreference;
+                        let is_flip = manifest.action() == Action::ChangePreference;
+                        walk.is_flipped |= is_flip;
+                        walk.is_odd ^= is_flip;
+                        walk.is_open |= manifest.action() == Action::Recover;
                         walk.start = before;
                         walk.items.clear();
                         walk.items.push(Item::Manifest(bytes.to_vec()));
@@ -111,7 +135,11 @@ impl Walk {
                     }
                 }
                 let pin = walk.end.pin();
-                walk.first.get_or_insert(pin.head);
+                let first = *walk.first.get_or_insert(pin.head);
+                // Before anything more is taken from a server that made up an account.
+                if genesis.is_some_and(|genesis| genesis != first) {
+                    return Err(Error::Rollback);
+                }
                 has_newest |= pin == newest;
             }
         }
@@ -129,6 +157,7 @@ impl Walk {
             broken: None,
             stopped: None,
         };
+        let secrets = (!self.is_open).then(|| known.state.secrets() != self.is_odd);
         let count = self.items.len();
         for (index, item) in self.items.iter().enumerate() {
             let (author, result) = match item {
@@ -144,7 +173,8 @@ impl Walk {
                             Action::Create => next.rows().next().is_none(),
                             _ if known.accepts == manifest.pin().manifest => true,
                             _ if is_known => known.state.becomes(&next, action),
-                            _ => follows,
+                            // The signed history shows every change of this choice.
+                            _ => follows && secrets.is_none_or(|on| on == next.secrets()),
                         };
                         is_expected.then_some(next).ok_or(Fault::Differs)
                     };

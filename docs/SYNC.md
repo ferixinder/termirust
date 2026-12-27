@@ -130,7 +130,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   and all successors. Require any saved pin on that path. Without a
   recent pin, allow recovery after confirming **“The server could be showing an old
   vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
-  verify inclusion with the replacement device and wipe recovery material on exit.
+  verify inclusion with the replacement device and wipe recovery material on exit. Keep
+  the replacement keys and the exact request under local encryption before sending it. After
+  a lost reply send the same bytes, or log in with those keys if the history has moved on.
   If the current snapshot or R's envelope is unusable and no local state exists, warn,
   then sign action 4 with an empty snapshot. The old secrets flag is unreadable, so ask
   again and default to 0. Later pushes and imports follow the new flag. Data then comes
@@ -156,7 +158,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   remote edit changes what it was meant for: public material for a private key or
   passphrase, username for an identity password, kind, address, port, command or
   username for a proxy password. When such an edit meets a secret that only this device
-  has, it is a conflict. The comment of a public key does not count.
+  has, it is a conflict, and so is a deletion of its record. The comment of a public key
+  does not count.
   Old copies, offline clients and backups may retain secrets. Rotate if exposed.
   Turning on preserves rows then offers local secrets as ordinary edits from the
   initiating device. Other devices never auto-publish previously excluded values.
@@ -246,7 +249,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    - An unknown field or version pauses first. If the newest app still cannot read it,
      offer the same repair after an explicit warning that newer data will be dropped.
 5. Actions 2, 3 and 5 go out before pending edits, so that nobody who leaves can read them
-   and nothing that cannot be sent delays them. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
+   and nothing that cannot be sent delays them. Remember the wish to remove a device or to
+   turn secrets off before asking the server, and send no edits until it is done, also after
+   a failure or restart. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
    after verifying the signed ID in history. On 409 pull, check inclusion, reconcile
    and rebuild with new randomness. Treat proposed envelopes as disclosed even if
    the response was lost. Never reuse proposal keys or silently repeat an admission.
@@ -259,7 +264,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    never goes back in revision. At a fully known cut require byte-identical rows. For action 5
    from 1 to 0 instead require exactly the null fields and one revision step on affected
    rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
-   the last valid state. If a valid snapshot differs, pause and show
+   the last valid state. Across unknown cuts the flag must match the number of actions 5
+   on the signed path, unless there was a recovery. If a valid snapshot differs, pause and show
    the difference. The user either accepts it, with the lost edits kept as conflicts, or
    removes its signer with action 2 from the last valid state. This also resolves two honest
    devices that saw different content. Across pruned data clients trust the authorized

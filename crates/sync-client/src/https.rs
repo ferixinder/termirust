@@ -1,5 +1,5 @@
 //! Requests over TLS 1.3 to exactly one server.
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use crate::remote::{Answer, Ask, Transport};
 use crate::{Error, Result};
 
 /// Enough for the largest snapshot over a slow line.
-const LONGEST_ANSWER: Duration = Duration::from_secs(600);
+const LONGEST_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
 /// Connects to servers with a normal certificate or with the one from the setup code.
 #[derive(Default)]
@@ -79,12 +79,16 @@ impl Transport for Https {
         let mut rest = response.take(ask.limit as u64 + 1);
         // The time limit of the client only counts for each piece.
         let until = Instant::now() + LONGEST_ANSWER;
-        while (&mut rest)
-            .take(64 * 1024)
-            .read_to_end(&mut body)
-            .map_err(offline)?
-            > 0
-        {
+        let mut piece = Zeroizing::new(vec![0; 64 * 1024]);
+        loop {
+            // Only one read each time, so that a server that sends byte by byte is noticed.
+            let count = match rest.read(&mut piece) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => return Err(offline(err)),
+            };
+            body.extend_from_slice(&piece[..count]);
             if Instant::now() > until {
                 return Err(Error::Offline("the answer takes too long".into()));
             }
@@ -263,6 +267,43 @@ mod tests {
             let result = get(&server, host, fingerprint, 5);
             assert!(matches!(result, Err(Error::Offline(_))), "{host}");
         }
+    }
+
+    #[test]
+    fn a_server_cannot_answer_forever() {
+        let made = rcgen::generate_simple_self_signed(["localhost".to_owned()]).expect("made");
+        let certificate = made.cert.der().clone();
+        let parsed = webpki::EndEntityCert::try_from(&certificate).expect("parsed");
+        let fingerprint = hash(&parsed.subject_public_key_info());
+        let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).expect("key");
+        let config = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&[&version::TLS13])
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("config");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bound");
+        let port = listener.local_addr().expect("address").port();
+        thread::spawn(move || {
+            let connection = ServerConnection::new(Arc::new(config)).expect("connection");
+            let (stream, _) = listener.accept().expect("accepted");
+            let mut stream = StreamOwned::new(connection, stream);
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 X\r\nContent-Length: 1000\r\n\r\n");
+            // Ends when the client hangs up, or else after ten seconds.
+            for _ in 0..100 {
+                let sent = stream.write_all(b"x").and_then(|()| stream.flush());
+                if sent.is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let start = Instant::now();
+        let server = Server { port, fingerprint };
+        let result = get(&server, "localhost", fingerprint, 1000);
+        assert!(matches!(result, Err(Error::Offline(_))));
+        assert!(start.elapsed() < Duration::from_secs(8));
     }
 
     #[test]

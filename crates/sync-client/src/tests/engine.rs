@@ -102,6 +102,10 @@ impl Server {
 struct Trouble {
     /// Loses the answer to the next request whose path ends like this.
     lose: Option<&'static str>,
+    /// The next request whose path ends like this does not arrive.
+    block: Option<&'static str>,
+    /// The same, but it gets this answer.
+    fake: Option<(&'static str, Pin)>,
     /// What the server claims its head to be.
     head: Option<Pin>,
     /// How many reads the server allows until it wants a pause.
@@ -123,6 +127,18 @@ impl Transport for Wire {
 
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
         let mut trouble = self.trouble.lock().expect("lock");
+        if trouble.block.is_some_and(|end| ask.path.ends_with(end)) {
+            trouble.block = None;
+            return Err(Error::Offline("blocked".into()));
+        }
+        let fake = &mut trouble.fake;
+        if let Some((_, pin)) = fake.take_if(|(end, _)| ask.path.ends_with(*end)) {
+            return Ok(Answer {
+                status: 200,
+                retry_after: None,
+                body: pin.encode()?.to_vec(),
+            });
+        }
         if let Some(head) = trouble.head.filter(|_| ask.path.ends_with("/head")) {
             return Ok(Answer {
                 status: 200,
@@ -130,7 +146,8 @@ impl Transport for Wire {
                 body: head.encode()?.to_vec(),
             });
         }
-        if !ask.post && (ask.path.contains("/blob/") || ask.path.contains("/after/")) {
+        let reads = ["/blob/", "/after/", "/head"];
+        if !ask.post && reads.iter().any(|part| ask.path.contains(part)) {
             if trouble.reads == Some(0) {
                 return Ok(Answer {
                     status: 429,
@@ -223,6 +240,7 @@ impl Synced {
             context: account.context(),
             endpoint: account.endpoint.clone(),
             token: None,
+            until: None,
         };
         let upload = Upload {
             header: &proposal.header,
@@ -691,6 +709,150 @@ fn a_removed_device_does_not_get_what_was_waiting() {
     c.sync();
     assert_eq!(password(&c.vault).as_deref(), Some("new"));
     assert_eq!(password(&a.vault).as_deref(), Some("newer"));
+}
+
+#[test]
+fn what_was_meant_to_go_first_still_does_after_a_failure() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    a.sync();
+    let before = a.account().chain.pin();
+    a.vault.put(&identity("new"));
+    a.trouble.lock().expect("lock").block = Some("/epochs");
+    let lost = b.account().device;
+    let failed = a.engine.remove(vec![lost]);
+    assert!(matches!(failed, Err(Error::Offline(_))));
+    // An ordinary run, after a restart, must not send the password to b.
+    a.engine = Engine::new(a.vault.vault.clone(), a.wire.clone(), "computer");
+    a.sync();
+    assert_eq!(a.account().chain.pin().epoch, before.epoch + 1);
+    assert_eq!(a.status().devices.len(), 1);
+    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(b.vault.all::<Identity>().is_empty());
+
+    let mut c = add_device(&server, &mut a);
+    let mut mine = a.vault.one::<Identity>();
+    mine.password = Some(Secret::new("newer"));
+    a.vault.put(&mine);
+    a.trouble.lock().expect("lock").block = Some("/epochs");
+    assert!(a.engine.sync_secrets(false).is_err());
+    a.sync();
+    c.sync();
+    assert!(!c.status().secrets);
+    assert_eq!(password(&c.vault).as_deref(), Some("new"));
+    // Nobody can remove the computer they sit at, and trying blocks nothing.
+    assert!(a.engine.remove(vec![a.account().device]).is_err());
+    a.vault.put(&host("later"));
+    a.sync();
+    c.sync();
+    assert_eq!(c.labels(), ["later"]);
+}
+
+#[test]
+fn a_recovery_survives_a_lost_answer() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    a.vault.put(&host("precious"));
+    a.sync();
+    // Once with the same preview, once with the code entered again.
+    for is_same in [true, false] {
+        let mut new = server.device();
+        let vault = new.vault.vault.clone();
+        let mut recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+        new.lose("/epochs");
+        let lost = recovery.finish(&vault, &mut new.wire, true);
+        assert!(matches!(lost, Err(Error::Offline(_))));
+        assert!(matches!(new.engine.sync(), Err(Error::Off)));
+        if !is_same {
+            recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+        }
+        let repeated = recovery.finish(&vault, &mut new.wire, true);
+        repeated.expect("recovered");
+        // One for the first device, and one for each recovery.
+        let epoch = if is_same { 2 } else { 3 };
+        assert_eq!(new.account().chain.pin().epoch, epoch);
+        new.sync();
+        assert_eq!(new.labels(), ["precious"]);
+        assert_eq!(new.status().devices.len(), 1);
+    }
+}
+
+#[test]
+fn a_recovery_the_server_only_claims_is_not_believed() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    let mut new = server.device();
+    let vault = new.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let pin = a.account().chain.pin();
+    new.trouble.lock().expect("lock").fake = Some(("/epochs", pin));
+    let claimed = recovery.finish(&vault, &mut new.wire, true);
+    assert!(matches!(claimed, Err(Error::Rollback)));
+    assert!(matches!(new.engine.sync(), Err(Error::Off)));
+    a.sync();
+}
+
+#[test]
+fn recovering_into_the_same_vault_keeps_the_synced_passwords() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    a.vault.put(&identity("secret"));
+    a.sync();
+    let vault = a.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut a.wire, &code).expect("opened");
+    let finished = recovery.finish(&vault, &mut a.wire, true);
+    finished.expect("recovered");
+    a.sync();
+    let b = add_device(&server, &mut a);
+    assert_eq!(password(&b.vault).as_deref(), Some("secret"));
+}
+
+#[test]
+fn nobody_can_turn_on_syncing_of_secrets_unseen() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(false);
+    let mut b = add_device(&server, &mut a);
+    a.sync();
+    b.vault.put(&host("one"));
+    b.sync();
+    b.submit(true, |account| {
+        let roster = account.chain.roster().expect("a roster");
+        let on = account.state.with_secrets(true).expect("switched");
+        account
+            .chain
+            .propose_manifest(
+                Action::Compact,
+                &account.keys().expect("keys"),
+                roster.recovery,
+                &roster.devices,
+                &on.encode().expect("encoded"),
+            )
+            .expect("signed")
+    });
+    let problem = a.sync().problem.expect("a problem");
+    assert_eq!(problem.fault, Fault::Differs);
+    assert!(!a.status().secrets);
+}
+
+#[test]
+fn nothing_is_asked_after_the_time_is_up() {
+    let server = Server::start();
+    let (a, _) = server.first_device(true);
+    let account = a.account();
+    let mut wire = a.wire.clone();
+    let mut remote = Remote {
+        vault: &a.vault.vault,
+        transport: &mut wire,
+        context: account.context(),
+        endpoint: account.endpoint.clone(),
+        token: None,
+        until: Some(std::time::Instant::now()),
+    };
+    let keys = account.keys().expect("keys");
+    assert!(matches!(remote.head(&keys), Err(Error::Expired)));
+    remote.until = None;
+    remote.head(&keys).expect("answered");
 }
 
 #[test]

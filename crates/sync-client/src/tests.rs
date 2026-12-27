@@ -462,6 +462,50 @@ fn secrets_survive_being_turned_off_and_on_elsewhere() {
 }
 
 #[test]
+fn a_new_label_does_not_send_an_excluded_password() {
+    let (mut account, mut a, _) = pair(true);
+    a.put(&identity("excluded"));
+    a.sync(&mut account);
+    let before = account.0.len() - 1;
+    account.set_secrets(false);
+    account.set_secrets(true);
+    let mut mine = a.one::<Identity>();
+    mine.label = "renamed".into();
+    a.put(&mine);
+    let states = [&account.0[before], account.state()];
+    let links = &mut a.links;
+    a.vault
+        .try_write(|w| links.pull(w, states[0], states[1], Preference::Flipped))
+        .expect("pulled");
+    a.seen = account.0.len() - 1;
+    assert_eq!(a.push(&mut account), 1);
+    let mut values = account.state().rows().filter_map(|(_, row)| row.value());
+    assert!(values.all(|value| !value.clone().hide()));
+    assert_eq!(password(&a).as_deref(), Some("excluded"));
+}
+
+#[test]
+fn a_deletion_elsewhere_does_not_cost_a_secret_that_is_only_here() {
+    for (choice, count) in [(Choice::Mine, 1), (Choice::Both, 1), (Choice::Theirs, 0)] {
+        let (mut account, mut a, mut b) = pair(false);
+        a.put(&identity("only here"));
+        a.sync(&mut account);
+        b.sync(&mut account);
+        b.vault
+            .delete::<Identity>(b.one::<Identity>().id.uuid())
+            .expect("deleted");
+        b.sync(&mut account);
+        a.sync(&mut account);
+        assert_eq!(password(&a).as_deref(), Some("only here"));
+        a.resolve(&account, choice);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(a.all::<Identity>().len(), count);
+        assert_eq!(b.all::<Identity>().len(), count);
+    }
+}
+
+#[test]
 fn edits_elsewhere_do_not_cost_a_secret_that_is_only_here() {
     let (mut account, mut a, mut b) = pair(false);
     let key = SshKey {
@@ -531,6 +575,8 @@ fn a_proxy_in_use_does_not_vanish() {
         b.sync(&mut account);
         assert_eq!(b.all::<Proxy>().len(), count);
         assert_eq!(b.one::<Host>().settings.proxy.is_some(), count == 1);
+        // Here nothing points to what is gone either.
+        assert_eq!(a.one::<Host>().settings.proxy.is_some(), count == 1);
     }
 }
 

@@ -1,4 +1,6 @@
 //! What this device remembers about its account, inside the encrypted vault.
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{Row, State, Value};
 use termirust_sync_protocol::{
@@ -42,12 +44,25 @@ impl Device {
 /// Letters in the name of a device.
 pub(crate) const MAX_NAME: usize = 64;
 
+/// Not one of the invisible characters that could reorder or hide what stands next to a name.
+fn is_plain(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}')
+}
+
 pub(crate) fn name(state: &State, id: Id) -> String {
     match state.row(id).and_then(Row::value) {
         // Any device can send any name.
         Some(Value::Device(device)) => {
-            let letters = device.name.chars().filter(|c| !c.is_control());
-            letters.take(MAX_NAME).collect()
+            let letters = device.name.chars().filter(|c| is_plain(*c));
+            let name: String = letters.take(MAX_NAME).collect();
+            match name.trim() {
+                "" => short_id(id),
+                name => name.to_owned(),
+            }
         }
         _ => short_id(id),
     }
@@ -227,28 +242,95 @@ impl Outbox {
             return Ok(None);
         }
         let mut input = Decoder::new(&bytes.0, LIMIT)?;
-        let outbox = Self {
-            is_epoch: input.array()? == [1],
-            header: input.bytes(LIMIT)?.to_vec(),
-            blob: input.bytes(LIMIT)?.to_vec(),
-            content: Zeroizing::new(input.bytes(MAX_SNAPSHOT)?.to_vec()),
-        };
+        let outbox = Self::read(&mut input)?;
         input.finish()?;
         Ok(Some(outbox))
     }
 
-    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
-        let size = 16 + self.header.len() + self.blob.len() + self.content.len();
-        let mut out = Encoder::with_capacity(LIMIT, size);
+    fn read(input: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            is_epoch: input.array()? == [1],
+            header: input.bytes(LIMIT)?.to_vec(),
+            blob: input.bytes(LIMIT)?.to_vec(),
+            content: Zeroizing::new(input.bytes(MAX_SNAPSHOT)?.to_vec()),
+        })
+    }
+
+    fn size(&self) -> usize {
+        16 + self.header.len() + self.blob.len() + self.content.len()
+    }
+
+    fn write(&self, out: &mut Encoder) -> Result<()> {
         out.put(&[u8::from(self.is_epoch)])?;
         out.bytes(&self.header)?;
         out.bytes(&self.blob)?;
-        out.bytes(&self.content)?;
+        Ok(out.bytes(&self.content)?)
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        let mut out = Encoder::with_capacity(LIMIT, self.size());
+        self.write(&mut out)?;
         Bytes::put(writer, "outbox", &mut out.finish())
     }
 
     pub fn clear(writer: &Writer<'_>) -> Result<()> {
         Bytes::put(writer, "outbox", &mut Vec::new())
+    }
+}
+
+/// What the user wants before anything else is sent. Kept until it has happened: a device
+/// that should be gone could read whatever goes out before.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Wishes {
+    pub remove: BTreeSet<Uuid>,
+    pub without_secrets: bool,
+}
+
+impl Wishes {
+    pub fn load(writer: &Writer<'_>) -> Result<Self> {
+        Ok(writer.sync_part("wishes")?.unwrap_or_default())
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        Ok(writer.put_sync_part("wishes", self)?)
+    }
+}
+
+/// The device that replaces all others, kept before the server hears of it. Otherwise a lost
+/// answer could leave an account that nobody can open.
+pub(crate) struct Rescue {
+    pub genesis: Hash,
+    pub device: Id,
+    pub signing: Secret,
+    pub wrapping: Secret,
+    pub proposal: Outbox,
+}
+
+impl Rescue {
+    pub fn load(writer: &Writer<'_>) -> Result<Option<Self>> {
+        let Some(bytes) = writer.sync_part::<Bytes>("rescue")? else {
+            return Ok(None);
+        };
+        let mut input = Decoder::new(&bytes.0, LIMIT)?;
+        let rescue = Self {
+            genesis: input.array()?,
+            device: Id::new(input.array()?)?,
+            signing: Secret::decode(input.take(32)?)?,
+            wrapping: Secret::decode(input.take(32)?)?,
+            proposal: Outbox::read(&mut input)?,
+        };
+        input.finish()?;
+        Ok(Some(rescue))
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        let mut out = Encoder::with_capacity(LIMIT, 112 + self.proposal.size());
+        out.put(&self.genesis)?;
+        out.put(&self.device.bytes())?;
+        out.put(self.signing.0.as_ref())?;
+        out.put(self.wrapping.0.as_ref())?;
+        self.proposal.write(&mut out)?;
+        Bytes::put(writer, "rescue", &mut out.finish())
     }
 }
 

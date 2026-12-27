@@ -10,11 +10,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::account::{
-    Account, Device, MAX_NAME, News, Outbox, load_links, name, news, note_devices, save_links,
-    save_news,
+    Account, Device, MAX_NAME, News, Outbox, Wishes, load_links, name, news, note_devices,
+    save_links, save_news,
 };
 use crate::join::{Attempt, Compare, compact};
-use crate::merge::{Preference, inner};
+use crate::merge::{Preference, inner, outer};
 use crate::remote::{Remote, Transport, short_id};
 use crate::walk::{Fault, Known, Walk};
 use crate::{Choice, Conflict, Error, Result};
@@ -166,6 +166,7 @@ impl<T: Transport> Engine<T> {
                 context: account.context(),
                 endpoint: account.endpoint.clone(),
                 token: self.token.take(),
+                until: None,
             },
             account,
             broken: self.broken.take(),
@@ -205,12 +206,29 @@ impl<T: Transport> Engine<T> {
         self.change(Change::Compact)
     }
 
+    /// Until it has happened, also after a failure, nothing else is sent.
     pub fn remove(&mut self, devices: Vec<Id>) -> Result<Report> {
+        self.vault.try_write(|w| {
+            let account = Account::load(w)?.ok_or(Error::Off)?;
+            if devices.contains(&account.device) {
+                return Err(termirust_sync_protocol::Error::Forbidden.into());
+            }
+            let mut wishes = Wishes::load(w)?;
+            wishes.remove.extend(devices.iter().copied().map(outer));
+            wishes.save(w)
+        })?;
         self.change(Change::Remove(devices))
     }
 
-    /// Whether passwords and private keys are synced too.
+    /// Whether passwords and private keys are synced too. Until they are off, also after a
+    /// failure, nothing else is sent.
     pub fn sync_secrets(&mut self, secrets: bool) -> Result<Report> {
+        self.vault.try_write(|w| {
+            Account::load(w)?.ok_or(Error::Off)?;
+            let mut wishes = Wishes::load(w)?;
+            wishes.without_secrets = !secrets;
+            wishes.save(w)
+        })?;
         self.change(Change::Secrets(secrets))
     }
 
@@ -237,6 +255,7 @@ impl<T: Transport> Engine<T> {
             if run.broken.is_some() {
                 return Err(Error::Paused);
             }
+            run.remote.until = Some(attempt.end());
             let bundle = run.pair(ui, &attempt)?;
             // Never repeated: the user agreed to exactly this one.
             if run.change(&Change::Add(bundle))? {
@@ -306,11 +325,30 @@ impl Run<'_> {
     fn sync(&mut self) -> Result<()> {
         for _ in 0..ROUNDS {
             self.pull_all()?;
-            if self.broken.is_some() || !self.push()? {
+            if self.broken.is_some() {
+                return Ok(());
+            }
+            if self.fulfil_wishes()? && !self.push()? {
                 return Ok(());
             }
         }
         Err(Error::Busy { wait: 1 })
+    }
+
+    /// Returns `false` when something else came first.
+    fn fulfil_wishes(&mut self) -> Result<bool> {
+        let wishes = self.write(Wishes::load)?;
+        if wishes.remove.is_empty() && !wishes.without_secrets {
+            return Ok(true);
+        }
+        let ids = wishes.remove.iter().map(|id| inner(*id));
+        let ids = ids.collect::<Result<Vec<_>>>()?;
+        let is_done = self.change(&Change::Remove(ids))?
+            && (!wishes.without_secrets || self.change(&Change::Secrets(false))?);
+        if is_done {
+            self.write(|w| Wishes::default().save(w))?;
+        }
+        Ok(is_done)
     }
 
     fn finish_setup(&mut self) -> Result<()> {
@@ -341,7 +379,7 @@ impl Run<'_> {
 
     fn walk(&mut self, target: Pin) -> Result<Walk> {
         let (chain, newest) = (&self.account.chain, self.account.newest);
-        Walk::new(&mut self.remote, &self.keys, chain, target, newest)
+        Walk::new(&mut self.remote, &self.keys, chain, target, newest, None)
     }
 
     fn pull(&mut self) -> Result<()> {

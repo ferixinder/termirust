@@ -389,6 +389,30 @@ impl Local {
         }
     }
 
+    /// Stops using a record that is gone, except for groups and forwards, which are cleaned
+    /// up on their own. Returns whether anything changed.
+    pub(crate) fn forget(&mut self, gone: Uuid) -> bool {
+        let settings = match self {
+            Self::Host(host) => &mut host.settings,
+            Self::Group(group) => &mut group.settings,
+            Self::Identity(identity) => {
+                return identity.key.take_if(|id| id.uuid() == gone).is_some();
+            }
+            _ => return false,
+        };
+        let identity = &mut settings.identity;
+        let mut found = identity.take_if(|id| id.uuid() == gone).is_some();
+        found |= settings.proxy.take_if(|id| id.uuid() == gone).is_some();
+        let snippet = &mut settings.startup_snippet;
+        found |= snippet.take_if(|id| id.uuid() == gone).is_some();
+        if let Some(hosts) = &mut settings.jump_hosts {
+            let count = hosts.len();
+            hosts.retain(|id| id.uuid() != gone);
+            found |= hosts.len() != count;
+        }
+        found
+    }
+
     /// The same content as a record of its own.
     pub(crate) fn copy(&self) -> Self {
         let mut copy = self.clone();

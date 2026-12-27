@@ -1,6 +1,6 @@
 //! Calls to the relay, independent of how the bytes get there.
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use termirust_sync_protocol::relay::{self, Upload};
 use termirust_sync_protocol::{Context, Endpoint, Hash, Id, Keys, Login, Pin, Secret, Slot};
@@ -71,6 +71,8 @@ pub(crate) struct Remote<'a> {
     pub endpoint: Endpoint,
     /// Kept between runs, but never stored.
     pub token: Option<Secret>,
+    /// No request starts after this, for what the user agreed to only for a while.
+    pub until: Option<Instant>,
 }
 
 impl Remote<'_> {
@@ -80,7 +82,12 @@ impl Remote<'_> {
 
     fn call(&mut self, ask: Ask<'_>) -> Result<Vec<u8>> {
         let limit = ask.limit;
+        self.vault.check_open()?;
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(Error::Expired);
+        }
         let answer = self.transport.send(ask)?;
+        self.vault.check_open()?;
         match answer.status {
             200 | 201 | 204 if answer.body.len() <= limit => Ok(answer.body),
             200 | 201 | 204 => Err(termirust_sync_protocol::Error::Framing.into()),
@@ -190,13 +197,13 @@ impl Remote<'_> {
     }
 
     pub fn head(&mut self, keys: &Keys) -> Result<Pin> {
-        Ok(Pin::decode(&self.member_call(
-            keys,
-            false,
-            "head",
-            &[],
-            80,
-        )?)?)
+        let head = self.member_call(keys, false, "head", &[], 80)?;
+        Ok(Pin::decode(&head)?)
+    }
+
+    /// The same as a part of something long.
+    pub fn patient_head(&mut self, keys: &Keys) -> Result<Pin> {
+        Ok(Pin::decode(&self.read(keys, "head", 80)?)?)
     }
 
     pub fn after(&mut self, keys: &Keys, head: Hash, target: Hash) -> Result<Vec<u8>> {

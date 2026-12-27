@@ -78,6 +78,11 @@ fn value(state: &State, id: Id) -> Option<&Value> {
     state.row(id)?.value()
 }
 
+/// Identifies the secrets of a version of the account.
+fn secrets(value: &Value) -> Option<Hash> {
+    Local::from_wire(value.clone(), Uuid::nil(), None, &|_| None, false)?.secrets()
+}
+
 /// The vault next to the links, for one direction of work.
 struct View<'a> {
     links: &'a mut Links,
@@ -212,13 +217,22 @@ impl<'a> View<'a> {
 
 impl View<'_> {
     /// Whether taking `theirs` over would drop or replace a secret that only this device
-    /// has. That is up to the user.
-    fn costs_secret(&self, id: Id, theirs: &Value, keep: bool) -> bool {
+    /// has. That is up to the user. `before` is what the account had.
+    fn costs_secret(
+        &self,
+        id: Id,
+        before: Option<&Value>,
+        theirs: Option<&Value>,
+        keep: bool,
+    ) -> bool {
         let Some(old) = self.local(id) else {
             return false;
         };
         let Some(secrets) = old.secrets() else {
             return false;
+        };
+        let Some(theirs) = theirs else {
+            return before.and_then(self::secrets) != Some(secrets);
         };
         let next = Local::from_wire(theirs.clone(), Uuid::nil(), Some(old), &|_| None, keep);
         keep && next.is_some_and(|next| next.secrets() != Some(secrets))
@@ -252,10 +266,13 @@ impl Links {
             view.links.withheld.clear();
         } else if !was_on && preference != Preference::Chosen {
             for id in view.names.keys().copied().collect::<Vec<_>>() {
-                let secrets = view.local(id).and_then(Local::secrets);
-                // What the user entered while it was on is meant to be sent.
-                let is_new = old.secrets() && view.mine(id, true).as_ref() != value(old, id);
-                if let Some(secrets) = secrets.filter(|_| !is_new) {
+                let mine = view.local(id).and_then(Local::secrets);
+                // What the user entered while it was on is meant to be sent. Changes of
+                // anything but the secret say nothing about that.
+                let is_new = old.secrets() && mine != value(old, id).and_then(secrets);
+                // Where the account has one, leaving ours out would delete it there.
+                let is_there = value(new, id).and_then(secrets).is_some();
+                if let Some(secrets) = mine.filter(|_| !is_new && !is_there) {
                     view.links.withheld.insert(outer(id), secrets);
                 }
             }
@@ -322,7 +339,7 @@ impl Links {
                 || !was_on
                 || !had_secret
                 || view.links.withheld.contains_key(&outer(id));
-            let costs_secret = theirs.is_some_and(|theirs| view.costs_secret(id, theirs, keep));
+            let costs_secret = view.costs_secret(id, value(old, id), theirs, keep);
             // With a secret from elsewhere there is nothing left to keep to ourselves.
             if theirs.is_some_and(|value| value.clone().hide()) {
                 view.links.withheld.remove(&outer(id));
@@ -417,12 +434,21 @@ impl Links {
         let Some(row) = state.row(id) else {
             return Ok(());
         };
-        if choice == Choice::Mine {
+        let is_deleted = row.value().is_none();
+        if choice == Choice::Mine || (choice == Choice::Both && is_deleted) {
             // A deleted record cannot come back, but its content can under another id.
-            if row.value().is_none() {
+            if is_deleted {
                 view.unlink(id);
             }
             return view.repair(writer);
+        }
+        if is_deleted && let Some(gone) = view.names.get(&id).copied() {
+            // The others get these records without it too.
+            for local in view.locals.values_mut() {
+                if local.forget(gone) {
+                    local.put(writer)?;
+                }
+            }
         }
         if choice == Choice::Both
             && let Some(mine) = view.local(id)
