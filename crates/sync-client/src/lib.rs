@@ -7,16 +7,18 @@ mod https;
 mod join;
 mod merge;
 mod remote;
+mod signin;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
 pub use account::{Device, News};
-pub use engine::{Engine, Problem, Report, Status};
+pub use engine::{Engine, Problem, Report, SignedIn, Status};
 pub use https::Https;
 pub use join::{Compare, Draft, Recovery, join};
 pub use merge::{Batch, Choice, Conflict, Links};
+pub use signin::{SignIn, check_password, generate_password};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -55,6 +57,20 @@ pub enum Error {
     TooOften,
     #[error("a version in the conflict has changed in the meantime")]
     Changed,
+    #[error("this is not the address of a server")]
+    BadAddress,
+    #[error("a user name has 3 to 32 letters, digits, dots, hyphens or underscores")]
+    BadName,
+    #[error("the password is too easy to guess")]
+    WeakPassword,
+    #[error("the user name or the password is wrong")]
+    WrongPassword,
+    #[error("somebody else on this server has this user name")]
+    NameTaken,
+    #[error("the account has no room for another device")]
+    NoRoom,
+    #[error("the sync server is too old for this")]
+    OldServer,
 }
 
 pub use remote::{Answer, Ask, Transport};

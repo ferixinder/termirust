@@ -10,7 +10,8 @@ use crate::{
     hash,
 };
 
-const MAX_DEVICES: usize = 16;
+/// How many an account can have at the same time.
+pub const MAX_DEVICES: usize = 16;
 const ENVELOPE: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

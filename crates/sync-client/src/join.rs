@@ -91,7 +91,7 @@ pub(crate) struct NewDeviceKeys {
 }
 
 impl NewDeviceKeys {
-    fn generate() -> Result<Self> {
+    pub fn generate() -> Result<Self> {
         Ok(Self {
             id: Id::generate()?,
             signing: Secret::generate()?,
@@ -99,7 +99,7 @@ impl NewDeviceKeys {
         })
     }
 
-    fn keys(&self) -> Result<Keys> {
+    pub fn keys(&self) -> Result<Keys> {
         Ok(Keys::device(self.id, &self.signing, &self.wrapping)?)
     }
 
@@ -221,7 +221,7 @@ impl Draft {
 }
 
 /// Reads an account from its beginning.
-fn open(
+pub(crate) fn open(
     remote: &mut Remote<'_>,
     keys: &Keys,
     genesis: Hash,
@@ -242,7 +242,12 @@ fn open(
 }
 
 /// Starts using an account that already lists `device`.
-fn enter(remote: &mut Remote<'_>, device: NewDeviceKeys, genesis: Hash, newest: Pin) -> Result<()> {
+pub(crate) fn enter(
+    remote: &mut Remote<'_>,
+    device: NewDeviceKeys,
+    genesis: Hash,
+    newest: Pin,
+) -> Result<()> {
     let (end, taken) = open(remote, &device.keys()?, genesis, &[newest])?;
     let (Some(chain), Some(key)) = (taken.chain, taken.key) else {
         return Err(Content::Unusable.into());

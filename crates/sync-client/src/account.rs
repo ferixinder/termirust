@@ -12,7 +12,7 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::join::NewDeviceKeys;
-use crate::merge::outer;
+use crate::merge::{inner, outer};
 use crate::remote::short_id;
 use crate::{Links, Result};
 
@@ -364,6 +364,82 @@ impl Rescue {
         }
         self.proposal.write(&mut out)?;
         Bytes::put(writer, "rescue", &mut out.finish())
+    }
+}
+
+/// The keys of a device, as they are stored next to other things.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredKeys {
+    id: Uuid,
+    signing: Bytes,
+    wrapping: Bytes,
+}
+
+impl StoredKeys {
+    pub fn new(keys: &NewDeviceKeys) -> Self {
+        Self {
+            id: outer(keys.id),
+            signing: Bytes(keys.signing.0.to_vec()),
+            wrapping: Bytes(keys.wrapping.0.to_vec()),
+        }
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn read(&self) -> Result<NewDeviceKeys> {
+        Ok(NewDeviceKeys {
+            id: inner(self.id)?,
+            signing: Secret::decode(&self.signing.0)?,
+            wrapping: Secret::decode(&self.wrapping.0)?,
+        })
+    }
+}
+
+/// The password that opens this account on a new computer. See docs/SYNC.md.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct SignIns {
+    /// The user name and the sign-in device, as the server said last.
+    pub current: Option<(String, Uuid)>,
+    /// The sign-in device that this computer made.
+    pub mine: Option<Uuid>,
+    pub draft: Option<SignInDraft>,
+}
+
+/// A password that is being set. Its device may be listed already.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SignInDraft {
+    pub keys: StoredKeys,
+    /// The ones before, to be removed once the new password works.
+    pub replaces: BTreeSet<Uuid>,
+}
+
+impl SignIns {
+    pub fn load(writer: &Writer<'_>) -> Result<Self> {
+        Ok(writer.sync_part("signin")?.unwrap_or_default())
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        Ok(writer.put_sync_part("signin", self)?)
+    }
+}
+
+/// The keys of this computer while it signs in. Kept before the server hears of them, so
+/// that it is not added twice after a lost answer.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Guest {
+    pub genesis: Hash,
+    pub keys: StoredKeys,
+}
+
+impl Guest {
+    pub fn load(writer: &Writer<'_>) -> Result<Option<Self>> {
+        Ok(writer.sync_part("guest")?)
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        Ok(writer.put_sync_part("guest", self)?)
     }
 }
 

@@ -1,4 +1,6 @@
 //! Keeps the vault and the relay at the same point of the history.
+mod signin;
+
 use termirust_sync_protocol::pairing::Trusted;
 use termirust_sync_protocol::records::{self, Reference, State, decode_changes};
 use termirust_sync_protocol::relay::Upload;
@@ -10,7 +12,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::account::{
-    Account, Device, MAX_NAME, News, Outbox, Wishes, load_links, name, news, note_devices,
+    Account, Device, MAX_NAME, News, Outbox, SignIns, Wishes, load_links, name, news, note_devices,
     save_links, save_news,
 };
 use crate::join::{Attempt, Compare, compact};
@@ -54,6 +56,20 @@ pub struct Status {
     pub devices: Vec<Device>,
     pub news: Vec<News>,
     pub conflicts: Vec<Conflict>,
+    pub signin: Option<SignedIn>,
+    /// Setting a password was interrupted. It has to be set again or turned off.
+    pub is_signin_unfinished: bool,
+    /// Devices that should be gone are still there, such as the one of the password before.
+    pub is_removing: bool,
+}
+
+/// The password that opens the account on a new computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The user name. Only the server says so.
+    pub name: String,
+    /// It is listed like a computer, but it is none.
+    pub device: Id,
 }
 
 impl Status {
@@ -81,10 +97,20 @@ impl Status {
                     News::Removed(id) => News::Removed(named(id)?),
                 })
             });
+            let signins = SignIns::load(w)?;
+            let devices = account.devices();
+            let signin = signins.current.map(|(name, id)| {
+                let device = inner(id)?;
+                Ok::<_, Error>(SignedIn { name, device })
+            });
+            let signin = signin.transpose()?;
             Ok(Some(Self {
+                signin: signin.filter(|now| devices.iter().any(|d| d.id == now.device)),
+                is_signin_unfinished: signins.draft.is_some(),
+                is_removing: !Wishes::load(w)?.remove.is_empty(),
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
-                devices: account.devices(),
+                devices,
                 news: news.collect::<Result<_>>()?,
                 conflicts,
             }))
@@ -194,6 +220,7 @@ impl<T: Transport> Engine<T> {
     /// Takes over what others did and sends what changed here.
     pub fn sync(&mut self) -> Result<Report> {
         self.run(|run| {
+            run.resume_signin()?;
             run.sync()?;
             Ok(run.report())
         })
@@ -216,16 +243,20 @@ impl<T: Transport> Engine<T> {
         self.change(Change::Compact)
     }
 
-    /// Until it has happened, also after a failure, nothing else is sent.
+    /// Until it has happened, also after a failure, nothing else is sent. A password that
+    /// one of them may have set goes with them.
     pub fn remove(&mut self, devices: Vec<Id>) -> Result<Report> {
-        self.vault.try_write(|w| {
+        let devices = self.vault.try_write(|w| {
             let account = Account::load(w)?.ok_or(Error::Off)?;
             if devices.contains(&account.device) {
                 return Err(termirust_sync_protocol::Error::Forbidden.into());
             }
             let mut wishes = Wishes::load(w)?;
             wishes.remove.extend(devices.iter().copied().map(outer));
-            wishes.save(w)
+            wishes.remove.extend(signin::doubtful(w, &account)?);
+            wishes.save(w)?;
+            let ids = wishes.remove.iter().map(|id| inner(*id));
+            ids.collect::<Result<Vec<_>>>()
         })?;
         self.change(Change::Remove(devices))
     }
@@ -243,18 +274,7 @@ impl<T: Transport> Engine<T> {
     }
 
     fn change(&mut self, change: Change) -> Result<Report> {
-        self.run(|run| {
-            for _ in 0..3 {
-                // What is waiting here goes out afterwards. Before, a removed device could
-                // still read it, and a change that cannot be sent would keep it in.
-                run.pull_all()?;
-                if run.change(&change)? {
-                    run.sync()?;
-                    return Ok(run.report());
-                }
-            }
-            Err(Error::Busy { wait: 5 })
-        })
+        self.run(|run| run.enforce(&change))
     }
 
     /// Lets another computer in, after the user has compared the digits on both.
@@ -308,6 +328,19 @@ impl Run<'_> {
             problem: self.broken.as_ref().map(|broken| broken.problem.clone()),
             too_large: self.too_large.clone(),
         }
+    }
+
+    fn enforce(&mut self, change: &Change) -> Result<Report> {
+        for _ in 0..3 {
+            // What is waiting here goes out afterwards. Before, a removed device could
+            // still read it, and a change that cannot be sent would keep it in.
+            self.pull_all()?;
+            if self.change(change)? {
+                self.sync()?;
+                return Ok(self.report());
+            }
+        }
+        Err(Error::Busy { wait: 5 })
     }
 
     /// After the server did not let this device in. Its word is not enough to delete anything.
