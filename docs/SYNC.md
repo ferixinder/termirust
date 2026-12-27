@@ -207,7 +207,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 3. Validate every resulting graph after each atomic batch, snapshot, local merge and
    resolution. Check existence, type and same vault for group parents, host groups,
    inherited identities, keys, proxies, jump hosts, forwards' hosts and startup
-   snippets. Reject group and effective jump cycles including indirect self jumps.
+   snippets. Reject group cycles. Jump lists may repeat a host, since one inherited from
+   a group often names the bastion itself. The app passes each host once.
    For a broken overlay keep its edits in conflicts and use the last valid graph.
 4. Rebase unsent changes only on unchanged bases. Coalesce identical outcomes.
    Otherwise preserve both versions, including delete versus edit. Let the user

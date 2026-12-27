@@ -25,6 +25,14 @@ impl Encoder {
         }
     }
 
+    /// For secrets: growing would leave copies behind.
+    pub(crate) fn with_capacity(limit: usize, size: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(size.min(limit)),
+            limit,
+        }
+    }
+
     pub fn put(&mut self, bytes: &[u8]) -> Result<()> {
         if bytes.len() > self.limit - self.bytes.len() {
             return Err(Error::Framing);
@@ -57,6 +65,7 @@ impl Encoder {
     }
 }
 
+#[derive(Clone)]
 pub struct Decoder<'a>(&'a [u8]);
 
 impl<'a> Decoder<'a> {
