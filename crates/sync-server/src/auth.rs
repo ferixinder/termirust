@@ -71,6 +71,7 @@ impl Relay {
                 |r| r.get(0),
             )
             .optional()?;
+        // Force a durable commit on both paths without storing unlisted principals.
         if let Some(bytes) = pin {
             tx.execute(
                 "INSERT INTO challenges VALUES(?,?,?,?,?)",
@@ -82,6 +83,8 @@ impl Relay {
                     now.saturating_add(60)
                 ],
             )?;
+        } else if tx.execute("UPDATE config SET challenge_bit=1-challenge_bit", [])? != 1 {
+            return Err(Error::Unavailable);
         }
         tx.commit()?;
         Ok(challenge)
