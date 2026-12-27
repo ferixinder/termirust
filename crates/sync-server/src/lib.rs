@@ -6,6 +6,7 @@ mod auth;
 mod history;
 pub mod http;
 mod pairs;
+mod signin;
 
 #[cfg(test)]
 mod tests;
@@ -100,6 +101,8 @@ pub struct Relay {
     db: Connection,
     dummy: [u8; 80],
     pub account_limit: u32,
+    /// Something that was deleted is still in the log, see `scrub`.
+    has_remains: bool,
 }
 
 fn config(db: &Connection) -> Result<EndpointChange> {
@@ -135,6 +138,9 @@ fn clear_auth(db: &Connection, account: Id) -> Result<()> {
     Ok(())
 }
 
+/// How long to wait for another connection.
+const BUSY: Duration = Duration::from_secs(5);
+
 impl Relay {
     /// The supplied endpoint is used only when creating the database.
     pub fn open(path: impl AsRef<Path>, initial: Endpoint) -> Result<Self> {
@@ -149,7 +155,7 @@ impl Relay {
     pub fn is_empty(path: impl AsRef<Path>) -> Result<bool> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         Ok(version == 0)
     }
@@ -160,7 +166,7 @@ impl Relay {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let mut db = Connection::open_with_flags(path, flags)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;
                           PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
@@ -184,7 +190,7 @@ impl Relay {
                     params![Id::generate()?.bytes(), endpoint.encode()?],
                 )?;
             }
-            1 | 2 => {
+            1..=3 => {
                 config(&tx)?;
             }
             _ => return Err(Error::Unavailable),
@@ -194,7 +200,19 @@ impl Relay {
                 "CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires);
                  ALTER TABLE config ADD COLUMN challenge_bit INTEGER NOT NULL DEFAULT 0;",
             )?;
-            tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            // The name stays free when the account goes or its password is turned off.
+            tx.execute_batch(
+                "CREATE TABLE signins (
+                     account BLOB PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+                     name TEXT NOT NULL UNIQUE,
+                     device BLOB NOT NULL,
+                     record BLOB NOT NULL,
+                     locker BLOB NOT NULL
+                 ) STRICT;",
+            )?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
@@ -204,6 +222,7 @@ impl Relay {
             db,
             dummy,
             account_limit: 8,
+            has_remains: false,
         })
     }
 
@@ -245,8 +264,8 @@ impl Relay {
     }
 
     /// Writes a consistent copy while others keep using the database. Nobody is logged in
-    /// or halfway through anything there.
-    pub fn backup(&self, to: impl AsRef<Path>) -> Result<()> {
+    /// or halfway through anything there. Returns whether the copy has passwords.
+    pub fn backup(&self, to: impl AsRef<Path>) -> Result<bool> {
         let to = to.as_ref();
         let name = to.to_str().ok_or(Error::Invalid)?;
         self.db.execute("VACUUM INTO ?", [name])?;
@@ -256,7 +275,7 @@ impl Relay {
              DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots;
              DELETE FROM enrollments; COMMIT;",
         )?;
-        Ok(())
+        signin::exist(&copy)
     }
 
     pub fn disable(&mut self, account: Id) -> Result<()> {
@@ -292,6 +311,14 @@ impl Relay {
             == 0
         {
             return Err(Error::Missing);
+        }
+        // This is the admin at a terminal, who can wait for those that still read.
+        for _ in 0..50 {
+            self.scrub();
+            if !self.has_remains {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
     }

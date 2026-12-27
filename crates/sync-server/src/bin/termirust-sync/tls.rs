@@ -97,22 +97,27 @@ fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
     );
     if is_missing || use_key == UseKey::Replace {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-        // Complete or not there at all, also when the power fails.
-        let draft = path.with_extension("new");
-        if draft.try_exists().with_context(at)? {
-            std::fs::remove_file(&draft).with_context(at)?;
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&draft).with_context(at)?;
-        file.write_all(&key.serialize_der()).with_context(at)?;
-        file.sync_all().with_context(at)?;
-        drop(file);
-        std::fs::rename(&draft, path).with_context(at)?;
+        write_secret(path, &key.serialize_der())?;
     }
     load(path)
+}
+
+/// For the owner only. Complete or not there at all, also when the power fails.
+pub fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
+    let at = || path.display().to_string();
+    let draft = path.with_extension("new");
+    if draft.try_exists().with_context(at)? {
+        std::fs::remove_file(&draft).with_context(at)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&draft).with_context(at)?;
+    file.write_all(bytes).with_context(at)?;
+    file.sync_all().with_context(at)?;
+    drop(file);
+    std::fs::rename(&draft, path).with_context(at)
 }
 
 fn load(path: &Path) -> Result<rcgen::KeyPair> {

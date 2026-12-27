@@ -217,6 +217,11 @@ fn a_backup_is_a_whole_server() {
         std::fs::write(other.join("mine"), "").expect("written");
     }
     admin.ok(&["backup", &path]);
+    // The key of the sign-in is a file of its own, so that it can be kept elsewhere.
+    let sign_in = |dir: &Path| std::fs::read(dir.join("sign-in.key")).expect("the key");
+    let original = sign_in(&admin.dir.path().join("data"));
+    assert_eq!(original.len(), 128);
+    assert_eq!(sign_in(&copy), original);
     // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
     admin.ok(&["backup", &path, "--replace"]);
@@ -251,6 +256,19 @@ fn a_backup_is_a_whole_server() {
         admin.fails(&["backup", wrong, "--replace"]);
     }
     drop(running);
+    // The passwords are worth nothing without their key.
+    let key = admin.dir.path().join("data").join("sign-in.key");
+    std::fs::remove_file(&key).expect("deleted");
+    admin.ok(&["backup", &path, "--replace"]);
+    let db = rusqlite::Connection::open(admin.dir.path().join("data").join("relay.db"));
+    let entry =
+        "PRAGMA foreign_keys=OFF; INSERT INTO signins VALUES(x'01','name',x'02',x'03',x'04')";
+    db.expect("opened").execute_batch(entry).expect("written");
+    admin.fails(&["backup", &path, "--replace"]);
+    std::fs::write(&key, "damaged").expect("written");
+    admin.fails(&["backup", &path, "--replace"]);
+    std::fs::write(&key, original).expect("restored");
+    admin.ok(&["backup", &path, "--replace"]);
     admin.set("TERMIRUST_SYNC_DATA", path);
     assert_eq!(admin.ok(&["endpoint"]), old);
 }

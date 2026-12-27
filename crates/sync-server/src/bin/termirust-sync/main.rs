@@ -7,13 +7,15 @@ use std::{
     io::Write as _,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use termirust_sync_protocol::{Endpoint, Id};
+use termirust_sync_protocol::{Endpoint, Id, signin::Setup};
 use termirust_sync_server::{Relay, http};
 use tokio::net::TcpListener;
+use zeroize::Zeroizing;
 
 use crate::{
     settings::{Settings, Tls},
@@ -127,6 +129,29 @@ fn database(settings: &Settings) -> PathBuf {
     settings.data.join("relay.db")
 }
 
+/// Kept apart from the database. Whoever has both can try passwords as fast as they like.
+const SIGN_IN_KEY: &str = "sign-in.key";
+
+/// Creates the key when it is missing. The caller holds the lock of the directory.
+fn sign_in(settings: &Settings, relay: &Relay) -> Result<Setup> {
+    let path = settings.data.join(SIGN_IN_KEY);
+    let at = || path.display().to_string();
+    if path.try_exists().with_context(at)? {
+        let bytes = Zeroizing::new(std::fs::read(&path).with_context(at)?);
+        return Setup::decode(&bytes).with_context(|| format!("{} is damaged", at()));
+    }
+    if relay.has_signins()? {
+        eprintln!(
+            "{} is missing, so nobody can sign in with their password. Restore it from a \
+             backup, or set the passwords again on a connected computer.",
+            at()
+        );
+    }
+    let setup = Setup::generate()?;
+    tls::write_secret(&path, &setup.encode())?;
+    Ok(setup)
+}
+
 fn reopen(settings: &Settings) -> Result<Relay> {
     let path = database(settings);
     Relay::reopen(&path).with_context(|| format!("cannot open {}", path.display()))
@@ -211,7 +236,10 @@ fn change_endpoint(settings: &Settings, new_key: bool) -> Result<()> {
 }
 
 fn serve(settings: &Settings) -> Result<()> {
-    let certificate = open(settings)?.certificate;
+    let opened = open(settings)?;
+    let setup = sign_in(settings, &opened.relay)?;
+    let certificate = opened.certificate.clone();
+    drop(opened);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -221,7 +249,7 @@ fn serve(settings: &Settings) -> Result<()> {
             .with_context(|| format!("cannot listen on {}", settings.listen))?;
         println!("Listening on {} for {}", settings.listen, settings.origin);
         tokio::select! {
-            result = run(settings, listener, certificate) => result,
+            result = run(settings, listener, certificate, setup) => result,
             result = stopped() => result,
         }
     });
@@ -235,11 +263,15 @@ async fn run(
     settings: &Settings,
     listener: TcpListener,
     certificate: Option<Certificate>,
+    setup: Setup,
 ) -> Result<()> {
     if let Some(certificate) = &certificate {
         tokio::spawn(certificate.clone().keep_fresh());
     }
-    let mut options = http::Options::default();
+    let mut options = http::Options {
+        signin: Some(Arc::new(setup)),
+        ..http::Options::default()
+    };
     if let Tls::Proxy { peers, header } = &settings.tls {
         options.proxy = Some((peers.clone(), header.clone()));
     }
@@ -311,11 +343,25 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
 /// Everything that another server needs. Without the key that the devices know, the copy
 /// would be useless, and could replace one that still has it.
 fn copy(settings: &Settings, relay: &Relay, to: &Path) -> Result<()> {
-    relay.backup(to.join("relay.db"))?;
+    let has_signins = relay.backup(to.join("relay.db"))?;
     let key = settings.data.join(tls::KEY);
     let copied = to.join(tls::KEY);
     if key.try_exists()? {
         std::fs::copy(&key, &copied)?;
+    }
+    let sign_in = settings.data.join(SIGN_IN_KEY);
+    if sign_in.try_exists()? {
+        let copied = to.join(SIGN_IN_KEY);
+        std::fs::copy(&sign_in, &copied)?;
+        let bytes = Zeroizing::new(std::fs::read(&copied)?);
+        Setup::decode(&bytes).with_context(|| format!("{} is damaged", sign_in.display()))?;
+        eprintln!("Better keep {SIGN_IN_KEY} apart from relay.db, see the guide.");
+    } else {
+        ensure!(
+            !has_signins,
+            "{} is missing, and the passwords are of no use without it",
+            sign_in.display()
+        );
     }
     // The copy is checked and not the original, which could change in between.
     let known = relay.config()?.endpoint.fingerprint;

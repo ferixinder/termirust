@@ -21,15 +21,18 @@ pub(super) enum Key {
     Read(IpAddr),
     Session(Hash),
     Write(Id, Option<Id>),
+    SignInIp(IpAddr),
+    SignInName(Hash),
+    Register(Id),
 }
 
 impl Key {
     fn cap(self) -> usize {
         use Key::*;
         match self {
-            Enroll(_) => 5,
+            Enroll(_) | SignInIp(_) | Register(_) => 5,
             ChallengeIp(_) | ChallengeAccount(_) | LoginIp(_) | LoginAccount(_) => 20,
-            PairIp(_) | PairAccount(_) => 10,
+            PairIp(_) | PairAccount(_) | SignInName(_) => 10,
             Anonymous(_) | Write(..) => 60,
             Read(_) | Session(_) => 120,
         }

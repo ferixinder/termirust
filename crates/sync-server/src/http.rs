@@ -21,18 +21,28 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use termirust_sync_protocol::{Id, Secret, hash, relay};
+use termirust_sync_protocol::{
+    Id, Secret, hash, relay,
+    signin::{
+        LOGIN_PROOF, Setup,
+        messages::{self, LoginId},
+    },
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::{AbortHandle, JoinSet, spawn_blocking},
     time::timeout,
 };
+use zeroize::Zeroizing;
 
 use self::{
     limits::{Key, Limits},
-    wire::Operation,
+    wire::{Operation, Route},
 };
-use crate::{Error, Relay, Result, auth};
+use crate::{
+    Error, Relay, Result, auth,
+    signin::{Failures, Logins},
+};
 
 pub struct Options {
     /// Only these exact listener peers may supply a single bare client IP.
@@ -41,6 +51,8 @@ pub struct Options {
     pub connections: usize,
     /// At once for one client, also behind a proxy, of 16 for all.
     pub requests: usize,
+    /// For logins with a password. Without it there are none.
+    pub signin: Option<Arc<Setup>>,
     /// Unix time for SQLite and rolling limits. Transport deadlines use Tokio time.
     pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
@@ -51,6 +63,7 @@ impl Default for Options {
             proxy: None,
             connections: 8,
             requests: 4,
+            signin: None,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -65,6 +78,8 @@ struct Server {
     requests: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
     limits: Mutex<Limits>,
+    logins: Mutex<Logins>,
+    failures: Mutex<Failures>,
     active: Arc<Mutex<Vec<IpAddr>>>,
     idle: tokio::sync::Mutex<mpsc::Receiver<Relay>>,
     recycle: mpsc::Sender<Relay>,
@@ -119,6 +134,8 @@ pub async fn serve(
         requests: Arc::new(Semaphore::new(16)),
         uploads: Arc::new(Semaphore::new(2)),
         limits: Mutex::default(),
+        logins: Mutex::default(),
+        failures: Mutex::default(),
         active: Arc::default(),
         idle: tokio::sync::Mutex::new(idle),
         recycle,
@@ -222,6 +239,9 @@ impl Server {
         spawn_blocking(move || {
             let now = i64::try_from(clock().as_secs()).map_err(|_| Error::Unavailable);
             let result = now.and_then(|time| work(&mut db, time));
+            if db.has_remains {
+                db.scrub();
+            }
             let _ = recycle.try_send(db);
             result
         })
@@ -256,33 +276,90 @@ impl Server {
         self.enter(conn, ip)?;
         let route = wire::route(&parts)?;
         let cap = match route {
-            None => relay::MAX_ACCOUNT_BODY,
-            Some((_, Operation::Batch)) => relay::MAX_BATCH_BODY,
-            Some((_, Operation::Epoch)) => relay::MAX_EPOCH_BODY,
+            Route::Enroll => relay::MAX_ACCOUNT_BODY,
+            Route::Account(_, Operation::Batch) => relay::MAX_BATCH_BODY,
+            Route::Account(_, Operation::Epoch) => relay::MAX_EPOCH_BODY,
             _ => relay::MAX_CONTROL,
         };
         if cap > relay::MAX_CONTROL {
             reserve(&conn.upload, &self.uploads)?;
         }
-        let Some((account, op)) = route else {
-            self.charge(Key::Enroll(ip))?;
-            let bytes = wire::read(&parts, body, cap).await?;
-            return self
-                .run(move |db, now| {
-                    Ok((
-                        StatusCode::CREATED,
-                        db.enroll(&bytes, now)?.pin.encode()?.to_vec(),
-                    ))
-                })
-                .await;
+        let (account, op) = match route {
+            Route::Account(account, op) => (account, op),
+            Route::Enroll => {
+                self.charge(Key::Enroll(ip))?;
+                let bytes = wire::read(&parts, body, cap).await?;
+                return self
+                    .run(move |db, now| {
+                        Ok((
+                            StatusCode::CREATED,
+                            db.enroll(&bytes, now)?.pin.encode()?.to_vec(),
+                        ))
+                    })
+                    .await;
+            }
+            Route::Login => {
+                self.charge(Key::SignInIp(ip))?;
+                let bytes = wire::read(&parts, body, cap).await?;
+                return Ok((StatusCode::OK, self.login(ip, bytes).await?));
+            }
+            Route::Proof(login) => {
+                self.charge(Key::Anonymous(ip))?;
+                let bytes = wire::read(&parts, body, cap).await?;
+                return Ok((StatusCode::OK, self.prove(login, bytes).await?));
+            }
         };
         let token = self.admit(ip, account, op, &parts.headers).await?;
         let bytes = wire::read(&parts, body, cap).await?;
+        let setup = self.options.signin.clone();
         self.run(move |db, now| {
             let bearer = token.as_ref().map_or(&[][..], |s| s.0.as_slice());
-            op.execute(db, account, bearer, &bytes, now)
+            op.execute(db, setup.as_deref(), account, bearer, &bytes, now)
         })
         .await
+    }
+
+    /// Everything is counted before anything is computed.
+    async fn login(&self, ip: IpAddr, body: Zeroizing<Vec<u8>>) -> Result<Vec<u8>> {
+        let setup = self.options.signin.clone().ok_or(Error::Missing)?;
+        let (name, _) = messages::decode_login(&body)?;
+        let hashed = hash(name.as_str().as_bytes());
+        self.charge(Key::SignInName(hashed))?;
+        let now = (self.options.clock)();
+        let logins = || self.logins.lock().map_err(|_| Error::Unavailable);
+        logins()?.has_room(now, ip)?;
+        let failures = self.failures.lock();
+        let charged = failures
+            .map_err(|_| Error::Unavailable)?
+            .charge(now, hashed)?;
+        let (mut login, response) = self
+            .run(move |db, _| {
+                let (name, request) = messages::decode_login(&body)?;
+                db.signin_start(&setup, name, request)
+            })
+            .await?;
+        login.charged = charged;
+        let id = logins()?.keep(now, ip, login)?;
+        Ok(messages::encode_login_answer(id, &response)?)
+    }
+
+    async fn prove(&self, id: LoginId, proof: Zeroizing<Vec<u8>>) -> Result<Vec<u8>> {
+        if proof.len() != LOGIN_PROOF {
+            return Err(Error::Invalid);
+        }
+        let logins = self.logins.lock();
+        let login = logins
+            .map_err(|_| Error::Unavailable)?
+            .take((self.options.clock)(), id)?;
+        let (name, charged) = (login.name(), login.charged);
+        let answer = self
+            .run(move |db, _| db.signin_finish(login, &proof))
+            .await?;
+        let failures = self.failures.lock();
+        failures
+            .map_err(|_| Error::Unavailable)?
+            .forgive(name, charged);
+        Ok(answer)
     }
 
     async fn admit(
@@ -316,7 +393,9 @@ impl Server {
                 }
             }
             Head | After(..) | Blob(_) | Reply(_) => self.charge(Key::Read(ip))?,
-            Batch | Epoch => (),
+            SignIn => self.charge(Key::Read(ip))?,
+            Register => self.charge(Key::Register(account))?,
+            Batch | Epoch | SetSignIn => (),
         }
         let token = wire::bearer(headers)?;
         // Never trust the upload's claimed author. Relay reauthorizes inside the transaction.
@@ -327,7 +406,9 @@ impl Server {
             })
             .await?;
         self.charge(match op {
-            Batch | Epoch | Pairs | PostOpen(_) => Key::Write(account, device),
+            Batch | Epoch | Pairs | PostOpen(_) | Register | SetSignIn => {
+                Key::Write(account, device)
+            }
             _ => Key::Session(hash(token.0.as_ref())),
         })?;
         Ok(Some(token))

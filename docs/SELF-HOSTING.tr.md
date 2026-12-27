@@ -159,6 +159,12 @@ bilgisayarlarını kaybedersen ikisi de gerekir. `endpoint` komutu onu istediği
 **Çalınan anahtar.** Sunucunun anahtarı veya eski bir yedeği başkasının eline geçmiş olabilirse
 aynı şekilde `endpoint --new-key` çalıştır.
 
+**Giriş anahtarı.** `sign-in.key`, kullanıcı adı ve parolayla girenlerin parolalarına aittir.
+Bu dosyayı `relay.db` ile birlikte ele geçiren, parolaları bilgisayarlarının yettiği hızda
+deneyebilir. Bu yüzden onu kopyadan çıkar ve başka bir yerde, örneğin bir parola yöneticisinde
+sakla. Kaybolursa cihazlar eşitlenmeye devam eder, ama her parolanın bağlı bir bilgisayarda
+yeniden belirlenmesi gerekir.
+
 **Güncelleme.** Yedek al, programı değiştir veya `docker compose up -d --build` çalıştır ve
 sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.
 

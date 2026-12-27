@@ -305,7 +305,8 @@ impl Compare for User {
     }
 
     fn wait(&mut self) -> bool {
-        thread::sleep(Duration::from_millis(20));
+        // Every question makes the server a few seconds older, and the invitation with it.
+        thread::sleep(Duration::from_millis(100));
         true
     }
 }
