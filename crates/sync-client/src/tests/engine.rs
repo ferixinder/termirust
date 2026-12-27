@@ -233,7 +233,7 @@ impl Compare for User {
         self.invitation.send(code.to_owned()).expect("shown");
     }
 
-    fn matches(&mut self, digits: &str) -> bool {
+    fn matches(&mut self, digits: &str, _: Duration) -> bool {
         assert_eq!(digits.len(), 6);
         self.mine.send(digits.to_owned()).expect("told");
         let theirs = self.theirs.recv_timeout(Duration::from_secs(20));
@@ -297,8 +297,10 @@ fn two_computers_share_a_vault() {
     assert_eq!(password(&b.vault).as_deref(), Some("secret"));
 
     b.sync();
-    assert!(a.sync().changed);
-    assert!(!a.sync().changed);
+    a.sync();
+    assert!(a.engine.take_changed());
+    a.sync();
+    assert!(!a.engine.take_changed());
     assert_eq!(a.labels(), ["from a", "from b"]);
     let (of_a, of_b) = (a.status().devices, b.status().devices);
     assert_eq!(of_a.len(), 2);
@@ -469,6 +471,22 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
 }
 
 #[test]
+fn changes_from_others_count_even_when_sending_fails() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    a.sync();
+    a.engine.take_changed();
+    b.vault.put(&host("from b"));
+    b.sync();
+    a.vault.put(&host("from a"));
+    a.lose("/batches");
+    assert!(matches!(a.engine.sync(), Err(Error::Offline(_))));
+    assert_eq!(a.labels(), ["from a", "from b"]);
+    assert!(a.engine.take_changed());
+}
+
+#[test]
 fn the_recovery_code_brings_everything_back() {
     let server = Server::start();
     let (mut a, code) = server.first_device(true);
@@ -478,9 +496,13 @@ fn the_recovery_code_brings_everything_back() {
 
     let mut new = server.device();
     let vault = new.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let wrong = Recovery::open(&vault, &mut new.wire, "no code");
+    assert!(matches!(wrong, Err(Error::WrongCode)));
+    let (start, end) = code.split_at(20);
+    let typed = format!(" {start} \n{end}\n");
+    let recovery = Recovery::open(&vault, &mut new.wire, &typed).expect("opened");
     assert_eq!(recovery.records(), Some(2));
-    assert!(recovery.is_complete());
+    assert_eq!(recovery.fault(), None);
     recovery
         .finish(&vault, &mut new.wire, false)
         .expect("recovered");

@@ -1,5 +1,5 @@
 //! The ways into an account: a new one, another device, or the recovery code.
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use termirust_sync_protocol::pairing::{History, NewDevice};
 use termirust_sync_protocol::records::{Kind, State};
@@ -13,21 +13,52 @@ use zeroize::Zeroizing;
 
 use crate::account::{Account, Outbox, load_links, save_links};
 use crate::remote::{Remote, Transport};
-use crate::walk::{Known, Taken, Walk};
+use crate::walk::{Fault, Known, Taken, Walk};
 use crate::{Error, Result};
 
 /// The part of the user while two computers are connected.
 pub trait Compare {
     /// The code to enter on the other computer. Only the inviting side gets it.
     fn show_invitation(&mut self, code: &str);
-    /// Whether the user sees the same digits on the other computer.
-    fn matches(&mut self, digits: &str) -> bool;
+    /// Whether the user sees the same digits on the other computer. After `left` the answer
+    /// does not count any more.
+    fn matches(&mut self, digits: &str, left: Duration) -> bool;
     /// Waits about five seconds. `false` when the user gave up.
     fn wait(&mut self) -> bool;
 }
 
+/// People may break the lines of a code or type spaces between its parts.
+pub(crate) fn compact(code: &str) -> Zeroizing<String> {
+    code.split_whitespace().collect::<String>().into()
+}
+
+/// The server keeps a mailbox for as long as this.
+const LONGEST: Duration = Duration::from_secs(300);
+
+/// Connecting two computers, from the first step to the last.
+pub(crate) struct Attempt(Instant);
+
+impl Attempt {
+    pub fn start(vault: &Vault) -> Result<Self> {
+        note_attempt(vault)?;
+        Ok(Self(Instant::now()))
+    }
+
+    pub fn left(&self) -> Duration {
+        LONGEST.saturating_sub(self.0.elapsed())
+    }
+
+    /// `wanted` is what the user says.
+    pub fn go_on(&self, wanted: bool) -> Result<()> {
+        if self.left().is_zero() {
+            return Err(Error::Expired);
+        }
+        wanted.then_some(()).ok_or(Error::Cancelled)
+    }
+}
+
 /// Three starts in ten minutes, also across restarts.
-pub(crate) fn note_attempt(vault: &Vault) -> Result<()> {
+fn note_attempt(vault: &Vault) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |time| time.as_secs());
     vault.try_write(|w| {
@@ -113,7 +144,7 @@ pub struct Draft {
 impl Draft {
     /// `setup` comes from the admin of the server.
     pub fn new(setup: &str, secrets: bool) -> Result<Self> {
-        let setup = SetupCode::decode(setup.trim())?;
+        let setup = SetupCode::decode(&compact(setup)).map_err(|_| Error::WrongCode)?;
         let context = Context {
             instance: setup.instance,
             account: Id::generate()?,
@@ -160,9 +191,7 @@ impl Draft {
     /// Turns syncing on once the user has shown to have the recovery code. The next run of
     /// the engine creates the account.
     pub fn confirm(&self, typed: &str, vault: &Vault) -> Result<()> {
-        // Lines on paper do not end where they do on the screen.
-        let typed: Zeroizing<String> = typed.split_whitespace().collect::<String>().into();
-        if *typed != self.code.as_str() {
+        if *compact(typed) != self.code.as_str() {
             return Err(Error::WrongCode);
         }
         vault.try_write(|w| {
@@ -204,8 +233,8 @@ pub fn join(
     code: &str,
     ui: &mut dyn Compare,
 ) -> Result<()> {
-    let invitation = Invitation::decode(code.trim())?;
-    note_attempt(vault)?;
+    let invitation = Invitation::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
+    let attempt = Attempt::start(vault)?;
     let slot = invitation.slot;
     let device = NewDeviceKeys::generate()?;
     let keys = device.keys()?;
@@ -222,18 +251,16 @@ pub fn join(
     let opening = loop {
         match remote.opening(slot)? {
             Some(opening) => break opening,
-            None if ui.wait() => (),
-            None => return Err(Error::Cancelled),
+            None => attempt.go_on(ui.wait())?,
         }
     };
     let (digits, confirmation) = joined.verify(&opening)?.digits();
-    let confirmed = confirmation.confirm(ui.matches(&digits));
-    let history = confirmed.map_err(|_| Error::Cancelled)?;
+    attempt.go_on(ui.matches(&digits, attempt.left()))?;
+    let history = confirmation.confirm(true).map_err(|_| Error::Cancelled)?;
     loop {
         match remote.login(&keys) {
             Ok(()) => break,
-            Err(Error::Refused(401)) if ui.wait() => (),
-            Err(Error::Refused(401)) => return Err(Error::Cancelled),
+            Err(Error::Refused(401)) => attempt.go_on(ui.wait())?,
             Err(err) => return Err(err),
         }
     }
@@ -280,12 +307,12 @@ pub struct Recovery {
     keys: Keys,
     end: Chain,
     state: Option<State>,
-    is_complete: bool,
+    fault: Option<Fault>,
 }
 
 impl Recovery {
     pub fn open(vault: &Vault, transport: &mut dyn Transport, code: &str) -> Result<Self> {
-        let code = RecoveryCode::decode(code.trim())?;
+        let code = RecoveryCode::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
         let keys = Keys::recovery(code.context, &code.seed)?;
         let mut remote = Self::connect(&code, transport)?;
         let known = vault.try_write(Account::load)?;
@@ -306,7 +333,7 @@ impl Recovery {
         }
         Ok(Self {
             state: taken.chain.map(|_| taken.state),
-            is_complete: taken.broken.is_none(),
+            fault: taken.broken.map(|found| found.fault),
             code,
             keys,
             end,
@@ -324,7 +351,7 @@ impl Recovery {
         Ok(remote)
     }
 
-    /// How many records come back. `None` when nothing on the server can be read.
+    /// How many records come back. `None` when there is content, but nothing can be read.
     pub fn records(&self) -> Option<usize> {
         let rows = self.state.as_ref()?.rows();
         Some(
@@ -333,21 +360,22 @@ impl Recovery {
         )
     }
 
-    /// `false` when changes after the readable ones will be lost.
-    pub fn is_complete(&self) -> bool {
-        self.is_complete
+    /// Why some or all of the content cannot be read. [`Self::finish`] loses that part.
+    pub fn fault(&self) -> Option<Fault> {
+        self.fault
     }
 
     /// Makes this the only device of the account. `secrets` only counts when nothing could
-    /// be read.
+    /// be read. Can be repeated as long as the server was not reached.
     pub fn finish(
-        mut self,
+        &self,
         vault: &Vault,
         transport: &mut dyn Transport,
         secrets: bool,
     ) -> Result<()> {
         let mut remote = Self::connect(&self.code, transport)?;
-        let state = self.state.unwrap_or_else(|| State::empty(secrets));
+        let state = self.state.clone();
+        let state = state.unwrap_or_else(|| State::empty(secrets));
         let device = NewDeviceKeys::generate()?;
         let keys = device.keys()?;
         let proposal = self.end.propose_manifest(
@@ -362,14 +390,11 @@ impl Recovery {
             blob: &proposal.blob,
         };
         remote.submit(&self.keys, true, upload)?;
-        let manifest = self.end.verify_manifest(&proposal.header)?;
+        let mut chain = self.end.clone();
+        let manifest = chain.verify_manifest(&proposal.header)?;
         let key = manifest.open(&keys, &proposal.blob)?.0;
-        let RecoveryCode {
-            endpoint, genesis, ..
-        } = self.code;
-        adopt(
-            vault,
-            &device.account(endpoint, genesis, self.end, key, state),
-        )
+        let endpoint = self.code.endpoint.clone();
+        let account = device.account(endpoint, self.code.genesis, chain, key, state);
+        adopt(vault, &account)
     }
 }

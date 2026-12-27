@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::account::{
     Account, Device, News, Outbox, load_links, name, news, note_devices, save_links, save_news,
 };
-use crate::join::{Compare, note_attempt};
+use crate::join::{Attempt, Compare, compact};
 use crate::merge::inner;
 use crate::remote::{Remote, Transport};
 use crate::walk::{Fault, Known, Walk};
@@ -42,8 +42,6 @@ struct Broken {
 
 #[derive(Debug, Default)]
 pub struct Report {
-    /// Whether others changed something.
-    pub changed: bool,
     pub problem: Option<Problem>,
     pub too_large: Vec<Uuid>,
 }
@@ -117,6 +115,7 @@ pub struct Engine<T> {
     name: String,
     token: Option<Secret>,
     broken: Option<Broken>,
+    changed: bool,
 }
 
 impl<T: Transport> Engine<T> {
@@ -128,7 +127,14 @@ impl<T: Transport> Engine<T> {
             name: name.trim().chars().take(64).collect(),
             token: None,
             broken: None,
+            changed: false,
         }
+    }
+
+    /// Whether others changed something since the last call. A run that fails can have
+    /// taken over changes before.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     fn run<R>(&mut self, work: impl FnOnce(&mut Run<'_>) -> Result<R>) -> Result<R> {
@@ -153,6 +159,7 @@ impl<T: Transport> Engine<T> {
         let result = work(&mut run);
         self.token = run.remote.token.take();
         self.broken = run.broken.take();
+        self.changed |= run.changed;
         result
     }
 
@@ -206,12 +213,12 @@ impl<T: Transport> Engine<T> {
     /// Lets another computer in, after the user has compared the digits on both.
     pub fn invite(&mut self, ui: &mut dyn Compare) -> Result<()> {
         self.run(|run| {
-            note_attempt(run.vault)?;
+            let attempt = Attempt::start(run.vault)?;
             run.sync()?;
             if run.broken.is_some() {
                 return Err(Error::Paused);
             }
-            let bundle = run.pair(ui)?;
+            let bundle = run.pair(ui, &attempt)?;
             // Never repeated: the user agreed to exactly this one.
             if run.change(&Change::Add(bundle))? {
                 Ok(())
@@ -223,7 +230,7 @@ impl<T: Transport> Engine<T> {
 
     /// For a server that moved or got another certificate. The code comes from its admin.
     pub fn change_endpoint(&mut self, code: &str) -> Result<()> {
-        let change = EndpointChange::decode(code.trim())?;
+        let change = EndpointChange::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
         self.token = None;
         self.vault.try_write(|w| {
             let mut account = Account::load(w)?.ok_or(Error::Off)?;
@@ -250,7 +257,6 @@ struct Run<'a> {
 impl Run<'_> {
     fn report(&self) -> Report {
         Report {
-            changed: self.changed,
             problem: self.broken.as_ref().map(|broken| broken.problem.clone()),
             too_large: self.too_large.clone(),
         }
@@ -531,7 +537,7 @@ impl Run<'_> {
         Ok(true)
     }
 
-    fn pair(&mut self, ui: &mut dyn Compare) -> Result<Bundle> {
+    fn pair(&mut self, ui: &mut dyn Compare, attempt: &Attempt) -> Result<Bundle> {
         let Account {
             chain,
             endpoint,
@@ -546,16 +552,13 @@ impl Run<'_> {
         let reply = loop {
             match self.remote.reply(&self.keys, slot)? {
                 Some(reply) => break reply,
-                None if ui.wait() => (),
-                None => return Err(Error::Cancelled),
+                None => attempt.go_on(ui.wait())?,
             }
         };
         let (opening, comparison) = trusted.accept(&reply)?.open()?;
         self.remote.post_opening(&self.keys, slot, &opening)?;
         let (digits, confirmation) = comparison.digits();
-        if !ui.matches(&digits) {
-            return Err(Error::Cancelled);
-        }
+        attempt.go_on(ui.matches(&digits, attempt.left()))?;
         let current = self.remote.head(&self.keys)?;
         confirmation
             .confirm(true, current)

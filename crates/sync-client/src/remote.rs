@@ -192,7 +192,8 @@ impl Remote<'_> {
 
     pub fn commitment(&mut self, slot: Slot) -> Result<Hash> {
         let path = format!("pairs/{}", hex(&slot));
-        Ok(relay::read_hash(&self.open_call(false, &path, &[], 32)?)?)
+        let commitment = pending(self.open_call(false, &path, &[], 32))?;
+        Ok(relay::read_hash(&commitment.ok_or(Error::Expired)?)?)
     }
 
     pub fn post_reply(&mut self, slot: Slot, reply: &[u8]) -> Result<()> {
@@ -223,6 +224,7 @@ fn pending<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(Error::Refused(404)) => Ok(None),
+        Err(Error::Refused(410)) => Err(Error::Expired),
         Err(err) => Err(err),
     }
 }
