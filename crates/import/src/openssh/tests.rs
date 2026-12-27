@@ -137,9 +137,60 @@ fn includes_belong_to_the_block_they_are_in() {
 }
 
 #[test]
+fn conditional_proxies_respect_order_includes_and_jump_routes() {
+    let out = Fixture::new(
+        "Host safe
+           ProxyJump none
+         Host alias
+           HostName internal.example
+         Host via
+           ProxyJump alias
+         Host unrelated other ignored
+         Match user alice host *.example,safe
+           Include outer
+         Match originalhost other
+           ProxyJump gateway
+         Match originalhost ignored
+           ProxyCommand none
+         Match all
+           Port 2345",
+    )
+    .write("outer", "Include inner")
+    .write("inner", "ProxyCommand connect %h\nHost hidden\nUser never")
+    .read();
+    assert_eq!(out.skipped.match_blocks, 3);
+    assert_eq!(out.skipped.unsupported_proxies, 3);
+    assert_eq!(out.hosts.len(), 3);
+    for name in ["safe", "unrelated", "ignored"] {
+        assert_eq!(host(&out, name).settings.port, Some(2345));
+    }
+    let out = Fixture::new("Host a b\nMatch !host a\nProxyCommand execute").read();
+    assert_eq!(out.skipped.unsupported_proxies, 2);
+    let out = Fixture::new("Host a b\nMatch user root\nInclude proxy")
+        .write("proxy", "Host a hidden\nProxyJump gw")
+        .read();
+    assert_eq!(out.skipped.unsupported_proxies, 1);
+    assert_eq!(out.hosts.len(), 1);
+    assert_eq!(out.hosts[0].address, "b");
+}
+
+#[test]
+fn bom_and_mixed_case_revocations_are_honored() {
+    let text = format!("\u{feff}@ReVoKeD * ssh-ed25519 {HOST_KEY}\nexample ssh-ed25519 {HOST_KEY}");
+    let out = Fixture::new("").write("known_hosts", &text).read();
+    assert!(out.known_hosts.is_empty());
+    assert_eq!(out.skipped.known_hosts, 2);
+}
+
+#[test]
 fn too_much_is_an_error() {
     let refused = |f: Fixture| assert!(matches!(f.try_read(), Err(Error::TooLarge)));
 
+    let long = "a".repeat(513);
+    for keyword in ["Host ", "Host x !", "HostName ", "Match host *,!"] {
+        refused(Fixture::new(&format!("{keyword}{long}")));
+    }
+    refused(Fixture::new("").write("known_hosts", &format!("x,!{long} ssh-ed25519 {HOST_KEY}")));
     let mut deep = Fixture::new("Include 0");
     for i in 0..20 {
         deep = deep.write(&i.to_string(), &format!("Include {}", i + 1));

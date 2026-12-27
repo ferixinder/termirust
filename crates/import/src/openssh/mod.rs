@@ -66,11 +66,14 @@ pub fn read(config: &Path, known_hosts: &Path, home: &Path) -> Result<Import, Er
 
 fn read_known_hosts(text: &str, out: &mut Import) -> Result<(), Error> {
     // The host patterns of these lines are ignored: such a key is not trusted anywhere.
+    let text = text.trim_start_matches('\u{feff}');
     let revoked: HashSet<_> = text
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            fields.next().filter(|marker| *marker == "@revoked")?;
+            fields
+                .next()
+                .filter(|marker| marker.eq_ignore_ascii_case("@revoked"))?;
             fields.nth(2)
         })
         .collect();
@@ -343,7 +346,19 @@ impl Converter<'_> {
         let mut next = 0;
         while let Some(target) = targets.get(next).cloned() {
             next += 1;
-            let command = Resolved::new(self.config, &target).proxy_command();
+            let resolved = Resolved::new(self.config, &target);
+            if resolved.address.len() > crate::common::MAX_NAME {
+                return Err(Error::TooLarge);
+            }
+            let first = resolved.first(&["proxyjump", "proxycommand"]);
+            if self
+                .config
+                .uncertain_proxy(&target.name, &resolved.address, first)
+            {
+                unsupported.push(target);
+                continue;
+            }
+            let command = resolved.proxy_command();
             let jumps = self.jumps(&target);
             let Some(jumps) = jumps.filter(|_| command.is_none_or(|c| is_supported(&c))) else {
                 unsupported.push(target);

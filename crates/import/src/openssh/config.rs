@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
-use crate::common::{read_file, wildcard};
+use crate::common::{MAX_NAME, read_file, wildcard};
 
 /// The same limit as in OpenSSH.
 const MAX_DEPTH: usize = 16;
@@ -14,7 +14,7 @@ const MAX_FILES: usize = 256;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LINE: usize = 16 * 1024;
 const MAX_PATTERNS: usize = 50_000;
-/// Paths an `Include` pattern may match at any level.
+/// Directory entries visited by all Include patterns together.
 const MAX_GLOB: usize = 10_000;
 pub(super) const MAX_HOSTS: usize = 10_000;
 
@@ -40,6 +40,9 @@ struct Block {
     parent: Option<usize>,
     /// Empty for blocks that never match.
     patterns: Vec<String>,
+    /// Conditional Match blocks only contribute possible proxies.
+    conditional: bool,
+    check_address: bool,
 }
 
 pub(super) struct Directive {
@@ -73,9 +76,12 @@ impl Config {
             files: 0,
             bytes: 0,
             patterns: 0,
+            visited: 0,
         };
         reader.config.blocks.push(Block {
             parent: None,
+            conditional: false,
+            check_address: false,
             patterns: vec!["*".into()],
         });
         if !reader.file(path, 0)? {
@@ -97,12 +103,38 @@ impl Config {
     fn applies(&self, block: usize, name: &str) -> bool {
         let mut next = Some(block);
         while let Some(block) = next {
-            if !self.blocks[block].matches(name) {
+            if self.blocks[block].conditional || !self.blocks[block].matches(name) {
                 return false;
             }
             next = self.blocks[block].parent;
         }
         true
+    }
+
+    /// Check possible proxies before the first unconditional proxy.
+    pub fn uncertain_proxy(&self, name: &str, address: &str, first: Option<&Directive>) -> bool {
+        if self.match_blocks == 0 {
+            return false;
+        }
+        let lower = name.to_ascii_lowercase();
+        let address = address.to_ascii_lowercase();
+        let mut active: Vec<bool> = Vec::with_capacity(self.blocks.len());
+        for block in &self.blocks {
+            let parent = block.parent.is_none_or(|i| active[i]);
+            active.push(
+                parent
+                    && if block.conditional {
+                        block.matches(&lower) || (block.check_address && block.matches(&address))
+                    } else {
+                        block.matches(name)
+                    },
+            );
+        }
+        self.directives
+            .iter()
+            .take(first.map_or(self.directives.len(), |d| d.index))
+            .find(|d| matches!(d.keyword, "proxyjump" | "proxycommand") && active[d.block])
+            .is_some_and(|d| !d.args[0].eq_ignore_ascii_case("none"))
     }
 
     /// Everything that applies to a host, in the order of the files.
@@ -111,7 +143,7 @@ impl Config {
         for block in &self.blocks {
             // Parents come before their children.
             let parent = block.parent.is_none_or(|parent| active[parent]);
-            active.push(parent && block.matches(name));
+            active.push(parent && !block.conditional && block.matches(name));
         }
         let all = self.directives.iter();
         all.filter(|directive| active[directive.block]).collect()
@@ -142,6 +174,7 @@ struct Reader<'a> {
     files: usize,
     bytes: usize,
     patterns: usize,
+    visited: usize,
 }
 
 impl Reader<'_> {
@@ -193,10 +226,7 @@ impl Reader<'_> {
             let args = args.filter(|args| args.first().is_some_and(|arg| !arg.is_empty()));
             match &*keyword {
                 "host" => block = self.host(parent, args)?,
-                "match" => {
-                    self.config.match_blocks += 1;
-                    block = self.block(parent, Vec::new());
-                }
+                "match" => block = self.match_block(parent, args.unwrap_or_default())?,
                 "include" if self.config.blocks[block].patterns.is_empty() => {}
                 "include" => match args {
                     Some(args) => self.include(&args, block)?,
@@ -213,6 +243,9 @@ impl Reader<'_> {
                         self.config.unreadable += 1;
                         continue;
                     };
+                    if keyword == "hostname" && args[0].len() > MAX_NAME {
+                        return Err(Error::TooLarge);
+                    }
                     self.config.directives.push(Directive {
                         block,
                         index: self.config.directives.len(),
@@ -229,9 +262,58 @@ impl Reader<'_> {
     fn block(&mut self, parent: usize, patterns: Vec<String>) -> usize {
         self.config.blocks.push(Block {
             parent: Some(parent),
+            conditional: false,
+            check_address: false,
             patterns,
         });
         self.config.blocks.len() - 1
+    }
+
+    fn match_block(&mut self, parent: usize, args: Vec<String>) -> Result<usize, Error> {
+        if args.len() == 1 && args[0].eq_ignore_ascii_case("all") {
+            return self.host(parent, Some(vec!["*".into()]));
+        }
+        self.config.match_blocks += 1;
+        let mut block = parent;
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            let keyword = word.to_ascii_lowercase();
+            if matches!(
+                keyword.trim_start_matches('!'),
+                "all" | "canonical" | "final"
+            ) {
+                continue;
+            }
+            let Some(value) = words.next() else { break };
+            if !matches!(keyword.trim_start_matches('!'), "host" | "originalhost") {
+                continue;
+            }
+            let patterns: Vec<_> = value.split(',').map(str::to_ascii_lowercase).collect();
+            self.check_patterns(&patterns)?;
+            if keyword.starts_with('!')
+                || !patterns
+                    .iter()
+                    .any(|p| !p.is_empty() && !p.starts_with('!'))
+            {
+                continue;
+            }
+            block = self.block(block, patterns);
+            self.config.blocks[block].conditional = true;
+            self.config.blocks[block].check_address = keyword == "host";
+        }
+        if block == parent {
+            block = self.block(parent, vec!["*".into()]);
+            self.config.blocks[block].conditional = true;
+        }
+        Ok(block)
+    }
+
+    fn check_patterns(&mut self, patterns: &[String]) -> Result<(), Error> {
+        self.patterns += patterns.len();
+        if self.patterns > MAX_PATTERNS || patterns.iter().any(|p| p.len() > MAX_NAME) {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
     }
 
     fn host(&mut self, parent: usize, args: Option<Vec<String>>) -> Result<usize, Error> {
@@ -239,10 +321,7 @@ impl Reader<'_> {
             self.config.unreadable += 1;
         }
         let patterns = args.unwrap_or_default();
-        self.patterns += patterns.len();
-        if self.patterns > MAX_PATTERNS {
-            return Err(Error::TooLarge);
-        }
+        self.check_patterns(&patterns)?;
         let block = self.config.blocks.len();
         let names = patterns
             .iter()
@@ -256,7 +335,7 @@ impl Reader<'_> {
         for arg in args {
             // Relative to this folder wherever the including file is.
             let pattern = self.home.join(".ssh").join(expand_home(arg, self.home));
-            for file in glob(&pattern)? {
+            for file in glob(&pattern, &mut self.visited)? {
                 match self.file(&file, block) {
                     Err(Error::Io(_)) => self.config.unreadable += 1,
                     result => {
@@ -282,7 +361,7 @@ pub(super) fn expand_home(path: &str, home: &Path) -> PathBuf {
 
 /// The paths that fit a pattern with `*` and `?`, sorted. They do not have to exist where the
 /// pattern has no wildcards.
-fn glob(pattern: &Path) -> Result<Vec<PathBuf>, Error> {
+fn glob(pattern: &Path, visited: &mut usize) -> Result<Vec<PathBuf>, Error> {
     let mut found = vec![PathBuf::new()];
     for part in pattern.components() {
         let name = part.as_os_str().to_string_lossy();
@@ -294,15 +373,17 @@ fn glob(pattern: &Path) -> Result<Vec<PathBuf>, Error> {
         }
         let mut matches = Vec::new();
         let folders = found.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
-        for entry in folders.flatten().flatten() {
+        for entry in folders.flatten() {
+            *visited += 1;
+            if *visited > MAX_GLOB {
+                return Err(Error::TooLarge);
+            }
+            let Ok(entry) = entry else { continue };
             let file = entry.file_name();
             let file = file.to_string_lossy();
             // Like in a shell, hidden files have to be asked for.
             if (!file.starts_with('.') || name.starts_with('.')) && wildcard(&name, &file) {
                 matches.push(entry.path());
-            }
-            if matches.len() > MAX_GLOB {
-                return Err(Error::TooLarge);
             }
         }
         matches.sort();
@@ -347,6 +428,16 @@ fn split_args(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glob_counts_even_unmatched_entries_across_calls() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("other"), "").expect("file");
+        let pattern = dir.path().join("*.conf");
+        let mut visited = MAX_GLOB - 1;
+        assert!(glob(&pattern, &mut visited).expect("glob").is_empty());
+        assert!(matches!(glob(&pattern, &mut visited), Err(Error::TooLarge)));
+    }
 
     #[test]
     fn words_are_split_like_openssh_does() {

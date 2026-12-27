@@ -21,6 +21,7 @@ const MAX_KEY_FILE: usize = 64 * 1024;
 const MAX_KEY_FILES: usize = 10_000;
 /// Patterns such as `!host` in one line. Every name of the line is compared with all of them.
 pub(crate) const MAX_EXCLUDED: usize = 100;
+pub(crate) const MAX_NAME: usize = 512;
 
 pub(crate) fn uuid(kind: &str, parts: &[&str]) -> Uuid {
     let name = [&[kind], parts].concat().join("\0");
@@ -202,6 +203,9 @@ pub(crate) fn known_addresses<'a>(
     skipped: &mut Skipped,
 ) -> Result<Vec<(&'a str, u16)>, Error> {
     let names = || names.split(',').map(str::trim).filter(|n| !n.is_empty());
+    if names().any(|name| name.len() > MAX_NAME) {
+        return Err(Error::TooLarge);
+    }
     let excluded: Vec<_> = names()
         .filter_map(|name| name.strip_prefix('!'))
         .map(str::to_ascii_lowercase)
