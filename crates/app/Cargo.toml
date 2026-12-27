@@ -16,10 +16,12 @@ gpui-kit.workspace = true
 jiff.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+termirust-complete.workspace = true
 termirust-console.workspace = true
 termirust-files.workspace = true
 termirust-i18n.workspace = true
 termirust-import.workspace = true
+termirust-mosh.workspace = true
 termirust-ssh.workspace = true
 termirust-terminal.workspace = true
 termirust-vault.workspace = true

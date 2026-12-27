@@ -22,11 +22,17 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
+        Self::configured(0, Echo::On)
+    }
+
+    pub fn configured(mosh_port: u16, echo: Echo) -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let public = key.public_key().to_openssh().expect("public key");
         let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
         let mut config = server::Config::default();
+        // Never ask the developer's SSH agent for identities.
+        config.methods = russh::MethodSet::from(&[russh::MethodKind::Password][..]);
         config.keys = vec![key];
         let config = Arc::new(config);
         let typed = Arc::new(Mutex::new(Vec::new()));
@@ -40,6 +46,8 @@ impl Server {
                 let handler = Handler {
                     typed: shared.clone(),
                     line: Vec::new(),
+                    mosh_port,
+                    echo,
                 };
                 let config = config.clone();
                 tokio::spawn(async move {
@@ -62,7 +70,17 @@ impl Server {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    On,
+    Off,
+    /// Hides the cursor from the first key until `stat` was typed, as shells do while drawing.
+    CursorHidden,
+}
+
 struct Handler {
+    echo: Echo,
+    mosh_port: u16,
     typed: Arc<Mutex<Vec<u8>>>,
     /// The same for this connection only.
     line: Vec<u8>,
@@ -122,6 +140,24 @@ impl server::Handler for Handler {
         session.channel_success(id)
     }
 
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)?;
+        self.typed.lock().expect("lock").extend(command);
+        if command.ends_with(b"LC_ALL=C.UTF-8") && self.mosh_port != 0 {
+            let reply = format!("MOSH CONNECT {} AAAAAAAAAAAAAAAAAAAAAA\n", self.mosh_port);
+            session.data(id, reply.into_bytes())?;
+            session.exit_status_request(id, 0)?;
+        } else {
+            session.exit_status_request(id, 1)?;
+        }
+        session.close(id)
+    }
+
     async fn shell_request(
         &mut self,
         id: ChannelId,
@@ -136,9 +172,18 @@ impl server::Handler for Handler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        session.data(id, data.to_vec())?;
         self.typed.lock().expect("lock").extend(data);
         self.line.extend(data);
+        match self.echo {
+            Echo::On => session.data(id, data.to_vec())?,
+            Echo::Off => {}
+            Echo::CursorHidden => {
+                session.data(id, [b"\x1b[?25l", data].concat())?;
+                if self.line.ends_with(b"stat") {
+                    session.data(id, b"\x1b[?25h".to_vec())?;
+                }
+            }
+        }
         if self.line.ends_with(b"exit\r") {
             session.exit_status_request(id, 0)?;
             session.close(id)?;

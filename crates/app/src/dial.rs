@@ -42,6 +42,7 @@ pub struct Dial {
     host: HostId,
     /// Whether more than the output of a terminal is about to arrive.
     bulk: bool,
+    pub mosh: bool,
     name: SharedString,
     state: State,
     /// What is happening right now.
@@ -152,6 +153,7 @@ impl Dial {
         let mut this = Self {
             host,
             bulk,
+            mosh: false,
             name: name.unwrap_or_default().into(),
             state: State::Working,
             status: SharedString::default(),
@@ -183,6 +185,10 @@ impl Dial {
         self.set_state(State::Working, window, cx);
         // Dropping the old tasks also ends an attempt that is still running.
         self._tasks = match route(data(cx), self.host) {
+            Ok(route) if self.bulk && route.mosh => {
+                self.set_state(State::Failed(t(Msg::ErrorNotSsh, cx)), window, cx);
+                Vec::new()
+            }
             Ok(route) => self.dial(route, window, cx),
             Err(msg) => {
                 self.set_state(State::Failed(t(msg, cx)), window, cx);
@@ -194,10 +200,12 @@ impl Dial {
     fn dial(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) -> Vec<Task<()>> {
         let Route {
             mut target,
+            mosh,
             hosts,
             passwords,
         } = route;
         self.hosts = hosts;
+        self.mosh = mosh;
         target.bulk = self.bulk;
         let trusted = Arc::new(Trusted::new(&data(cx).known_hosts));
         let (ask, questions) = async_channel::unbounded();

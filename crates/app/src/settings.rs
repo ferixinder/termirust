@@ -1,18 +1,43 @@
 //! Preferences of this device. Nothing here is secret, so it is a plain JSON file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::*;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::theme::ThemeChoice;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "or_default")]
     pub theme: ThemeChoice,
+    #[serde(deserialize_with = "or_default")]
+    pub disable_completion: bool,
     /// A language tag. `None` follows the system.
+    #[serde(deserialize_with = "or_default")]
     pub language: Option<String>,
+    /// Custom keyboard shortcuts, keyed by action id. Missing entries use defaults.
+    #[serde(deserialize_with = "text_entries")]
+    pub shortcuts: BTreeMap<String, String>,
+}
+
+/// One unreadable value must not reset the other settings.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    from: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn text_entries<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let entries: BTreeMap<String, serde_json::Value> = or_default(from)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|(id, value)| Some((id, value.as_str()?.to_owned())))
+        .collect())
 }
 
 struct Current {
@@ -83,4 +108,25 @@ fn save(settings: &Settings, dir: Option<PathBuf>) -> std::io::Result<()> {
     let new = file.with_extension("json.new");
     std::fs::write(&new, serde_json::to_vec_pretty(settings)?)?;
     std::fs::rename(new, file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, ThemeChoice};
+
+    #[test]
+    fn an_unreadable_value_keeps_the_other_settings() {
+        let text = r#"{"theme": 5, "language": "tr", "disable_completion": true,
+            "shortcuts": {"copy": "ctrl-shift-x", "paste": 123}}"#;
+        let settings: Settings = serde_json::from_str(text).expect("settings");
+        assert_eq!(settings.theme, ThemeChoice::default());
+        assert_eq!(settings.language.as_deref(), Some("tr"));
+        assert!(settings.disable_completion);
+        assert_eq!(settings.shortcuts.len(), 1);
+
+        let text = r#"{"language": "tr", "shortcuts": null}"#;
+        let settings: Settings = serde_json::from_str(text).expect("settings");
+        assert_eq!(settings.language.as_deref(), Some("tr"));
+        assert!(settings.shortcuts.is_empty());
+    }
 }

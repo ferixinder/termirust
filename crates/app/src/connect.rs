@@ -21,6 +21,7 @@ const KEEPALIVE_SECONDS: u32 = 30;
 
 pub struct Route {
     pub target: Target,
+    pub mosh: bool,
     /// The host behind every hop, the destination last.
     pub hosts: Vec<HostId>,
     /// Passwords to answer questions with that ask for one.
@@ -30,10 +31,16 @@ pub struct Route {
 /// Collects everything needed to reach a host. The error says what is missing.
 pub fn route(data: &Data, id: HostId) -> std::result::Result<Route, Msg> {
     let host = data.host(id).ok_or(Msg::ErrorHostMissing)?;
-    if host.protocol != Protocol::Ssh {
+    let mosh = host.protocol == Protocol::Mosh;
+    if !mosh && host.protocol != Protocol::Ssh {
         return Err(Msg::ErrorNotSsh);
     }
     let settings = data.effective(host);
+    if mosh
+        && (settings.proxy.is_some() || settings.jump_hosts.as_ref().is_some_and(|h| !h.is_empty()))
+    {
+        return Err(Msg::MoshRoute);
+    }
     let mut hosts = Vec::new();
     add_hops(data, host, &mut vec![id], &mut hosts)?;
 
@@ -53,6 +60,7 @@ pub fn route(data: &Data, id: HostId) -> std::result::Result<Route, Msg> {
     target.environment = settings.environment;
     hosts.push(host);
     Ok(Route {
+        mosh,
         target,
         passwords: hosts.iter().map(|h| data.login(h).password).collect(),
         hosts: hosts.iter().map(|h| h.id).collect(),
@@ -494,6 +502,42 @@ mod tests {
     fn addresses(route: &Route) -> Vec<&str> {
         let jumps = route.target.jumps.iter();
         jumps.map(|hop| hop.endpoint.host.as_str()).collect()
+    }
+
+    #[test]
+    fn mosh_never_bypasses_a_route() {
+        let group = GroupId::new();
+        let mut dest = host("box", Some(group), Settings::default());
+        dest.protocol = Protocol::Mosh;
+        let id = dest.id;
+        let mut data = Data {
+            groups: vec![Group {
+                id: group,
+                label: String::new(),
+                parent: None,
+                settings: Settings::default(),
+            }],
+            hosts: vec![dest],
+            ..Data::default()
+        };
+        assert!(route(&data, id).expect("direct").mosh);
+        for settings in [
+            Settings {
+                proxy: Some(termirust_vault::ProxyId::new()),
+                ..Settings::default()
+            },
+            Settings {
+                jump_hosts: Some(vec![id]),
+                ..Settings::default()
+            },
+        ] {
+            data.hosts[0].settings = settings.clone();
+            assert!(matches!(route(&data, id), Err(Msg::MoshRoute)));
+            data.hosts[0].settings = Settings::default();
+            data.groups[0].settings = settings;
+            assert!(matches!(route(&data, id), Err(Msg::MoshRoute)));
+            data.groups[0].settings = Settings::default();
+        }
     }
 
     #[test]

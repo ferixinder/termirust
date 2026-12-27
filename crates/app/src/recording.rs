@@ -136,8 +136,9 @@ impl LogView {
                 match result {
                     Ok(((session, events), complete)) => {
                         let palette = terminal_palette(cx);
-                        this.terminal =
-                            Some(cx.new(|cx| TerminalView::new(session, events, palette, cx)));
+                        this.terminal = Some(
+                            cx.new(|cx| TerminalView::new(session, events, palette, None, cx)),
+                        );
                         if !complete {
                             this.error = Some(t(Msg::LogIncomplete, cx));
                         }

@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use gpui::*;
 use termirust_vault::{
-    DeviceKeys, Error, Forward, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
-    KnownHost, LockedVault, Opened, OsKeychain, Protocol, Proxy, ProxyId, Result, Secret,
-    SessionLog, Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
+    CommandHistory, DeviceKeys, Error, Forward, Group, GroupId, HistoryId, Host, HostId, Identity,
+    IdentityId, KeyId, KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result, Secret,
+    SessionLog, Settings, Snippet, SnippetId, SshKey, TemplateId, Vault, WorkspaceTemplate, Writer,
+    group_chain,
 };
 
 use crate::settings;
@@ -19,10 +20,23 @@ pub struct Data {
     pub keys: Vec<SshKey>,
     pub known_hosts: Vec<KnownHost>,
     pub proxies: Vec<Proxy>,
-    pub snippets: Vec<Snippet>,
+    pub snippets: Arc<[Snippet]>,
+    pub history: Arc<termirust_complete::History>,
     pub forwards: Vec<Forward>,
     pub logs: Vec<SessionLog>,
+    pub templates: Vec<WorkspaceTemplate>,
     pub has_password: bool,
+}
+
+fn history(vault: &Vault) -> Result<CommandHistory> {
+    let id = HistoryId::from_uuid(Default::default());
+    match vault.get(id.uuid()) {
+        Err(Error::NotFound) => Ok(CommandHistory {
+            id,
+            entries: Default::default(),
+        }),
+        result => result,
+    }
 }
 
 impl Data {
@@ -34,9 +48,11 @@ impl Data {
             keys: vault.list()?,
             known_hosts: vault.list()?,
             proxies: vault.list()?,
-            snippets: vault.list()?,
+            snippets: vault.list::<Snippet>()?.into(),
+            history: Arc::new(history(vault)?.entries),
             forwards: vault.list()?,
             logs: vault.list()?,
+            templates: vault.list()?,
             has_password: vault.has_password()?,
         };
         data.logs.sort_by_key(|log| std::cmp::Reverse(log.started));
@@ -47,9 +63,11 @@ impl Data {
         data.keys.sort_by_cached_key(|k| k.label.to_lowercase());
         data.proxies.sort_by_cached_key(|p| p.label.to_lowercase());
         data.forwards.sort_by_cached_key(|f| f.label.to_lowercase());
+        data.templates
+            .sort_by_cached_key(|t| t.label.to_lowercase());
         data.known_hosts
             .sort_by(|a, b| (&a.address, a.port).cmp(&(&b.address, b.port)));
-        data.snippets
+        Arc::make_mut(&mut data.snippets)
             .sort_by_cached_key(|s| (s.package.to_lowercase(), s.label.to_lowercase()));
         Ok(data)
     }
@@ -81,6 +99,10 @@ impl Data {
 
     pub fn snippet(&self, id: SnippetId) -> Option<&Snippet> {
         self.snippets.iter().find(|s| s.id == id)
+    }
+
+    pub fn template(&self, id: TemplateId) -> Option<&WorkspaceTemplate> {
+        self.templates.iter().find(|t| t.id == id)
     }
 
     /// How to log in to a host. Fields left empty in a host's own login come from its
@@ -150,6 +172,7 @@ pub enum State {
 pub struct Store {
     pub state: State,
     pub data: Data,
+    pending: Option<async_channel::Receiver<()>>,
 }
 
 struct Current(Entity<Store>);
@@ -181,6 +204,7 @@ pub fn init(keys: Arc<dyn DeviceKeys>, cx: &mut App) {
         })
         .detach();
         Store {
+            pending: None,
             state: State::Opening,
             data: Data::default(),
         }
@@ -204,20 +228,71 @@ impl Store {
         }
     }
 
-    /// Runs `work` with the vault in the background, then shows the new content.
-    fn with_vault<R: Send + 'static>(
-        &self,
+    /// Keep saves and clears in request order, even across several panes.
+    fn queued<R: Send + 'static, E: From<Error> + Send + 'static>(
+        &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&Vault) -> Result<R> + Send + 'static,
-    ) -> Task<Result<R>> {
+        work: impl FnOnce(&Vault) -> Result<R, E> + Send + 'static,
+    ) -> Task<Result<(R, async_channel::Sender<()>), E>> {
         let vault = self.vault();
-        let work = cx.background_spawn(async move {
+        let (done, wait) = async_channel::bounded(1);
+        let previous = self.pending.replace(wait);
+        cx.background_spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.recv().await;
+            }
             let vault = vault?;
-            let result = work(&vault)?;
-            Ok::<_, Error>((result, Data::load(&vault)?))
+            // Locked while waiting: drop the request with its passwords right away.
+            vault.check_open()?;
+            // Release the next request only after the UI has the new snapshot.
+            Ok((work(&vault)?, done))
+        })
+    }
+
+    pub fn history(
+        &mut self,
+        submission: Option<(termirust_complete::Submitted, termirust_complete::HostId)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let saved = self.queued(cx, move |vault| {
+            let mut record = history(vault)?;
+            if let Some((submitted, host)) = submission {
+                let now = jiff::Timestamp::now().as_second().max(0) as u64;
+                if !record.entries.record(submitted, host, now) {
+                    return Ok::<_, Error>(None);
+                }
+            } else {
+                record.entries = Default::default();
+            }
+            vault.put(&record)?;
+            Ok(Some(Arc::new(record.entries)))
         });
         cx.spawn(async move |this, cx| {
-            let (result, data) = work.await?;
+            let (history, _done) = saved.await?;
+            if let Some(history) = history {
+                let _ = this.update(cx, |this, cx| {
+                    if this.is_open() {
+                        this.data.history = history;
+                        cx.notify();
+                    }
+                });
+            }
+            Ok(())
+        })
+    }
+
+    /// Runs `work` with the vault in the background, then shows the new content.
+    pub fn with_vault<R: Send + 'static, E: From<Error> + Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Vault) -> Result<R, E> + Send + 'static,
+    ) -> Task<Result<R, E>> {
+        let work = self.queued(cx, move |vault| {
+            let result = work(vault)?;
+            Ok::<_, E>((result, Data::load(vault)?))
+        });
+        cx.spawn(async move |this, cx| {
+            let ((result, data), _done) = work.await?;
             let _ = this.update(cx, |this, cx| {
                 // The vault can have been locked in the meantime.
                 if matches!(this.state, State::Open(_)) {
@@ -231,38 +306,11 @@ impl Store {
 
     /// Stores changes: either all of them or none.
     pub fn change<R: Send + 'static>(
-        &self,
+        &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&Writer<'_>) -> Result<R> + Send + 'static,
     ) -> Task<Result<R>> {
         self.with_vault(cx, |vault| vault.write(change))
-    }
-
-    pub fn import_termius(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Task<
-        Result<
-            (termirust_import::Added, termirust_import::Skipped),
-            termirust_import::termius::Error,
-        >,
-    > {
-        use termirust_import::termius;
-        let read = cx.background_spawn(async {
-            let dir = termius::find().ok_or(termius::Error::NotInstalled)?;
-            let keychain = OsKeychain::default();
-            termius::read(&dir, |service| keychain.foreign(service, termius::ACCOUNT))
-        });
-        cx.spawn(async move |this, cx| {
-            let import = read.await?;
-            let skipped = import.skipped;
-            let saved = this
-                .update(cx, |this, cx| {
-                    this.with_vault(cx, move |vault| import.save(vault))
-                })
-                .map_err(|_| Error::Locked)?;
-            Ok((saved.await?, skipped))
-        })
     }
 
     pub fn is_open(&self) -> bool {
@@ -270,14 +318,18 @@ impl Store {
     }
 
     pub fn set_password(
-        &self,
+        &mut self,
         password: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         self.with_vault(cx, move |vault| vault.set_password(password.as_ref()))
     }
 
-    pub fn verify_password(&self, password: Secret, cx: &mut Context<Self>) -> Task<Result<bool>> {
+    pub fn verify_password(
+        &mut self,
+        password: Secret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
         self.with_vault(cx, move |vault| vault.verify_password(&password))
     }
 

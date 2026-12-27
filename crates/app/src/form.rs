@@ -241,13 +241,15 @@ pub fn frame(
         .when_some(error, |this, error| {
             this.child(
                 div()
+                    .id("form-error")
                     .flex_shrink_0()
                     .px_6()
                     .py_2()
                     .text_sm()
                     .bg(theme.danger.opacity(0.12))
                     .text_color(theme.danger)
-                    .child(error),
+                    .child(error)
+                    .test_support(),
             )
         })
 }

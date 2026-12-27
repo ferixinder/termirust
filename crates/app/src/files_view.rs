@@ -84,6 +84,14 @@ impl FilesView {
         self.browsers[1].read(cx).name(cx)
     }
 
+    /// The host opened on the right pane, if any.
+    pub fn host(&self, cx: &App) -> Option<termirust_vault::HostId> {
+        match self.browsers[1].read(cx).source() {
+            Some(Source::Host(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     fn on_browser(
         &mut self,
         side: usize,

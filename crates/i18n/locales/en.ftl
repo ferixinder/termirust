@@ -120,8 +120,8 @@ unlock = Unlock
 unlock-title = termirust is locked
 
 import-termius = Import from Termius
-import-termius-hint = Reads hosts, groups, logins, keys, port forwards and snippets of the Termius app on this computer. Termius is not changed, and nothing leaves this computer.
-import-running = Reading Termius data…
+import-termius-hint = Add new entries from a local profile or CSV file. Existing entries stay unchanged.
+import-running = Reading data…
 import-done = Import finished
 import-failed = Import failed
 import-not-installed = No Termius data was found on this computer.
@@ -134,18 +134,12 @@ imported-groups = { $count ->
     [one] { $count } new group
    *[other] { $count } new groups
 }
-imported-logins = { $count ->
-    [one] { $count } new login or key
-   *[other] { $count } new logins and keys
-}
+imported-logins = New logins: { $count }
 imported-snippets = { $count ->
     [one] { $count } new snippet
    *[other] { $count } new snippets
 }
-import-skipped = { $count ->
-    [one] { $count } entry was left out
-   *[other] { $count } entries were left out
-}
+import-skipped = Unreadable entries skipped: { $count }
 
 vault-failed = Your data could not be opened
 vault-error-locked = termirust is locked.
@@ -303,3 +297,101 @@ parity-odd = Odd
 flow-control = Flow control
 telnet-hint = Telnet encrypts nothing. Everything you type can be read on the way, passwords too.
 send-break = Send break signal
+
+import-openssh = Import from OpenSSH
+import-putty = Import from PuTTY
+import-csv = Choose CSV file…
+import-missing = No data found for this source.
+import-io = Could not read the data. Check its format and permissions.
+import-large = The data is too large or too deeply nested.
+import-encoding = Save the file as UTF-8 text and try again.
+import-address = The CSV header needs an address, host, hostname or ip column.
+file-picker-failed = Could not open the file picker.
+imported-keys = New keys: { $count }
+imported-known = New known hosts: { $count }
+imported-proxies = New proxies: { $count }
+imported-forwards = New port forwards: { $count }
+skipped-known = Skipped known host keys: { $count }
+skipped-protocols = Unsupported protocols skipped: { $count }
+skipped-match = Skipped Match blocks: { $count }
+skipped-proxies = Hosts skipped due to proxy or jump settings: { $count }
+
+backups = Encrypted backups
+backup-hint = Choose a file, then enter its backup password. Restoring adds missing records and leaves existing ones unchanged. Session log files stay on this computer.
+backup-password = Backup password
+backup-export = Export backup
+backup-restore = Restore backup
+backup-saved = Encrypted backup saved.
+backup-added = Added: { $count }
+backup-existing = Already present: { $count }
+backup-empty = Enter a backup password.
+backup-invalid = Choose a termirust backup file.
+backup-unreadable = The password is wrong or the backup is damaged.
+backup-newer = Open this backup with a newer version of termirust.
+backup-large = The backup exceeds the size limit.
+backup-io = Cannot read or write this file. Check permissions, free space and the file location.
+
+mosh = Mosh
+mosh-hint = Mosh starts over SSH, then uses UDP. Proxies and jump hosts are unsupported.
+mosh-route = Mosh needs direct UDP. A proxy or jump host is configured here or in a parent group.
+mosh-server = Cannot start mosh-server. Check that it is installed and a UTF-8 locale is available.
+mosh-socket = Could not start the Mosh UDP connection.
+mosh-silent = No reply from Mosh. Waiting for the connection to return…
+mosh-no-reply = No reply from Mosh. Check UDP access to the server.
+
+autocomplete = Autocomplete
+completion-hint = Suggest commands from encrypted history, snippets and built-ins. Only visibly echoed input is eligible. A command can still contain secrets.
+completion-focus = { $shortcut } to focus · Tab to insert
+clear-history = Clear command history
+history-cleared = History cleared.
+from-history = History
+from-snippet = Snippet
+from-builtin = Built-in
+
+nav-templates = Templates
+templates-empty-title = No workspace templates yet
+templates-empty-body = Save the open tabs and splits under a name to reopen them later.
+template-new = New workspace template
+template-save = Save workspace as template
+template-no-tabs = Open at least one terminal or file tab first.
+template-tabs = Saved layout
+template-tab-count = { $count ->
+    [one] { $count } tab
+   *[other] { $count } tabs
+}
+template-pane-count = { $count ->
+    [one] { $count } pane
+   *[other] { $count } panes
+}
+template-skipped-hosts = { $count ->
+    [one] Skipped { $count } deleted host.
+   *[other] Skipped { $count } deleted hosts.
+}
+template-all-missing = { $count ->
+    [one] Nothing could be opened because { $count } host was deleted.
+   *[other] Nothing could be opened because all { $count } hosts were deleted.
+}
+template-empty = This template has no tabs.
+template-too-large = This layout is too large for a template. The limit is 64 terminals and tabs, split at most 16 levels deep.
+template-split-horizontal = Side by side
+template-split-vertical = Stacked
+template-tab-heading = Tab { $index }
+
+shortcuts = Keyboard shortcuts
+shortcuts-hint = Click a shortcut and press a new key combination. Press Escape to cancel.
+shortcuts-customize = Customize shortcuts
+shortcuts-workspace = Workspace
+shortcuts-terminal = Terminal
+shortcut-press = Press keys…
+shortcut-reset = Reset to default
+shortcut-reset-all = Reset all
+shortcut-unusable = That key combination cannot be used as a shortcut. Use Ctrl, Alt, Cmd, a function key, or Shift with a navigation key.
+shortcut-conflicts = Some shortcuts use the same key combination.
+shortcut-conflicts-with = Conflicts with: { $other }
+shortcut-next-pane = Next terminal in the tab
+shortcut-toggle-panel = Show or hide the side panel
+shortcut-copy = Copy
+shortcut-paste = Paste
+shortcut-focus-suggestions = Focus autocomplete suggestions
+shortcut-page-up = Scroll up a page
+shortcut-page-down = Scroll down a page

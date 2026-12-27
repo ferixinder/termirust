@@ -11,13 +11,14 @@ use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::{ForwardId, GroupId, HostId, SnippetId};
+use termirust_vault::{ForwardId, GroupId, HostId, SnippetId, TemplateId};
 
 use crate::editor::Item;
 use crate::i18n::t;
 use crate::network_editors::{forward_summary, proxy_name};
 use crate::recording::local_time;
 use crate::store::{Data, data, store};
+use crate::templates;
 use crate::tunnels::{Status, status, tunnels};
 
 const ROW_HEIGHT: Pixels = px(30.);
@@ -27,16 +28,18 @@ pub enum Section {
     Hosts,
     Credentials,
     Snippets,
+    Templates,
     Network,
     KnownHosts,
     Logs,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Hosts,
         Self::Credentials,
         Self::Snippets,
+        Self::Templates,
         Self::Network,
         Self::KnownHosts,
         Self::Logs,
@@ -47,6 +50,7 @@ impl Section {
             Self::Hosts => Msg::NavHosts,
             Self::Credentials => Msg::NavCredentials,
             Self::Snippets => Msg::NavSnippets,
+            Self::Templates => Msg::NavTemplates,
             Self::Network => Msg::NavNetwork,
             Self::KnownHosts => Msg::NavKnownHosts,
             Self::Logs => Msg::NavLogs,
@@ -58,6 +62,7 @@ impl Section {
             Self::Hosts => IconName::Server,
             Self::Credentials => IconName::KeyRound,
             Self::Snippets => IconName::Braces,
+            Self::Templates => IconName::LayoutTemplate,
             Self::Network => IconName::ArrowLeftRight,
             Self::KnownHosts => IconName::FingerprintPattern,
             Self::Logs => IconName::ScrollText,
@@ -70,6 +75,7 @@ impl Section {
             Self::Hosts => &[New::Host, New::Group],
             Self::Credentials => &[New::Identity, New::Key],
             Self::Snippets => &[New::Snippet],
+            Self::Templates => &[New::Template],
             Self::Network => &[New::Forward, New::Proxy],
             Self::KnownHosts | Self::Logs => &[],
         }
@@ -80,6 +86,7 @@ impl Section {
             Self::Hosts => (Msg::HostsEmptyTitle, Msg::HostsEmptyBody),
             Self::Credentials => (Msg::CredentialsEmptyTitle, Msg::CredentialsEmptyBody),
             Self::Snippets => (Msg::SnippetsEmptyTitle, Msg::SnippetsEmptyBody),
+            Self::Templates => (Msg::TemplatesEmptyTitle, Msg::TemplatesEmptyBody),
             Self::Network => (Msg::NetworkEmptyTitle, Msg::NetworkEmptyBody),
             Self::KnownHosts => (Msg::KnownHostsEmptyTitle, Msg::KnownHostsEmptyBody),
             Self::Logs => (Msg::LogsEmptyTitle, Msg::LogsEmptyBody),
@@ -94,17 +101,19 @@ pub enum New {
     Identity,
     Key,
     Snippet,
+    Template,
     Forward,
     Proxy,
 }
 
 impl New {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Host,
         Self::Group,
         Self::Identity,
         Self::Key,
         Self::Snippet,
+        Self::Template,
         Self::Forward,
         Self::Proxy,
     ];
@@ -118,6 +127,7 @@ impl New {
             Self::Identity => Msg::IdentityNew,
             Self::Key => Msg::KeyNew,
             Self::Snippet => Msg::SnippetNew,
+            Self::Template => Msg::TemplateSave,
             Self::Forward => Msg::ForwardNew,
             Self::Proxy => Msg::ProxyNew,
         }
@@ -130,6 +140,7 @@ impl New {
             Self::Identity => IconName::User,
             Self::Key => IconName::KeyRound,
             Self::Snippet => IconName::Braces,
+            Self::Template => IconName::LayoutTemplate,
             Self::Forward => IconName::ArrowLeftRight,
             Self::Proxy => IconName::Globe,
         }
@@ -140,6 +151,7 @@ pub enum ExplorerEvent {
     Open(Item),
     Connect(HostId),
     Run(SnippetId),
+    OpenTemplate(TemplateId),
     Toggle(ForwardId),
     New(New),
     ImportTermius,
@@ -226,6 +238,7 @@ impl Explorer {
                 credentials(data, &search, t(Msg::Identities, cx), t(Msg::Keys, cx))
             }
             Section::Snippets => snippets(data, &search),
+            Section::Templates => template_rows(data, &search, cx),
             Section::Network => network(data, &search, t(Msg::Forwards, cx), t(Msg::Proxies, cx)),
             Section::KnownHosts => known_hosts(data, &search),
             Section::Logs => logs(data, &search),
@@ -263,6 +276,7 @@ impl Explorer {
             Item::Host(id) if clicks == 2 => cx.emit(ExplorerEvent::Connect(id)),
             Item::Group(id) if clicks == 2 => self.toggle(id, cx),
             Item::Snippet(id) if clicks == 2 => cx.emit(ExplorerEvent::Run(id)),
+            Item::Template(id) if clicks == 2 => cx.emit(ExplorerEvent::OpenTemplate(id)),
             Item::Forward(id) if clicks == 2 => cx.emit(ExplorerEvent::Toggle(id)),
             item if clicks == 1 => self.open(item, cx),
             _ => {}
@@ -351,6 +365,7 @@ impl Explorer {
                     Item::Forward(_) => IconName::ArrowLeftRight,
                     Item::Proxy(_) => IconName::Globe,
                     Item::Log(_) => IconName::ScrollText,
+                    Item::Template(_) => IconName::LayoutTemplate,
                 };
                 let icon_color = match item {
                     Item::Forward(id) => match status(id, cx) {
@@ -467,6 +482,19 @@ impl Explorer {
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::ImportTermius)),
                             ),
+                    ),
+                )
+            })
+            .when(!searching && self.section == Section::Templates, |this| {
+                this.child(
+                    h_flex().pt_2().child(
+                        Button::new("save-template-empty")
+                            .outline()
+                            .small()
+                            .label(t(Msg::TemplateSave, cx))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ExplorerEvent::New(New::Template))
+                            })),
                     ),
                 )
             })
@@ -691,7 +719,7 @@ fn with_headings(parts: [(SharedString, Vec<Row>); 2]) -> Vec<Row> {
 fn snippets(data: &Data, search: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut package = "";
-    for snippet in &data.snippets {
+    for snippet in data.snippets.iter() {
         let text = format!("{} {}", snippet.label, snippet.package).to_lowercase();
         if !text.contains(search) {
             continue;
@@ -703,6 +731,20 @@ fn snippets(data: &Data, search: &str) -> Vec<Row> {
         rows.push(row(Item::Snippet(snippet.id), &snippet.label, ""));
     }
     rows
+}
+
+fn template_rows(data: &Data, search: &str, cx: &App) -> Vec<Row> {
+    data.templates
+        .iter()
+        .filter(|template| template.label.to_lowercase().contains(search))
+        .map(|template| {
+            row(
+                Item::Template(template.id),
+                &template.label,
+                templates::summary(template, cx),
+            )
+        })
+        .collect()
 }
 
 fn known_hosts(data: &Data, search: &str) -> Vec<Row> {
