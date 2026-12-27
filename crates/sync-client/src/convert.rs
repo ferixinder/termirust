@@ -139,6 +139,10 @@ impl Local {
         }
     }
 
+    pub(crate) fn id(&self) -> Uuid {
+        each!(self, record => record.uuid())
+    }
+
     pub(crate) fn put(&self, writer: &Writer<'_>) -> Result<()> {
         Ok(each!(self, record => writer.put(record))?)
     }

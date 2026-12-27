@@ -151,6 +151,26 @@ impl<'a> View<'a> {
         self.links.conflicts.remove(&outer(id));
     }
 
+    /// Continues a record under a new id. A secret that was kept out stays out.
+    fn renew(&mut self, id: Id) -> Result<()> {
+        let local = self.names.get(&id).copied();
+        let withheld = self.links.withheld.get(&outer(id)).copied();
+        self.unlink(id);
+        if let (Some(local), Some(secrets)) = (local, withheld) {
+            self.withhold(local, secrets)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the secret of a record out that the account does not know yet.
+    fn withhold(&mut self, local: Uuid, secrets: Hash) -> Result<()> {
+        let id = Id::generate()?;
+        self.links.ids.insert(local, outer(id));
+        self.names.insert(id, local);
+        self.links.withheld.insert(outer(id), secrets);
+        Ok(())
+    }
+
     /// Takes a version of the account over into the vault.
     fn accept(
         &mut self,
@@ -288,7 +308,7 @@ impl Links {
                 .local(*id)
                 .is_some_and(|local| local.kind() != row.kind())
             {
-                view.unlink(*id);
+                view.renew(*id)?;
             }
         }
         // New records first, because the others can refer to them in any order.
@@ -438,7 +458,7 @@ impl Links {
         if choice == Choice::Mine || (choice == Choice::Both && is_deleted) {
             // A deleted record cannot come back, but its content can under another id.
             if is_deleted {
-                view.unlink(id);
+                view.renew(id)?;
             }
             return view.repair(writer);
         }
@@ -453,7 +473,12 @@ impl Links {
         if choice == Choice::Both
             && let Some(mine) = view.local(id)
         {
-            mine.copy().put(writer)?;
+            let copy = mine.copy();
+            copy.put(writer)?;
+            let withheld = view.links.withheld.get(&outer(id)).copied();
+            if let Some(secrets) = withheld.filter(|old| copy.secrets() == Some(*old)) {
+                view.withhold(copy.id(), secrets)?;
+            }
         }
         view.accept(writer, id, row.kind(), row.value(), !state.secrets())?;
         view.repair(writer)

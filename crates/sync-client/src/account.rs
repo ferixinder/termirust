@@ -11,6 +11,7 @@ use termirust_vault::Writer;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::join::NewDeviceKeys;
 use crate::merge::outer;
 use crate::remote::short_id;
 use crate::{Links, Result};
@@ -48,9 +49,12 @@ pub(crate) const MAX_NAME: usize = 64;
 fn is_plain(c: char) -> bool {
     !c.is_control()
         && !matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}')
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
 }
 
 pub(crate) fn name(state: &State, id: Id) -> String {
@@ -291,18 +295,33 @@ impl Wishes {
         Ok(writer.sync_part("wishes")?.unwrap_or_default())
     }
 
+    /// Forgets what has happened. Together with storing the account, so that a wish never
+    /// undoes what somebody decided later.
+    pub fn settle(writer: &Writer<'_>, account: &Account) -> Result<()> {
+        let mut wishes = Self::load(writer)?;
+        if wishes.remove.is_empty() && !wishes.without_secrets {
+            return Ok(());
+        }
+        let devices = account.chain.roster().map_or(&[][..], |r| &r.devices);
+        let current: BTreeSet<Uuid> = devices.iter().filter_map(Bundle::id).map(outer).collect();
+        wishes.remove.retain(|id| current.contains(id));
+        wishes.without_secrets &= account.state.secrets();
+        wishes.save(writer)
+    }
+
     pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
         Ok(writer.put_sync_part("wishes", self)?)
     }
 }
 
-/// The device that replaces all others, kept before the server hears of it. Otherwise a lost
-/// answer could leave an account that nobody can open.
+/// An unfinished recovery, kept before the server hears of it. Otherwise a lost answer could
+/// leave an account that nobody can open.
 pub(crate) struct Rescue {
     pub genesis: Hash,
-    pub device: Id,
-    pub signing: Secret,
-    pub wrapping: Secret,
+    /// The verified history that the last request continues.
+    pub seen: Pin,
+    /// One for every request that may have arrived. The last one belongs to `proposal`.
+    pub devices: Vec<NewDeviceKeys>,
     pub proposal: Outbox,
 }
 
@@ -312,23 +331,37 @@ impl Rescue {
             return Ok(None);
         };
         let mut input = Decoder::new(&bytes.0, LIMIT)?;
-        let rescue = Self {
-            genesis: input.array()?,
-            device: Id::new(input.array()?)?,
-            signing: Secret::decode(input.take(32)?)?,
-            wrapping: Secret::decode(input.take(32)?)?,
-            proposal: Outbox::read(&mut input)?,
-        };
+        let genesis = input.array()?;
+        let seen = Pin::decode(input.take(80)?)?;
+        let mut devices = Vec::new();
+        for _ in 0..input.count(LIMIT)? {
+            devices.push(NewDeviceKeys {
+                id: Id::new(input.array()?)?,
+                signing: Secret::decode(input.take(32)?)?,
+                wrapping: Secret::decode(input.take(32)?)?,
+            });
+        }
+        let proposal = Outbox::read(&mut input)?;
         input.finish()?;
-        Ok(Some(rescue))
+        Ok(Some(Self {
+            genesis,
+            seen,
+            devices,
+            proposal,
+        }))
     }
 
     pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
-        let mut out = Encoder::with_capacity(LIMIT, 112 + self.proposal.size());
+        let size = 116 + 80 * self.devices.len() + self.proposal.size();
+        let mut out = Encoder::with_capacity(LIMIT, size);
         out.put(&self.genesis)?;
-        out.put(&self.device.bytes())?;
-        out.put(self.signing.0.as_ref())?;
-        out.put(self.wrapping.0.as_ref())?;
+        out.put(&self.seen.encode()?)?;
+        out.count(self.devices.len(), LIMIT)?;
+        for device in &self.devices {
+            out.put(&device.id.bytes())?;
+            out.put(device.signing.0.as_ref())?;
+            out.put(device.wrapping.0.as_ref())?;
+        }
         self.proposal.write(&mut out)?;
         Bytes::put(writer, "rescue", &mut out.finish())
     }

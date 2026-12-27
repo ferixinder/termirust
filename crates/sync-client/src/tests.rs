@@ -506,6 +506,35 @@ fn a_deletion_elsewhere_does_not_cost_a_secret_that_is_only_here() {
 }
 
 #[test]
+fn a_restored_record_keeps_its_excluded_password_out() {
+    for choice in [Choice::Mine, Choice::Both] {
+        let (mut account, mut a, mut b) = pair(false);
+        a.put(&identity("excluded"));
+        a.sync(&mut account);
+        b.sync(&mut account);
+        account.set_secrets(true);
+        b.sync(&mut account);
+        b.vault
+            .delete::<Identity>(b.one::<Identity>().id.uuid())
+            .expect("deleted");
+        b.sync(&mut account);
+        a.sync(&mut account);
+        a.resolve(&account, choice);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(password(&a).as_deref(), Some("excluded"));
+        assert_eq!(password(&b), None);
+        // Until the user changes it.
+        let mut mine = a.one::<Identity>();
+        mine.password = Some(Secret::new("shared"));
+        a.put(&mine);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(password(&b).as_deref(), Some("shared"));
+    }
+}
+
+#[test]
 fn edits_elsewhere_do_not_cost_a_secret_that_is_only_here() {
     let (mut account, mut a, mut b) = pair(false);
     let key = SshKey {

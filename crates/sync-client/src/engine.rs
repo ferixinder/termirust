@@ -346,7 +346,7 @@ impl Run<'_> {
         let is_done = self.change(&Change::Remove(ids))?
             && (!wishes.without_secrets || self.change(&Change::Secrets(false))?);
         if is_done {
-            self.write(|w| Wishes::default().save(w))?;
+            self.write(|w| Wishes::settle(w, &self.account))?;
         }
         Ok(is_done)
     }
@@ -436,6 +436,7 @@ impl Run<'_> {
             links.pull(w, &old_state, &self.account.state, preference)?;
             save_links(w, &links)?;
             note_devices(w, old_roster.as_ref(), self.account.chain.roster())?;
+            Wishes::settle(w, &self.account)?;
             // Another object has the place that this one was made for.
             Outbox::clear(w)?;
             self.account.save(w)
@@ -560,6 +561,7 @@ impl Run<'_> {
             if is_late {
                 note_devices(w, old_roster.as_ref(), self.account.chain.roster())?;
             }
+            Wishes::settle(w, &self.account)?;
             Outbox::clear(w)?;
             self.account.save(w)
         })

@@ -11,7 +11,7 @@ use termirust_sync_protocol::{
 use termirust_vault::Vault;
 use zeroize::Zeroizing;
 
-use crate::account::{Account, Outbox, Rescue, load_links, save_links};
+use crate::account::{Account, Outbox, Rescue, Wishes, load_links, save_links};
 use crate::merge::Preference;
 use crate::remote::{Remote, Transport};
 use crate::walk::{Fault, Known, Taken, Walk};
@@ -84,20 +84,10 @@ fn note_attempt(vault: &Vault) -> Result<()> {
 }
 
 /// The secrets of a device that no account knows yet.
-struct NewDeviceKeys {
-    id: Id,
-    signing: Secret,
-    wrapping: Secret,
-}
-
-impl From<Rescue> for NewDeviceKeys {
-    fn from(rescue: Rescue) -> Self {
-        Self {
-            id: rescue.device,
-            signing: rescue.signing,
-            wrapping: rescue.wrapping,
-        }
-    }
+pub(crate) struct NewDeviceKeys {
+    pub id: Id,
+    pub signing: Secret,
+    pub wrapping: Secret,
 }
 
 impl NewDeviceKeys {
@@ -146,11 +136,18 @@ fn adopt(vault: &Vault, account: &Account) -> Result<()> {
             Some(_) => load_links(w)?,
             None => Default::default(),
         };
+        // What the user asked for before still goes first.
+        let wishes = match before {
+            Some(_) => Wishes::load(w)?,
+            None => Wishes::default(),
+        };
         w.delete_sync()?;
         let old = before.map_or_else(|| State::empty(false), |old| old.state);
         // Nobody knows whether secrets were off in the meantime.
         links.pull(w, &old, &account.state, Preference::Flipped)?;
         save_links(w, &links)?;
+        wishes.save(w)?;
+        Wishes::settle(w, account)?;
         account.save(w)
     })
 }
@@ -355,7 +352,12 @@ impl Recovery {
             sequence: 0,
             head: code.genesis,
         };
-        let newest = known.map_or(genesis, |account| account.newest);
+        let rescue = vault.try_write(Rescue::load)?;
+        let rescue = rescue.filter(|rescue| rescue.genesis == code.genesis);
+        let known = known.map(|account| account.newest);
+        let known = known.into_iter().chain(rescue.map(|rescue| rescue.seen));
+        let newest = known.max_by_key(|pin| (pin.epoch, pin.sequence));
+        let newest = newest.unwrap_or(genesis);
         let (end, taken) = open(&mut remote, &keys, code.genesis, newest)?;
         if let Some(err) = taken.stopped {
             return Err(err);
@@ -415,44 +417,62 @@ impl Recovery {
         let genesis = self.code.genesis;
         let earlier = vault.try_write(Rescue::load)?;
         let earlier = earlier.filter(|rescue| rescue.genesis == genesis);
-        let fits = |rescue: &Rescue| {
-            let header = &rescue.proposal.header;
-            self.end.clone().verify_manifest(header).is_ok()
+        let (mut devices, earlier) = match earlier {
+            Some(rescue) => (rescue.devices, Some(rescue.proposal)),
+            None => (Vec::new(), None),
         };
-        let rescue = match earlier {
-            // Whether it arrived or not, the same bytes are right.
-            Some(rescue) if fits(&rescue) => rescue,
-            earlier => {
-                if let Some(rescue) = earlier {
-                    let device = NewDeviceKeys::from(rescue);
-                    match remote.login(&device.keys()?) {
-                        // It did arrive. Only the answer was lost.
-                        Ok(()) => return enter(&mut remote, device, genesis, self.end.pin()),
-                        Err(Error::Refused(401)) => (),
-                        Err(err) => return Err(err),
-                    }
-                }
-                let rescue = self.propose(secrets)?;
+        // An earlier request did arrive. Only the answer was lost.
+        let roster = self.end.roster().ok_or(Error::Rollback)?;
+        for index in 0..devices.len() {
+            if roster.devices.contains(&devices[index].keys()?.bundle()) {
+                let device = devices.swap_remove(index);
+                return enter(&mut remote, device, genesis, self.end.pin());
+            }
+        }
+
+        let state = self.state.clone();
+        let state = state.unwrap_or_else(|| State::empty(secrets));
+        let content = state.encode()?;
+        // The same bytes are right whether they arrived or not, but only for the content that
+        // the user has seen.
+        let earlier = earlier.filter(|earlier| {
+            let mut chain = self.end.clone();
+            *earlier.content == *content && chain.verify_manifest(&earlier.header).is_ok()
+        });
+        let proposal = match earlier {
+            Some(proposal) => proposal,
+            None => {
+                let device = NewDeviceKeys::generate()?;
+                let proposal = self.end.propose_manifest(
+                    Action::Recover,
+                    &self.keys,
+                    self.keys.bundle(),
+                    &[device.keys()?.bundle()],
+                    &content,
+                )?;
+                devices.push(device);
+                let rescue = Rescue {
+                    genesis,
+                    seen: self.end.pin(),
+                    devices,
+                    proposal: Outbox::new(true, proposal, content),
+                };
                 vault.try_write(|w| rescue.save(w))?;
-                rescue
+                devices = rescue.devices;
+                rescue.proposal
             }
         };
+        let device = devices.pop().ok_or(Content::Unusable)?;
+        let keys = device.keys()?;
 
         let upload = Upload {
-            header: &rescue.proposal.header,
-            blob: &rescue.proposal.blob,
+            header: &proposal.header,
+            blob: &proposal.blob,
         };
         let pin = remote.submit(&self.keys, true, upload)?;
         let mut chain = self.end.clone();
-        let device = NewDeviceKeys {
-            id: rescue.device,
-            signing: rescue.signing,
-            wrapping: rescue.wrapping,
-        };
-        let keys = device.keys()?;
         let manifest = chain.verify_manifest(upload.header)?;
         let key = manifest.open(&keys, upload.blob)?.0;
-        let state = State::decode(&rescue.proposal.content)?;
         // The server has to know the new device before this vault relies on it.
         remote.token = None;
         if pin != chain.pin() || remote.head(&keys)? != pin {
@@ -461,26 +481,5 @@ impl Recovery {
         let endpoint = self.code.endpoint.clone();
         let account = device.account(endpoint, genesis, chain, key, state);
         adopt(vault, &account)
-    }
-
-    fn propose(&self, secrets: bool) -> Result<Rescue> {
-        let state = self.state.clone();
-        let state = state.unwrap_or_else(|| State::empty(secrets));
-        let content = state.encode()?;
-        let device = NewDeviceKeys::generate()?;
-        let proposal = self.end.propose_manifest(
-            Action::Recover,
-            &self.keys,
-            self.keys.bundle(),
-            &[device.keys()?.bundle()],
-            &content,
-        )?;
-        Ok(Rescue {
-            genesis: self.code.genesis,
-            device: device.id,
-            signing: device.signing,
-            wrapping: device.wrapping,
-            proposal: Outbox::new(true, proposal, content),
-        })
     }
 }

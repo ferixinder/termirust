@@ -132,7 +132,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
   verify inclusion with the replacement device and wipe recovery material on exit. Keep
   the replacement keys and the exact request under local encryption before sending it. After
-  a lost reply send the same bytes, or log in with those keys if the history has moved on.
+  a lost reply send the same bytes if the user agrees to the same content, or go on with
+  those keys once the verified roster lists them. Keep the keys of every request that may
+  have arrived, and require the cut that it continued on every later path.
   If the current snapshot or R's envelope is unusable and no local state exists, warn,
   then sign action 4 with an empty snapshot. The old secrets flag is unreadable, so ask
   again and default to 0. Later pushes and imports follow the new flag. Data then comes

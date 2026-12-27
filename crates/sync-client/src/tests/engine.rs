@@ -779,6 +779,85 @@ fn a_recovery_survives_a_lost_answer() {
 }
 
 #[test]
+fn a_repeated_recovery_sends_what_was_agreed_to_now() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    let older = a.account().chain.pin();
+    a.submit(true, |account| {
+        let roster = account.chain.roster().expect("a roster");
+        let keys = account.keys().expect("keys");
+        let chain = &account.chain;
+        chain
+            .propose_manifest(
+                Action::Compact,
+                &keys,
+                roster.recovery,
+                &roster.devices,
+                b"nonsense",
+            )
+            .expect("signed")
+    });
+    let mut new = server.device();
+    let vault = new.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    assert_eq!(recovery.records(), None);
+    new.trouble.lock().expect("lock").block = Some("/epochs");
+    assert!(recovery.finish(&vault, &mut new.wire, true).is_err());
+
+    // What was seen then cannot be hidden now.
+    new.trouble.lock().expect("lock").head = Some(older);
+    let hidden = Recovery::open(&vault, &mut new.wire, &code);
+    assert!(matches!(hidden, Err(Error::Rollback)));
+    new.trouble.lock().expect("lock").head = None;
+
+    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let finished = recovery.finish(&vault, &mut new.wire, false);
+    finished.expect("recovered");
+    assert!(!new.status().secrets);
+
+    // The server has the same, as the next one to read it finds out.
+    let mut next = server.device();
+    let vault = next.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut next.wire, &code).expect("opened");
+    assert_eq!(recovery.records(), Some(0));
+    let finished = recovery.finish(&vault, &mut next.wire, true);
+    finished.expect("recovered");
+    assert!(!next.status().secrets);
+}
+
+#[test]
+fn a_wish_outlives_a_recovery_but_not_its_fulfilment() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    a.vault.put(&identity("old"));
+    a.sync();
+    let mut mine = a.vault.one::<Identity>();
+    mine.password = Some(Secret::new("new"));
+    a.vault.put(&mine);
+    a.trouble.lock().expect("lock").block = Some("/epochs");
+    assert!(a.engine.sync_secrets(false).is_err());
+    let vault = a.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut a.wire, &code).expect("opened");
+    let finished = recovery.finish(&vault, &mut a.wire, true);
+    finished.expect("recovered");
+    a.sync();
+    assert!(!a.status().secrets);
+    assert_eq!(password(&a.vault).as_deref(), Some("new"));
+
+    // Somebody else may decide otherwise afterwards.
+    let mut b = add_device(&server, &mut a);
+    a.engine.sync_secrets(true).expect("changed");
+    b.sync();
+    a.lose("/epochs");
+    assert!(a.engine.sync_secrets(false).is_err());
+    b.sync();
+    assert!(!b.status().secrets);
+    b.engine.sync_secrets(true).expect("changed");
+    a.sync();
+    assert!(a.status().secrets);
+}
+
+#[test]
 fn a_recovery_the_server_only_claims_is_not_believed() {
     let server = Server::start();
     let (mut a, code) = server.first_device(true);
