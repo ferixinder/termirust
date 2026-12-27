@@ -182,6 +182,9 @@ impl SettingsPage {
                 .selected(disabled == off)
                 .on_click(move |_, _, cx| {
                     crate::settings::update(cx, |s| s.disable_update_check = off);
+                    if !off {
+                        updates(cx).update(cx, |updates, cx| updates.check(cx));
+                    }
                     cx.refresh_windows();
                 })
         });
