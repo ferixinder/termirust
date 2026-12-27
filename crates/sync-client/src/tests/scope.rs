@@ -49,6 +49,13 @@ impl Device {
         self.vault.try_write(|w| links.keep(w, ids)).expect("kept");
     }
 
+    /// Adds a host that was never synced.
+    fn keep_before(&mut self, host: &Host, is_picked: bool) {
+        Status::pick(&self.vault, is_picked).expect("picked");
+        self.put(host);
+        self.keep(&[host.id.uuid()]);
+    }
+
     fn share(&mut self, ids: &[uuid::Uuid]) {
         let links = &mut self.links;
         self.vault
@@ -239,4 +246,204 @@ fn a_change_elsewhere_is_not_lost_by_keeping_a_host_here() {
     b.sync(&mut account);
     assert!(b.all::<Host>().is_empty());
     assert_eq!(a.one::<Host>().notes, "");
+}
+
+#[test]
+fn a_secret_that_was_kept_out_stays_out_when_its_host_is_shared() {
+    let mut account = Account::new(false);
+    let (mut a, mut b) = (Device::new(), Device::new());
+    let own = super::identity("secret");
+    let mut only = host("only");
+    only.settings.identity = Some(own.id);
+    a.put(&own);
+    a.put(&only);
+    a.pick();
+    a.sync(&mut account);
+    // Somebody else turns syncing of secrets on.
+    account.set_secrets(true);
+    a.sync(&mut account);
+    a.share(&[only.id.uuid()]);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.labels(), ["only"]);
+    assert!(b.one::<Identity>().password.is_none());
+
+    // It does not matter how often the user changes their mind.
+    a.keep(&[only.id.uuid()]);
+    a.sync(&mut account);
+    a.share(&[only.id.uuid()]);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert!(b.one::<Identity>().password.is_none());
+    assert!(a.one::<Identity>().password.is_some());
+}
+
+#[test]
+fn a_new_user_of_a_kept_jump_host_brings_it_back() {
+    let mut account = Account::new(true);
+    let (mut a, mut b) = (Device::new(), Device::new());
+    let folder = group("folder");
+    let mut jump = host("jump");
+    jump.group = Some(folder.id);
+    a.put(&folder);
+    a.put(&jump);
+    a.sync(&mut account);
+    b.sync(&mut account);
+
+    a.keep(&[folder.id.uuid()]);
+    let mut late = host("late");
+    late.settings.jump_hosts = Some(vec![b.one::<Host>().id]);
+    b.put(&late);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert!(a.open_conflicts(&account).is_empty());
+    for device in [&a, &b] {
+        assert_eq!(device.labels(), ["jump", "late"]);
+        let all = device.all::<Host>();
+        let jump = all.iter().find(|host| host.label == "jump").expect("there");
+        let late = all.iter().find(|host| host.label == "late").expect("there");
+        assert_eq!(late.settings.jump_hosts, Some(vec![jump.id]));
+        assert_eq!(jump.group, Some(device.one::<Group>().id));
+    }
+}
+
+#[test]
+fn a_new_user_of_a_deleted_jump_host_is_a_question() {
+    for choice in [Choice::Mine, Choice::Theirs] {
+        let mut account = Account::new(true);
+        let (mut a, mut b) = (Device::new(), Device::new());
+        let jump = host("jump");
+        a.put(&jump);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        a.vault.delete::<Host>(jump.id.uuid()).expect("deleted");
+        let mut late = host("late");
+        late.settings.jump_hosts = Some(vec![b.one::<Host>().id]);
+        b.put(&late);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(a.open_conflicts(&account).len(), 1);
+        let used = |device: &Device| {
+            let mut all = device.all::<Host>().into_iter();
+            let late = all.find(|host| host.label == "late").expect("there");
+            late.settings.jump_hosts.unwrap_or_default().len()
+        };
+        assert_eq!(used(&b), 1);
+        a.resolve(&account, choice);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        let is_back = choice == Choice::Theirs;
+        assert_eq!(b.labels().len(), 1 + usize::from(is_back));
+        assert_eq!(a.labels(), b.labels());
+        assert_eq!(used(&b), usize::from(is_back));
+    }
+}
+
+#[test]
+fn deleting_a_kept_host_does_not_send_what_it_used() {
+    for is_picked in [false, true] {
+        let mut account = Account::new(true);
+        let mut a = Device::new();
+        a.sync(&mut account);
+        let own = identity("own");
+        let mut only = host("only");
+        only.settings.identity = Some(own.id);
+        a.keep_before(&only, is_picked);
+        a.put(&own);
+        a.put(&known(&only.address));
+        a.sync(&mut account);
+        a.vault.delete::<Host>(only.id.uuid()).expect("deleted");
+        a.sync(&mut account);
+        Status::pick(&a.vault, false).expect("everything");
+        a.sync(&mut account);
+        assert_eq!(count(&account), 0);
+        // But the user can still send it.
+        a.share(&[own.id.uuid()]);
+        a.sync(&mut account);
+        assert_eq!(count(&account), 1);
+    }
+}
+
+#[test]
+fn a_host_key_follows_the_host_on_its_port() {
+    let mut account = Account::new(true);
+    let mut a = Device::new();
+    let mut folder = group("folder");
+    folder.settings.port = Some(2222);
+    let mut only = host("only");
+    only.group = Some(folder.id);
+    let mut open = host("open");
+    open.settings.port = Some(2200);
+    a.put(&folder);
+    a.keep_before(&only, false);
+    a.put(&open);
+    for port in [2222, 2200] {
+        let mut known = known(&only.address);
+        known.port = port;
+        a.put(&known);
+    }
+    a.sync(&mut account);
+    let rows = account.state().rows();
+    let ports = rows.filter_map(|(_, row)| match row.value()? {
+        Value::KnownHost(known) => Some(known.port),
+        _ => None,
+    });
+    assert_eq!(ports.collect::<Vec<_>>(), [2200]);
+}
+
+#[test]
+fn a_shared_group_counts_for_what_comes_into_it_later() {
+    let mut account = Account::new(true);
+    let mut a = Device::new();
+    let folder = group("folder");
+    a.put(&folder);
+    a.pick();
+    a.share(&[folder.id.uuid()]);
+    a.sync(&mut account);
+    let below = group_in("below", Some(folder.id));
+    let mut first = host("first");
+    first.group = Some(below.id);
+    a.put(&below);
+    a.put(&first);
+    a.put(&host("outside"));
+    a.sync(&mut account);
+    assert_eq!(count(&account), 3);
+
+    // The closest decision counts.
+    a.keep(&[below.id.uuid()]);
+    let mut second = host("second");
+    second.group = Some(below.id);
+    let mut third = host("third");
+    third.group = Some(folder.id);
+    a.put(&second);
+    a.put(&third);
+    a.sync(&mut account);
+    assert_eq!(count(&account), 2);
+}
+
+#[test]
+fn a_long_chain_of_jump_hosts_is_followed_quickly() {
+    let mut account = Account::new(true);
+    let mut a = Device::new();
+    let mut last: Option<Host> = None;
+    let mut first = None;
+    a.vault
+        .try_write(|w| {
+            for number in 0..3000 {
+                let mut next = host(&number.to_string());
+                next.settings.jump_hosts = last.as_ref().map(|host| vec![host.id]);
+                w.put(&next)?;
+                first.get_or_insert(next.id);
+                last = Some(next);
+            }
+            Ok::<_, crate::Error>(())
+        })
+        .expect("stored");
+    let start = std::time::Instant::now();
+    a.keep(&[first.expect("first").uuid()]);
+    a.sync(&mut account);
+    assert_eq!(count(&account), 0);
+    assert!(start.elapsed().as_secs() < 20);
 }

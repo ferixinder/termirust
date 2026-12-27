@@ -536,7 +536,7 @@ sync-error-old-server = The server does not know sign-in with a password yet. Up
 sync-error-answer = The server sent something unexpected.
 
 sign-in = Sign in
-sign-in-hint = Enter the address of your server, and the user name and password that you chose on another computer. Everything arrives at once. What is already on this computer stays and is synced too.
+sign-in-hint = Enter the address of your server, and the user name and password that you chose on another computer. Everything arrives at once. What is already on this computer stays and is synced too, also its passwords if your account syncs them.
 sign-in-address = Server address
 sign-in-name = User name
 sign-in-password = Password

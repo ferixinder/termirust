@@ -488,7 +488,7 @@ sync-error-old-server = Sunucu parolayla girişi henüz bilmiyor. Önce sunucuyu
 sync-error-answer = Sunucu beklenmeyen bir yanıt gönderdi.
 
 sign-in = Giriş yap
-sign-in-hint = Sunucunun adresini, başka bir bilgisayarda belirlediğin kullanıcı adını ve parolayı gir. Her şey hemen gelir. Bu bilgisayarda olanlar da kalır ve eşitlenir.
+sign-in-hint = Sunucunun adresini, başka bir bilgisayarda belirlediğin kullanıcı adını ve parolayı gir. Her şey hemen gelir. Bu bilgisayarda olanlar da kalır ve eşitlenir, hesabında parolalar eşitleniyorsa parolaları da.
 sign-in-address = Sunucu adresi
 sign-in-name = Kullanıcı adı
 sign-in-password = Parola

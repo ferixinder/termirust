@@ -64,6 +64,14 @@ fn a_password_brings_everything_to_a_new_computer() {
     assert!(a.is_tidy(1));
     b = server.device();
     b.vault.put(&host("from b"));
+    b.vault.put(&SshKey {
+        id: KeyId::new(),
+        label: "from b".into(),
+        private: Secret::new("private"),
+        passphrase: Some(Secret::new("phrase")),
+        public: "ssh-ed25519 AAAA".into(),
+        certificate: None,
+    });
     assert!(is_wrong(b.sign_in(SECOND)));
     b.sign_in(FIRST).expect("signed in");
     assert_eq!(b.labels(), ["from a", "from b"]);
@@ -71,6 +79,9 @@ fn a_password_brings_everything_to_a_new_computer() {
     b.sync();
     a.sync();
     assert_eq!(a.labels(), ["from a", "from b"]);
+    // Also what is secret, in both directions.
+    let key = a.vault.one::<SshKey>();
+    assert_eq!(key.passphrase.expect("sent").expose(), "phrase");
     assert_eq!(a.computers(), 2);
     let added = b.account().device;
     let news = |news: &News| matches!(news, News::Added(name) if name.contains(&crate::remote::short_id(added)));

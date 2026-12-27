@@ -154,9 +154,13 @@ fn adopt(vault: &Vault, account: &Account) -> Result<()> {
             None => Wishes::default(),
         };
         delete_sync(w)?;
-        let old = before.map_or_else(|| State::empty(false), |old| old.state);
-        // Nobody knows whether secrets were off in the meantime.
-        links.pull(w, &old, &account.state, Preference::Flipped)?;
+        let (old, preference) = match before {
+            // Nobody knows whether secrets were off in the meantime.
+            Some(old) => (old.state, Preference::Flipped),
+            // The user decides to join the account as it is, with or without secrets.
+            None => (State::empty(account.state.secrets()), Preference::Same),
+        };
+        links.pull(w, &old, &account.state, preference)?;
         save_links(w, &links)?;
         wishes.save(w)?;
         Wishes::settle(w, account)?;
