@@ -27,9 +27,9 @@ fetch() { curl -fsSL --retry 3 "$@"; }
 # The service must be able to open every file that a command creates.
 as_service() { runuser -u "$service" -- "$program" --config "$config" "$@"; }
 
-# A setting that is one text, such as origin.
+# A setting that is one text, such as origin. Nothing if it has escapes.
 setting() {
-  sed -n -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" \
+  sed -n -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"\\\\]*\)\".*/\1/p" \
     -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$config"
 }
 
@@ -115,7 +115,7 @@ main() {
   id "$service" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin "$service"
   if [ -e "$config" ] && [ -x "$program" ] && [ "${TERMIRUST_SYNC_NO_BACKUP:-}" != 1 ]; then
     data="$(setting data)"
-    [ -n "$data" ] || fail "cannot find data in $config"
+    [ -n "$data" ] || fail "cannot understand data in $config, write it without a backslash"
     # A first start that was interrupted leaves an empty file behind.
     if [ -s "$data/relay.db" ]; then
       say "Backing up the data to $data/backup"

@@ -97,7 +97,8 @@ jobs:
           printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$files/$name/termirust-sync"
           tar -C "$files" -czf "$files/$name.tar.gz" "$name"
           (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
-          if install; then exit 1; fi
+          if install 2> error; then exit 1; fi
+          grep "the old version is running" error
           sync endpoint | diff installed -
           sync health
           # A damaged download changes nothing.
