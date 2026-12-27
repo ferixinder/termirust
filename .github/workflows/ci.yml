@@ -127,7 +127,9 @@ jobs:
       - name: Move to a domain
         run: |
           docker compose down
-          printf 'COMPOSE_FILE=compose.domain.yaml\nDOMAIN=localhost\n' > .env
+          # The runner has a program of its own at port 443 of 127.0.0.2, so not all addresses.
+          printf 'services:\n  caddy:\n    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]\n' > compose.ci.yaml
+          printf 'COMPOSE_FILE=compose.domain.yaml:compose.ci.yaml\nDOMAIN=localhost\n' > .env
           docker compose run --rm sync endpoint --apply > after
           if diff before after; then exit 1; fi
           # Shows who has the port when it is taken.
