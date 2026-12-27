@@ -714,14 +714,7 @@ impl Workspace {
             PaneEvent::Changed => cx.notify(),
             PaneEvent::Typed(typed) => this.on_typed(pane, typed, cx),
             PaneEvent::Closed => this.close_pane(pane, window, cx),
-        })
-        .detach();
-        let focus = pane.read(cx).container().clone();
-        let weak = pane.downgrade();
-        cx.on_focus_in(&focus, window, move |this, _, cx| {
-            if let Some(pane) = weak.upgrade() {
-                this.on_pane_focus(pane, cx);
-            }
+            PaneEvent::Focused => this.on_pane_focus(pane, cx),
         })
         .detach();
         pane
@@ -739,12 +732,12 @@ impl Workspace {
     }
 
     /// Splitting, closing and snippets must act on the pane that also gets the keys.
-    fn on_pane_focus(&mut self, pane: Entity<Pane>, cx: &mut Context<Self>) {
+    fn on_pane_focus(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
         let mut terminals = self.tabs.iter_mut().filter_map(Tab::terminals_mut);
-        if let Some(terminals) = terminals.find(|t| t.root.leaves().contains(&pane))
-            && terminals.focused != pane
+        if let Some(terminals) = terminals.find(|t| t.root.leaves().contains(pane))
+            && terminals.focused != *pane
         {
-            terminals.focused = pane;
+            terminals.focused = pane.clone();
             cx.notify();
         }
     }

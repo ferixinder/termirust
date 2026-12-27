@@ -43,6 +43,8 @@ pub enum PaneEvent {
     Changed,
     Typed(Typed),
     Closed,
+    /// Something in the pane got the focus.
+    Focused,
 }
 
 enum State {
@@ -116,17 +118,14 @@ impl Pane {
             focus: cx.focus_handle(),
             _task: Task::ready(()),
         };
+        cx.on_focus_in(&this.focus, window, |_, _, cx| cx.emit(PaneEvent::Focused))
+            .detach();
         this.start(window, cx);
         this
     }
 
     pub fn source(&self) -> Source {
         self.source
-    }
-
-    /// Has the focus while anything in this pane has it.
-    pub fn container(&self) -> &FocusHandle {
-        &self.focus
     }
 
     fn terminal(&self) -> Option<&Entity<TerminalView>> {

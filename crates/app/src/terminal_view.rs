@@ -153,6 +153,8 @@ impl TerminalView {
             SessionEvent::Bell => return,
             SessionEvent::Exited(code) => {
                 self.live = false;
+                self.composing.clear();
+                self.completion.reset();
                 cx.emit(TerminalEvent::Ended(code));
             }
         }
@@ -641,6 +643,7 @@ impl Render for TerminalView {
         let view = cx.entity();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
+        let live = self.live;
         let grid = canvas(
             {
                 let view = view.clone();
@@ -649,7 +652,9 @@ impl Render for TerminalView {
                 }
             },
             move |bounds, prepared, window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                if live {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                }
                 prepared.paint(bounds, focused, window, cx);
             },
         )
