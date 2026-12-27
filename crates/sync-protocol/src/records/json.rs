@@ -173,26 +173,30 @@ impl<'a> Input<'a> {
             "\\r" => '\r',
             "\\t" => '\t',
             "\\u" => {
-                let first = self.unit()?;
-                let mut units = vec![first];
-                if (0xd800..0xdc00).contains(&first) && self.take(2)? == "\\u" {
-                    units.push(self.unit()?);
+                // Without a list, which would leave parts of a password in freed memory.
+                let mut code = self.unit()?;
+                if (0xd800..0xdc00).contains(&code) {
+                    if self.take(2)? != "\\u" {
+                        return Err(Error::Unusable);
+                    }
+                    let low = self.unit()?;
+                    if !(0xdc00..0xe000).contains(&low) {
+                        return Err(Error::Unusable);
+                    }
+                    code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                 }
-                match char::decode_utf16(units).collect::<Vec<_>>()[..] {
-                    [Ok(c)] => c,
-                    _ => return Err(Error::Unusable),
-                }
+                char::from_u32(code).ok_or(Error::Unusable)?
             }
             _ => return Err(Error::Unusable),
         })
     }
 
-    fn unit(&mut self) -> Result<u16> {
+    fn unit(&mut self) -> Result<u32> {
         let digits = self.take(4)?;
         if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Error::Unusable);
         }
-        u16::from_str_radix(digits, 16).map_err(|_| Error::Unusable)
+        u32::from_str_radix(digits, 16).map_err(|_| Error::Unusable)
     }
 }
 
@@ -282,7 +286,7 @@ impl<'de> Deserializer<'de> for &'de Json {
         let Json::Object(fields) = self else {
             return Err(Refused(Error::Unusable));
         };
-        // Before the values, so that the order of the fields does not matter.
+        // Before the values, so that a new field here is always seen as one.
         let unknown = |(name, _): &&(Text, Json)| !known.contains(&name.as_str());
         if let Some((name, _)) = fields.iter().find(unknown) {
             return Err(Refused::unknown_field(name, known));

@@ -172,7 +172,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   defaults, from a strict parser that refuses duplicate names, floats, lists in place of
   objects and values over the limits, and wipes its copies. Never
   decode wire data into the vault model directly. Unknown fields, kinds, enum variants
-  or versions pause sync before that object. Preserve received bytes within limits,
+  or versions pause sync before that object. A row that is wrong in several ways may be
+  reported as either; both refuse it. Preserve received bytes within limits,
   the old pin and pending work. Require upgrade before rewriting or compacting. Except for
   action 5, copy accepted rows byte for byte.
 - Map (I,A,V,UUID) to local IDs and translate references both ways. No implicit link to
