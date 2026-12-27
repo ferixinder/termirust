@@ -1,0 +1,372 @@
+//! The ways into an account: a new one, another device, or the recovery code.
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use termirust_sync_protocol::pairing::{History, NewDevice};
+use termirust_sync_protocol::records::State;
+use termirust_sync_protocol::relay::{self, Object, Upload};
+use termirust_sync_protocol::{
+    Action, Chain, Code, Context, Endpoint, EpochKey, Error as Content, Hash, Id, Invitation, Keys,
+    Pin, RecoveryCode, Secret, SetupCode, hash,
+};
+use termirust_vault::Vault;
+use zeroize::Zeroizing;
+
+use crate::account::{Account, Outbox, load_links, save_links};
+use crate::remote::{Remote, Transport};
+use crate::walk::{Known, Taken, Walk};
+use crate::{Error, Result};
+
+/// The part of the user while two computers are connected.
+pub trait Compare {
+    /// The code to enter on the other computer. Only the inviting side gets it.
+    fn show_invitation(&mut self, code: &str);
+    /// Whether the user sees the same digits on the other computer.
+    fn matches(&mut self, digits: &str) -> bool;
+    /// Waits about five seconds. `false` when the user gave up.
+    fn wait(&mut self) -> bool;
+}
+
+/// Three starts in ten minutes, also across restarts.
+pub(crate) fn note_attempt(vault: &Vault) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |time| time.as_secs());
+    vault.try_write(|w| {
+        let mut starts: Vec<u64> = w.sync_part("pairing")?.unwrap_or_default();
+        // A clock that went back must not lock anybody out for longer.
+        starts.retain(|start| now.abs_diff(*start) < 600);
+        if starts.len() >= 3 {
+            return Err(Error::TooOften);
+        }
+        starts.push(now);
+        Ok(w.put_sync_part("pairing", &starts)?)
+    })
+}
+
+/// The secrets of a device that no account knows yet.
+struct NewDeviceKeys {
+    id: Id,
+    signing: Secret,
+    wrapping: Secret,
+}
+
+impl NewDeviceKeys {
+    fn generate() -> Result<Self> {
+        Ok(Self {
+            id: Id::generate()?,
+            signing: Secret::generate()?,
+            wrapping: Secret::generate()?,
+        })
+    }
+
+    fn keys(&self) -> Result<Keys> {
+        Ok(Keys::device(self.id, &self.signing, &self.wrapping)?)
+    }
+
+    fn account(
+        self,
+        endpoint: Endpoint,
+        genesis: Hash,
+        chain: Chain,
+        key: EpochKey,
+        state: State,
+    ) -> Account {
+        Account {
+            endpoint,
+            genesis,
+            device: self.id,
+            signing: self.signing,
+            wrapping: self.wrapping,
+            newest: chain.pin(),
+            chain,
+            key,
+            state,
+            journal: 0,
+            accepts: [0; 32],
+            token: None,
+        }
+    }
+}
+
+/// Starts using an account. What the vault knew about the same account before stays useful.
+fn adopt(vault: &Vault, account: &Account) -> Result<()> {
+    vault.try_write(|w| {
+        let before = Account::load(w)?.filter(|old| old.context() == account.context());
+        let mut links = match before {
+            Some(_) => load_links(w)?,
+            None => Default::default(),
+        };
+        w.delete_sync()?;
+        let old = before.map_or_else(|| State::empty(false), |old| old.state);
+        links.pull(w, &old, &account.state, false)?;
+        save_links(w, &links)?;
+        account.save(w)
+    })
+}
+
+/// A new account that nobody knows about yet.
+pub struct Draft {
+    account: Account,
+    genesis: Outbox,
+    code: Code,
+}
+
+impl Draft {
+    /// `setup` comes from the admin of the server.
+    pub fn new(setup: &str, secrets: bool) -> Result<Self> {
+        let setup = SetupCode::decode(setup.trim())?;
+        let context = Context {
+            instance: setup.instance,
+            account: Id::generate()?,
+            vault: Id::generate()?,
+        };
+        let seed = Secret::generate()?;
+        let recovery = Keys::recovery(context, &seed)?.bundle();
+        let device = NewDeviceKeys::generate()?;
+        let keys = device.keys()?;
+        let state = State::empty(secrets);
+        let content = state.encode()?;
+        let mut chain = Chain::new(context);
+        let devices = [keys.bundle()];
+        let proposal =
+            chain.propose_manifest(Action::Create, &keys, recovery, &devices, &content)?;
+        let manifest = chain.verify_manifest(&proposal.header)?;
+        let key = manifest.open(&keys, &proposal.blob)?.0;
+        let genesis = manifest.pin().manifest;
+        let code = RecoveryCode {
+            context,
+            endpoint: setup.endpoint.clone(),
+            genesis,
+            seed,
+        };
+        let mut account = device.account(setup.endpoint, genesis, chain, key, state);
+        account.token = Some(setup.token);
+        Ok(Self {
+            account,
+            genesis: Outbox::new(true, proposal, content),
+            code: code.encode()?,
+        })
+    }
+
+    /// Where the vault will go, for the user to check.
+    pub fn origin(&self) -> &str {
+        self.account.endpoint.origin()
+    }
+
+    /// To be written down. It cannot be shown again.
+    pub fn recovery_code(&self) -> &str {
+        self.code.as_str()
+    }
+
+    /// Turns syncing on once the user has shown to have the recovery code. The next run of
+    /// the engine creates the account.
+    pub fn confirm(&self, typed: &str, vault: &Vault) -> Result<()> {
+        // Lines on paper do not end where they do on the screen.
+        let typed: Zeroizing<String> = typed.split_whitespace().collect::<String>().into();
+        if *typed != self.code.as_str() {
+            return Err(Error::WrongCode);
+        }
+        vault.try_write(|w| {
+            w.delete_sync()?;
+            self.account.save(w)?;
+            self.genesis.save(w)
+        })
+    }
+}
+
+/// Reads an account from its beginning.
+fn open(
+    remote: &mut Remote<'_>,
+    keys: &Keys,
+    genesis: Hash,
+    newest: Pin,
+) -> Result<(Chain, Taken)> {
+    let target = remote.head(keys)?;
+    let start = Chain::new(remote.context);
+    let walk = Walk::new(remote, keys, &start, target, newest)?;
+    if walk.first != Some(genesis) {
+        return Err(Error::Rollback);
+    }
+    let end = walk.end.clone();
+    let known = Known {
+        pin: start.pin(),
+        state: &State::empty(false),
+        key: None,
+        journal: 0,
+        accepts: [0; 32],
+    };
+    Ok((end, walk.take(remote, keys, known)?))
+}
+
+/// Joins the account of another device, which shows `code`.
+pub fn join(
+    vault: &Vault,
+    transport: &mut dyn Transport,
+    code: &str,
+    ui: &mut dyn Compare,
+) -> Result<()> {
+    let invitation = Invitation::decode(code.trim())?;
+    note_attempt(vault)?;
+    let slot = invitation.slot;
+    let device = NewDeviceKeys::generate()?;
+    let keys = device.keys()?;
+    let mut remote = Remote {
+        transport,
+        context: invitation.context,
+        endpoint: invitation.endpoint.clone(),
+        token: None,
+    };
+    remote.connect()?;
+    let commitment = remote.commitment(slot)?;
+    let (joined, reply) = NewDevice::fix(invitation, commitment).join(&keys)?;
+    remote.post_reply(slot, &reply)?;
+    let opening = loop {
+        match remote.opening(slot)? {
+            Some(opening) => break opening,
+            None if ui.wait() => (),
+            None => return Err(Error::Cancelled),
+        }
+    };
+    let (digits, confirmation) = joined.verify(&opening)?.digits();
+    let confirmed = confirmation.confirm(ui.matches(&digits));
+    let history = confirmed.map_err(|_| Error::Cancelled)?;
+    loop {
+        match remote.login(&keys) {
+            Ok(()) => break,
+            Err(Error::Refused(401)) if ui.wait() => (),
+            Err(Error::Refused(401)) => return Err(Error::Cancelled),
+            Err(err) => return Err(err),
+        }
+    }
+
+    let (genesis, added) = find_add(&mut remote, &keys, history)?;
+    // Others may have gone on since then.
+    let (_, taken) = open(&mut remote, &keys, genesis, added)?;
+    let (Some(chain), Some(key)) = (taken.chain, taken.key) else {
+        return Err(Content::Unusable.into());
+    };
+    let endpoint = remote.endpoint.clone();
+    let mut account = device.account(endpoint, genesis, chain, key, taken.state);
+    account.journal = taken.journal;
+    adopt(vault, &account)
+}
+
+/// The device that was compared has to be in the history, and add this one next.
+fn find_add(remote: &mut Remote<'_>, keys: &Keys, mut history: History) -> Result<(Hash, Pin)> {
+    let target = remote.head(keys)?;
+    let mut head = [0; 32];
+    let mut genesis = None;
+    loop {
+        let page = remote.after(keys, head, target.head)?;
+        let objects = relay::decode_after(&page)?;
+        if objects.is_empty() {
+            return Err(Error::Rollback);
+        }
+        for object in objects {
+            let (Object::Manifest(bytes) | Object::Batch(bytes)) = object;
+            if history.at_cut() {
+                let genesis = genesis.ok_or(Error::Rollback)?;
+                return Ok((genesis, history.verify_add(bytes)?.0.pin()));
+            }
+            history = history.advance(object)?;
+            head = hash(bytes);
+            genesis.get_or_insert(head);
+        }
+    }
+}
+
+/// An account whose devices are all lost, opened with the recovery code.
+pub struct Recovery {
+    code: RecoveryCode,
+    keys: Keys,
+    end: Chain,
+    state: Option<State>,
+    is_complete: bool,
+}
+
+impl Recovery {
+    pub fn open(vault: &Vault, transport: &mut dyn Transport, code: &str) -> Result<Self> {
+        let code = RecoveryCode::decode(code.trim())?;
+        let keys = Keys::recovery(code.context, &code.seed)?;
+        let mut remote = Self::connect(&code, transport)?;
+        let known = vault.try_write(Account::load)?;
+        let known = known.filter(|account| account.context() == code.context);
+        let genesis = Pin {
+            epoch: 1,
+            manifest: code.genesis,
+            sequence: 0,
+            head: code.genesis,
+        };
+        let newest = known.map_or(genesis, |account| account.newest);
+        let (end, taken) = open(&mut remote, &keys, code.genesis, newest)?;
+        if let Some(err) = taken.stopped {
+            return Err(err);
+        }
+        if end.roster().map(|roster| roster.recovery) != Some(keys.bundle()) {
+            return Err(Error::WrongCode);
+        }
+        Ok(Self {
+            state: taken.chain.map(|_| taken.state),
+            is_complete: taken.broken.is_none(),
+            code,
+            keys,
+            end,
+        })
+    }
+
+    fn connect<'a>(code: &RecoveryCode, transport: &'a mut dyn Transport) -> Result<Remote<'a>> {
+        let mut remote = Remote {
+            transport,
+            context: code.context,
+            endpoint: code.endpoint.clone(),
+            token: None,
+        };
+        remote.connect()?;
+        Ok(remote)
+    }
+
+    /// How many records come back. `None` when nothing on the server can be read.
+    pub fn records(&self) -> Option<usize> {
+        let rows = self.state.as_ref()?.rows();
+        Some(rows.filter(|(_, row)| row.value().is_some()).count())
+    }
+
+    /// `false` when changes after the readable ones will be lost.
+    pub fn is_complete(&self) -> bool {
+        self.is_complete
+    }
+
+    /// Makes this the only device of the account. `secrets` only counts when nothing could
+    /// be read.
+    pub fn finish(
+        mut self,
+        vault: &Vault,
+        transport: &mut dyn Transport,
+        secrets: bool,
+    ) -> Result<()> {
+        let mut remote = Self::connect(&self.code, transport)?;
+        let state = self.state.unwrap_or_else(|| State::empty(secrets));
+        let device = NewDeviceKeys::generate()?;
+        let keys = device.keys()?;
+        let proposal = self.end.propose_manifest(
+            Action::Recover,
+            &self.keys,
+            self.keys.bundle(),
+            &[keys.bundle()],
+            &state.encode()?,
+        )?;
+        let upload = Upload {
+            header: &proposal.header,
+            blob: &proposal.blob,
+        };
+        remote.submit(&self.keys, true, upload)?;
+        let manifest = self.end.verify_manifest(&proposal.header)?;
+        let key = manifest.open(&keys, &proposal.blob)?.0;
+        let RecoveryCode {
+            endpoint, genesis, ..
+        } = self.code;
+        adopt(
+            vault,
+            &device.account(endpoint, genesis, self.end, key, state),
+        )
+    }
+}
