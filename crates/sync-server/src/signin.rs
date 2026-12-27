@@ -56,6 +56,11 @@ fn current(db: &Connection, account: Id) -> Result<Option<(UserName, Id)>> {
         .transpose()
 }
 
+pub(crate) fn exist(db: &Connection) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM signins)";
+    Ok(db.query_row(sql, [], |row| row.get(0))?)
+}
+
 /// Forgets the password once its device has left. Part of the change that took it out.
 pub(crate) fn retire(db: &Connection, account: Id) -> Result<()> {
     db.execute(
@@ -152,8 +157,7 @@ impl Relay {
 
     /// Whether anybody could sign in. Without the file of the setup they cannot any more.
     pub fn has_signins(&self) -> Result<bool> {
-        let sql = "SELECT EXISTS(SELECT 1 FROM signins)";
-        Ok(self.db.query_row(sql, [], |row| row.get(0))?)
+        exist(&self.db)
     }
 
     pub(crate) fn signin_start(
