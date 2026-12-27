@@ -256,6 +256,19 @@ fn a_backup_is_a_whole_server() {
         admin.fails(&["backup", wrong, "--replace"]);
     }
     drop(running);
+    // The passwords are worth nothing without their key.
+    let key = admin.dir.path().join("data").join("sign-in.key");
+    std::fs::remove_file(&key).expect("deleted");
+    admin.ok(&["backup", &path, "--replace"]);
+    let db = rusqlite::Connection::open(admin.dir.path().join("data").join("relay.db"));
+    let entry =
+        "PRAGMA foreign_keys=OFF; INSERT INTO signins VALUES(x'01','name',x'02',x'03',x'04')";
+    db.expect("opened").execute_batch(entry).expect("written");
+    admin.fails(&["backup", &path, "--replace"]);
+    std::fs::write(&key, "damaged").expect("written");
+    admin.fails(&["backup", &path, "--replace"]);
+    std::fs::write(&key, original).expect("restored");
+    admin.ok(&["backup", &path, "--replace"]);
     admin.set("TERMIRUST_SYNC_DATA", path);
     assert_eq!(admin.ok(&["endpoint"]), old);
 }

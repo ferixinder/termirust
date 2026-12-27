@@ -239,6 +239,9 @@ impl Server {
         spawn_blocking(move || {
             let now = i64::try_from(clock().as_secs()).map_err(|_| Error::Unavailable);
             let result = now.and_then(|time| work(&mut db, time));
+            if db.has_remains {
+                db.scrub();
+            }
             let _ = recycle.try_send(db);
             result
         })
@@ -326,15 +329,16 @@ impl Server {
         let logins = || self.logins.lock().map_err(|_| Error::Unavailable);
         logins()?.has_room(now, ip)?;
         let failures = self.failures.lock();
-        failures
+        let charged = failures
             .map_err(|_| Error::Unavailable)?
             .charge(now, hashed)?;
-        let (login, response) = self
+        let (mut login, response) = self
             .run(move |db, _| {
                 let (name, request) = messages::decode_login(&body)?;
                 db.signin_start(&setup, name, request)
             })
             .await?;
+        login.charged = charged;
         let id = logins()?.keep(now, ip, login)?;
         Ok(messages::encode_login_answer(id, &response)?)
     }
@@ -347,12 +351,14 @@ impl Server {
         let login = logins
             .map_err(|_| Error::Unavailable)?
             .take((self.options.clock)(), id)?;
-        let name = login.name();
+        let (name, charged) = (login.name(), login.charged);
         let answer = self
             .run(move |db, _| db.signin_finish(login, &proof))
             .await?;
         let failures = self.failures.lock();
-        failures.map_err(|_| Error::Unavailable)?.forgive(name);
+        failures
+            .map_err(|_| Error::Unavailable)?
+            .forgive(name, charged);
         Ok(answer)
     }
 

@@ -10,30 +10,32 @@ use termirust_sync_protocol::{
     },
 };
 
-use crate::{Error, Relay, Result, auth::authorize, config, stored};
+use crate::{BUSY, Error, Relay, Result, auth::authorize, config, stored};
 
 /// What a login needs, as it was when it began.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Known {
     account: Id,
+    device: Id,
     record: Vec<u8>,
     locker: Vec<u8>,
 }
 
 fn known(db: &Connection, name: &UserName) -> Result<Option<Known>> {
-    let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+    let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
     let found = db
         .query_row(
-            "SELECT s.account,s.record,s.locker FROM signins s
+            "SELECT s.account,s.device,s.record,s.locker FROM signins s
              JOIN accounts a ON a.id=s.account WHERE s.name=? AND NOT a.disabled",
             [name.as_str()],
             read,
         )
         .optional()?;
     found
-        .map(|(account, record, locker)| {
+        .map(|(account, device, record, locker)| {
             Ok(Known {
                 account: stored(Id::new(account))?,
+                device: stored(Id::new(device))?,
                 record,
                 locker,
             })
@@ -65,12 +67,17 @@ pub(crate) fn retire(db: &Connection, account: Id) -> Result<()> {
 }
 
 impl Relay {
-    /// Overwrites what was deleted in the log of the database too. It is no reason to fail:
-    /// the next one does it as well.
-    pub(crate) fn scrub(&self) {
-        let _ = self
-            .db
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    /// Overwrites what was deleted in the log of the database too. Somebody who reads can be
+    /// in the way. Waiting would hold up everybody who writes, so it is tried again later.
+    pub(crate) fn scrub(&mut self) {
+        let wait = |time| self.db.busy_timeout(time);
+        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+        let result = wait(Duration::ZERO).and_then(|()| {
+            self.db
+                .query_row(sql, [], |row| Ok(row.get::<_, i64>(0)? == 0))
+        });
+        let _ = wait(BUSY);
+        self.has_remains = !result.unwrap_or(false);
     }
 
     /// The first half of setting a password.
@@ -162,6 +169,7 @@ impl Relay {
             name,
             pending,
             known,
+            charged: Duration::ZERO,
         };
         Ok((login, response))
     }
@@ -188,6 +196,8 @@ pub(crate) struct Login {
     name: UserName,
     pending: Pending,
     known: Option<Known>,
+    /// From [`Failures::charge`].
+    pub charged: Duration,
 }
 
 impl Login {
@@ -244,7 +254,8 @@ const MAX_NAMES: usize = 4096;
 pub(crate) struct Failures(BTreeMap<Hash, (Duration, u32)>);
 
 impl Failures {
-    pub fn charge(&mut self, now: Duration, name: Hash) -> Result<()> {
+    /// Returns the day that it counts for.
+    pub fn charge(&mut self, now: Duration, name: Hash) -> Result<Duration> {
         if self.0.len() >= MAX_NAMES && !self.0.contains_key(&name) {
             self.0.retain(|_, (until, _)| *until > now);
             if self.0.len() >= MAX_NAMES {
@@ -259,12 +270,33 @@ impl Failures {
             return Err(Error::Throttled);
         }
         *count += 1;
-        Ok(())
+        Ok(*until)
     }
 
-    pub fn forgive(&mut self, name: Hash) {
-        if let Some((_, count)) = self.0.get_mut(&name) {
+    pub fn forgive(&mut self, name: Hash, charged: Duration) {
+        if let Some((until, count)) = self.0.get_mut(&name)
+            && *until == charged
+        {
             *count = count.saturating_sub(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_is_only_forgiven_on_the_day_it_counted_for() {
+        let mut failures = Failures::default();
+        let name = [1; 32];
+        let first = failures.charge(Duration::ZERO, name).expect("counted");
+        for _ in 0..MAX_FAILED {
+            failures.charge(DAY, name).expect("a new day");
+        }
+        failures.forgive(name, first);
+        assert!(failures.charge(DAY, name).is_err());
+        failures.forgive(name, DAY + DAY);
+        failures.charge(DAY, name).expect("one is free again");
     }
 }

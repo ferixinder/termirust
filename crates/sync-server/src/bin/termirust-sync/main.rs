@@ -343,6 +343,7 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
 /// Everything that another server needs. Without the key that the devices know, the copy
 /// would be useless, and could replace one that still has it.
 fn copy(settings: &Settings, relay: &Relay, to: &Path) -> Result<()> {
+    let has_signins = relay.has_signins()?;
     relay.backup(to.join("relay.db"))?;
     let key = settings.data.join(tls::KEY);
     let copied = to.join(tls::KEY);
@@ -351,8 +352,18 @@ fn copy(settings: &Settings, relay: &Relay, to: &Path) -> Result<()> {
     }
     let sign_in = settings.data.join(SIGN_IN_KEY);
     if sign_in.try_exists()? {
-        std::fs::copy(&sign_in, to.join(SIGN_IN_KEY))?;
+        let copied = to.join(SIGN_IN_KEY);
+        std::fs::copy(&sign_in, &copied)?;
+        let bytes = Zeroizing::new(std::fs::read(&copied)?);
+        Setup::decode(&bytes).with_context(|| format!("{} is damaged", sign_in.display()))?;
         eprintln!("Better keep {SIGN_IN_KEY} apart from relay.db, see the guide.");
+    } else {
+        // The copy has all that were there before it was made.
+        ensure!(
+            !has_signins && !relay.has_signins()?,
+            "{} is missing, and the passwords are of no use without it",
+            sign_in.display()
+        );
     }
     // The copy is checked and not the original, which could change in between.
     let known = relay.config()?.endpoint.fingerprint;

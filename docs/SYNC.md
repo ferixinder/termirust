@@ -400,7 +400,7 @@ an unknown name. Delete purges it.
 | Method and path | Request → response |
 | --- | --- |
 | POST /signin | B(name) \|\| B(KE1) → login:16 \|\| B(KE2) |
-| POST /signin/{login} | B(KE3) → B(E) \|\| B(locker) \|\| tag, or 401 |
+| POST /signin/{login} | KE3:64 → B(E) \|\| B(locker) \|\| tag, or 401 |
 | POST a/signin/start | B(name) \|\| B(request) → B(response) |
 | POST a/signin | B(name) \|\| D_before \|\| D_S \|\| B(record) \|\| B(locker) → 204, also on retry |
 | GET a/signin | → B(name) \|\| D_S, 404 when it is not set |

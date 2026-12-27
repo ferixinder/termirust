@@ -101,6 +101,8 @@ pub struct Relay {
     db: Connection,
     dummy: [u8; 80],
     pub account_limit: u32,
+    /// Something that was deleted is still in the log, see `scrub`.
+    has_remains: bool,
 }
 
 fn config(db: &Connection) -> Result<EndpointChange> {
@@ -136,6 +138,9 @@ fn clear_auth(db: &Connection, account: Id) -> Result<()> {
     Ok(())
 }
 
+/// How long to wait for another connection.
+const BUSY: Duration = Duration::from_secs(5);
+
 impl Relay {
     /// The supplied endpoint is used only when creating the database.
     pub fn open(path: impl AsRef<Path>, initial: Endpoint) -> Result<Self> {
@@ -150,7 +155,7 @@ impl Relay {
     pub fn is_empty(path: impl AsRef<Path>) -> Result<bool> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         Ok(version == 0)
     }
@@ -161,7 +166,7 @@ impl Relay {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         let mut db = Connection::open_with_flags(path, flags)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;
                           PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
@@ -217,6 +222,7 @@ impl Relay {
             db,
             dummy,
             account_limit: 8,
+            has_remains: false,
         })
     }
 
@@ -306,7 +312,14 @@ impl Relay {
         {
             return Err(Error::Missing);
         }
-        self.scrub();
+        // This is the admin at a terminal, who can wait for those that still read.
+        for _ in 0..50 {
+            self.scrub();
+            if !self.has_remains {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         Ok(())
     }
 }
