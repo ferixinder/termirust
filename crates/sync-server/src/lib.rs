@@ -160,7 +160,8 @@ impl Relay {
             r.get::<_, i64>(0)
         })?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        match version {
             0 => {
                 let endpoint = initial.ok_or(Error::Unavailable)?;
                 tx.execute_batch(include_str!("schema.sql"))?;
@@ -168,14 +169,19 @@ impl Relay {
                     "INSERT INTO config VALUES(1,?,?)",
                     params![Id::generate()?.bytes(), endpoint.encode()?],
                 )?;
-                tx.pragma_update(None, "user_version", 1)?;
             }
-            1 => {
+            1 | 2 => {
                 config(&tx)?;
             }
             _ => return Err(Error::Unavailable),
         }
-        tx.execute_batch("CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires)")?;
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires);
+                 ALTER TABLE config ADD COLUMN challenge_bit INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
         tx.commit()?;
         let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
             .bundle()

@@ -317,6 +317,28 @@ fn two_connections_race_one_head() -> Test {
 }
 
 #[test]
+fn every_challenge_commits_but_only_listed_challenges_are_stored() -> Test {
+    let (dir, mut db) = database();
+    let c = Client::new(&mut db)?;
+    let observer = Connection::open(dir.path().join("sync.db"))?;
+    let version = || observer.pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0));
+    let d = relay::challenge_request(c.owner.bundle().id());
+    for (account, device) in [
+        (c.a, d),
+        (c.a, Id::generate()?.bytes()),
+        (Id::generate()?, d),
+    ] {
+        let before = version()?;
+        db.challenge(account, &device, 1)?;
+        assert_ne!(version()?, before);
+    }
+    let rows: u32 = observer.query_row("SELECT count(*) FROM challenges", [], |r| r.get(0))?;
+    assert_eq!(rows, 1);
+    assert_eq!(db.accounts()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn failed_expired_and_foreign_credentials() -> Test {
     let (_dir, mut db) = database();
     let c = Client::new(&mut db)?;
