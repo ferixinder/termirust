@@ -4,6 +4,8 @@ use crate::{SignIn, check_password, generate_password};
 
 const FIRST: &str = "violet kettle ocean drum";
 const SECOND: &str = "marble pigeon harvest lamp";
+const THIRD: &str = "copper tunnel feather moon";
+const FOURTH: &str = "granite whistle orchard tide";
 
 impl Synced {
     fn set(&mut self, password: &str) -> Result<Report> {
@@ -142,7 +144,7 @@ fn an_unproven_password_does_not_replace_the_one_before() {
     assert!(status.devices.iter().any(|device| device.id == old));
     // Another computer goes on with another one, and the first must not bring its own back.
     let mut b = add_device(&server, &mut a);
-    b.set("copper tunnel feather moon").expect("set");
+    b.set(THIRD).expect("set");
     a.set(SECOND).expect("typed again");
     assert!(a.is_tidy(2));
     b.sync();
@@ -184,14 +186,49 @@ fn a_password_that_may_have_arrived_never_shares_its_keys() {
     a.trouble.lock().expect("lock").missing = Some("/signin");
     a.set(&generate_password().expect("random"))
         .expect_err("refused");
-    let status = a.status();
-    assert!(status.devices.iter().all(|device| device.id != sent));
     a.trouble.lock().expect("lock").missing = None;
-    assert!(is_wrong(a.open(SECOND)));
     let last = generate_password().expect("random");
     a.set(&last).expect("set");
+    let status = a.status();
+    assert!(status.devices.iter().all(|device| device.id != sent));
+    assert!(is_wrong(a.open(SECOND)));
     assert!(a.is_tidy(1));
     a.open(&last).map(|_| ()).expect("the last one works");
+}
+
+#[test]
+fn a_password_that_arrives_late_leaves_one_that_works() {
+    // Before the next try lists its device, before it sends its password and after that.
+    for (step, works) in [
+        ("/epochs", SECOND),
+        (" /signin", THIRD),
+        ("/v1/signin", THIRD),
+    ] {
+        let server = Server::start();
+        let (mut a, _) = server.first_device(true);
+        a.set(FIRST).expect("set");
+        a.trouble.lock().expect("lock").hold = Some(" /signin");
+        assert!(matches!(a.set(SECOND), Err(Error::Offline(_))));
+        let (address, trouble) = (server.address, a.trouble.clone());
+        let late: Event = Box::new(move || {
+            let request = std::mem::take(&mut trouble.lock().expect("lock").held);
+            let answer = deliver(address, &request);
+            let is_taken = answer.starts_with(b"HTTP/1.1 2");
+            assert_eq!(is_taken, works == SECOND);
+        });
+        a.trouble
+            .lock()
+            .expect("lock")
+            .events
+            .push_back((step, late));
+        let result = a.set(THIRD);
+        assert_eq!(result.is_ok(), works == THIRD, "{step}");
+        a.open(works).map(|_| ()).expect("one works");
+        a.set(FOURTH).expect("again");
+        assert!(a.is_tidy(1));
+        a.open(FOURTH).map(|_| ()).expect("the last one works");
+        assert!(is_wrong(a.open(works)));
+    }
 }
 
 #[test]
@@ -203,7 +240,7 @@ fn two_computers_that_set_a_password_leave_one_that_works() {
     // The first one has seen its password work, and has not removed the old one yet.
     let (done, result) = channel();
     let other: Event = Box::new(move || {
-        let set = b.set("copper tunnel feather moon");
+        let set = b.set(THIRD);
         done.send((b, set)).expect("told");
     });
     let events = [("/v1/signin", Box::new(|| ()) as Event), ("/head", other)];
@@ -211,9 +248,7 @@ fn two_computers_that_set_a_password_leave_one_that_works() {
     assert!(matches!(a.set(SECOND), Err(Error::Busy { .. })));
     let (mut b, set) = result.recv().expect("it has happened");
     set.expect("set");
-    a.open("copper tunnel feather moon")
-        .map(|_| ())
-        .expect("the later one works");
+    a.open(THIRD).map(|_| ()).expect("the later one works");
     assert!(is_wrong(a.open(SECOND)));
     assert!(is_wrong(a.open(FIRST)));
     assert!(b.is_tidy(2));

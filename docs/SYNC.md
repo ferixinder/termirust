@@ -336,9 +336,10 @@ The password itself is never saved. After a restart, an error or a lost answer l
 verified history and at the entry first. Until step 3 has worked say that it is unfinished,
 remove nothing, and ask for the password again or turn it off. That the relay names S as the
 entry proves nothing, and that it does not name it neither: the password may have arrived. So
-the secrets of S are never saved, and every try makes a new one. It first removes the S of the
-try before, unless the relay names that as the entry. Then it goes in step 4, like every S that
-a lost request adds late.
+the secrets of S are never saved, and every try makes a new one. The S of the try before goes at
+once when its upload was never begun or was answered with 409. Otherwise that upload can still
+arrive and replace the entry, so its S goes in step 4, like every S that a lost request adds
+late.
 
 Changing the password always means a new S. That protects what is written after the change is
 complete. Whoever has the old password and an old copy of the relay's data can read

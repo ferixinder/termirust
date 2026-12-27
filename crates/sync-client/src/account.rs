@@ -431,6 +431,8 @@ pub(crate) struct SignIns {
     pub mine: Option<Uuid>,
     /// The one of a password that is being set. It may be listed already.
     pub draft: Option<Uuid>,
+    /// Whether that password may have reached the server, now or later.
+    pub is_sent: bool,
 }
 
 impl SignIns {

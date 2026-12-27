@@ -123,11 +123,22 @@ struct Trouble {
     /// How many reads the server allows until it wants a pause.
     reads: Option<usize>,
     pauses: u64,
+    /// The next request whose path ends like this arrives only later.
+    hold: Option<&'static str>,
+    held: Vec<u8>,
     /// What happens just before the next request whose path ends like this, one by one.
     events: VecDeque<(&'static str, Event)>,
 }
 
 type Event = Box<dyn FnOnce() + Send>;
+
+fn deliver(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(address).expect("connected");
+    stream.write_all(request).expect("sent");
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).expect("answered");
+    answer
+}
 
 #[derive(Clone)]
 struct Wire {
@@ -227,12 +238,13 @@ impl Transport for Wire {
             let token = URL_SAFE_NO_PAD.encode(token.0.as_ref());
             head += &format!("Authorization: Bearer {token}\r\n");
         }
-        let mut stream = TcpStream::connect(self.address).expect("connected");
-        stream.write_all(head.as_bytes()).expect("sent");
-        stream.write_all(b"\r\n").expect("sent");
-        stream.write_all(ask.body).expect("sent");
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).expect("answered");
+        let request = [head.as_bytes(), b"\r\n", ask.body].concat();
+        if trouble.hold.is_some_and(|end| is_at(&ask, end)) {
+            trouble.hold = None;
+            trouble.held = request;
+            return Err(Error::Offline("held".into()));
+        }
+        let mut answer = deliver(self.address, &request);
         if trouble.lose.is_some_and(|end| is_at(&ask, end)) {
             trouble.lose = None;
             return Err(Error::Offline("lost".into()));
