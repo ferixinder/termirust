@@ -8729,7 +8729,7 @@ dependencies = [
  "termirust-vault",
  "thiserror 2.0.24",
  "uuid",
- "windows-registry 0.6.1",
+ "windows-registry 0.101.0",
  "zeroize",
 ]
 
