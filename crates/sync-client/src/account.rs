@@ -1,5 +1,5 @@
 //! What this device remembers about its account, inside the encrypted vault.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{Row, State, Value};
@@ -429,10 +429,9 @@ pub(crate) struct SignIns {
     pub current: Option<(String, Uuid)>,
     /// The sign-in device that this computer made.
     pub mine: Option<Uuid>,
-    /// The one of a password that is being set. It may be listed already.
-    pub draft: Option<Uuid>,
-    /// Whether that password may have reached the server, now or later.
-    pub is_sent: bool,
+    /// Those of passwords that nobody has seen work. They may be listed already. Tells of each
+    /// whether its password may have reached the server, now or later.
+    pub drafts: BTreeMap<Uuid, bool>,
 }
 
 impl SignIns {

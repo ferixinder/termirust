@@ -223,6 +223,9 @@ fn a_password_that_arrives_late_leaves_one_that_works() {
             .push_back((step, late));
         let result = a.set(THIRD);
         assert_eq!(result.is_ok(), works == THIRD, "{step}");
+        // Until then the user is told that one was not seen to work.
+        a.sync();
+        assert_eq!(a.status().is_signin_unfinished, works == SECOND, "{step}");
         a.open(works).map(|_| ()).expect("one works");
         a.set(FOURTH).expect("again");
         assert!(a.is_tidy(1));
