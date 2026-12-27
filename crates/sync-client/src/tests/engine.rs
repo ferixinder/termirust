@@ -977,7 +977,26 @@ fn an_older_snapshot_costs_no_edits() {
     assert_eq!(a.labels(), ["newer"]);
     let conflicts = a.status().conflicts;
     assert_eq!(conflicts.len(), 1);
-    Status::resolve(&a.vault.vault, conflicts[0].id, Choice::Mine).expect("resolved");
+    let resolve = |shown| Status::resolve(&a.vault.vault, conflicts[0].id, shown, Choice::Mine);
+    // The user can only decide about what they have seen.
+    let shown = conflicts[0].print();
+    rename(&a.vault, "newest");
+    assert!(matches!(resolve(shown), Err(Error::Changed)));
+    // Also when it is too large to be synced.
+    let mut large = a.vault.one::<Host>();
+    let label = std::mem::replace(
+        &mut large.label,
+        "x".repeat(2 * termirust_sync_protocol::records::MAX_VALUE),
+    );
+    a.vault.put(&large);
+    let shown_large = a.status().conflicts[0].print();
+    large.label.push('y');
+    a.vault.put(&large);
+    assert!(matches!(resolve(shown_large), Err(Error::Changed)));
+    large.label = label;
+    a.vault.put(&large);
+    rename(&a.vault, "newer");
+    resolve(shown).expect("resolved");
     a.sync();
     let mut c = add_device(&server, &mut a);
     c.sync();

@@ -8,7 +8,7 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
     FlowControl, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, Parity, Protocol,
-    ProxyId, Secret, SerialLine, Settings, SnippetId, group_chain,
+    ProxyId, Secret, SerialLine, Settings, SnippetId, Writer, group_chain,
 };
 
 use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
@@ -43,6 +43,7 @@ struct Port {
 pub struct HostEditor {
     target: Target,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     address: Entity<InputState>,
@@ -81,6 +82,27 @@ impl Editor for HostEditor {
     fn set_error(&mut self, error: Option<SharedString>) {
         self.error = error;
     }
+
+    fn seen(&mut self) -> Option<&mut Option<u64>> {
+        Some(&mut self.seen)
+    }
+}
+
+/// Deletes the login of an entry that is already gone, unless it has got a name or another
+/// user by now.
+pub fn delete_own(w: &Writer<'_>, own: Option<IdentityId>) -> termirust_vault::Result<()> {
+    let is_used = |settings: &Settings| own.is_some() && settings.identity == own;
+    if w.list::<Host>()?.iter().any(|h| is_used(&h.settings))
+        || w.list::<Group>()?.iter().any(|g| is_used(&g.settings))
+    {
+        return Ok(());
+    }
+    let own = own.map(|id| id.uuid());
+    let all = w.list::<Identity>()?;
+    let mut own = all
+        .iter()
+        .filter(|i| Some(i.id.uuid()) == own && i.label.is_empty());
+    own.try_for_each(|i| w.delete::<Identity>(i.id.uuid()))
 }
 
 impl HostEditor {
@@ -221,7 +243,12 @@ impl HostEditor {
         ];
         let bits = |bits: u8| (bits, bits.to_string());
 
+        let item = match &target {
+            Target::Host(host) => Item::Host(host.id),
+            Target::Group(group) => Item::Group(group.id),
+        };
         let mut editor = Self {
+            seen: (!is_new).then(|| data(cx).print(item)),
             protocol: options(kinds, &kind, window, cx),
             baud: text(&line.baud.to_string(), window, cx),
             data_bits: options([8, 7, 6, 5].map(bits), &line.data_bits, window, cx),
@@ -481,15 +508,20 @@ impl HostEditor {
                     settings,
                 };
                 *host = host_new.clone();
-                commit(cx, EditorEvent::Saved(Item::Host(host_new.id)), move |w| {
-                    if let Some(login) = login {
-                        w.put(&login)?;
-                    }
-                    if let Some(id) = unused {
-                        w.delete::<Identity>(id.uuid())?;
-                    }
-                    w.put(&host_new)
-                });
+                commit(
+                    self,
+                    cx,
+                    EditorEvent::Saved(Item::Host(host_new.id)),
+                    move |w| {
+                        if let Some(login) = login {
+                            w.put(&login)?;
+                        }
+                        if let Some(id) = unused {
+                            w.delete::<Identity>(id.uuid())?;
+                        }
+                        w.put(&host_new)
+                    },
+                );
             }
             Target::Group(group_old) => {
                 if label.is_empty() {
@@ -503,6 +535,7 @@ impl HostEditor {
                 };
                 *group_old = group_new.clone();
                 commit(
+                    self,
                     cx,
                     EditorEvent::Saved(Item::Group(group_new.id)),
                     move |w| {
@@ -526,42 +559,36 @@ impl HostEditor {
         match &self.target {
             Target::Host(host) => {
                 let id = host.id;
-                let forwards: Vec<_> = all
-                    .forwards
-                    .iter()
-                    .filter(|f| f.host == id)
-                    .map(|f| f.id)
-                    .collect();
-                commit(cx, EditorEvent::Closed, move |w| {
-                    if let Some(own) = own {
-                        w.delete::<Identity>(own.uuid())?;
+                // Everything is read again in there: syncing can have changed it.
+                commit(self, cx, EditorEvent::Closed, move |w| {
+                    let forwards = w.list::<termirust_vault::Forward>()?;
+                    for forward in forwards.iter().filter(|f| f.host == id) {
+                        w.delete::<termirust_vault::Forward>(forward.id.uuid())?;
                     }
-                    for forward in forwards {
-                        w.delete::<termirust_vault::Forward>(forward.uuid())?;
-                    }
-                    w.delete::<Host>(id.uuid())
+                    w.delete::<Host>(id.uuid())?;
+                    delete_own(w, own)
                 });
             }
             Target::Group(group) => {
-                let (id, parent) = (group.id, group.parent);
-                // The content moves one level up instead of being deleted with the group.
-                let mut hosts: Vec<_> = all.hosts.clone();
-                hosts.retain(|h| h.group == Some(id));
-                let mut groups: Vec<_> = all.groups.clone();
-                groups.retain(|g| g.parent == Some(id));
-                commit(cx, EditorEvent::Closed, move |w| {
-                    for mut host in hosts {
-                        host.group = parent;
-                        w.put(&host)?;
+                let id = group.id;
+                commit(self, cx, EditorEvent::Closed, move |w| {
+                    // The content moves one level up instead of being deleted with the group.
+                    let groups = w.list::<Group>()?;
+                    let parent = groups.iter().find(|g| g.id == id).and_then(|g| g.parent);
+                    for mut host in w.list::<Host>()? {
+                        if host.group == Some(id) {
+                            host.group = parent;
+                            w.put(&host)?;
+                        }
                     }
                     for mut group in groups {
-                        group.parent = parent;
-                        w.put(&group)?;
+                        if group.parent == Some(id) {
+                            group.parent = parent;
+                            w.put(&group)?;
+                        }
                     }
-                    if let Some(own) = own {
-                        w.delete::<Identity>(own.uuid())?;
-                    }
-                    w.delete::<Group>(id.uuid())
+                    w.delete::<Group>(id.uuid())?;
+                    delete_own(w, own)
                 });
             }
         }

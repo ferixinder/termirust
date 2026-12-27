@@ -186,12 +186,13 @@ pub fn summary(template: &WorkspaceTemplate, cx: &App) -> String {
 pub struct TemplateEditor {
     template: WorkspaceTemplate,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     _enter: Subscription,
 }
 
-editor!(TemplateEditor);
+editor!(TemplateEditor, seen);
 
 impl TemplateEditor {
     pub fn new(
@@ -215,7 +216,9 @@ impl TemplateEditor {
                 this.save(cx);
             }
         });
+        let seen = (!is_new).then(|| data(cx).print(Item::Template(template.id)));
         Self {
+            seen,
             template,
             is_new,
             error: None,
@@ -239,12 +242,12 @@ impl TemplateEditor {
         self.is_new = false;
         let template = self.template.clone();
         let event = EditorEvent::Saved(Item::Template(template.id));
-        commit(cx, event, move |w| w.put(&template));
+        commit(self, cx, event, move |w| w.put(&template));
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
         let id = self.template.id.uuid();
-        commit(cx, EditorEvent::Closed, move |w| {
+        commit(self, cx, EditorEvent::Closed, move |w| {
             w.delete::<WorkspaceTemplate>(id)
         });
     }

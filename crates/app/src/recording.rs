@@ -159,7 +159,7 @@ impl LogView {
     fn delete(&mut self, cx: &mut Context<Self>) {
         let log = self.log.clone();
         let dir = log_dir(cx);
-        commit(cx, EditorEvent::Closed, move |w| {
+        commit(self, cx, EditorEvent::Closed, move |w| {
             w.delete::<SessionLog>(log.id.uuid())?;
             // Without its key the file is worthless, so a leftover does no harm.
             dir.map_or(Ok(()), |dir| log.delete(&dir))

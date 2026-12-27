@@ -1,15 +1,19 @@
 //! The vault as the UI sees it: a decrypted copy of all records, kept up to date.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use gpui::*;
+use serde::Serialize;
 use termirust_vault::{
     CommandHistory, DeviceKeys, Error, Forward, Group, GroupId, HistoryId, Host, HostId, Identity,
     IdentityId, KeyId, KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result, Secret,
     SessionLog, Settings, Snippet, SnippetId, SshKey, TemplateId, Vault, WorkspaceTemplate, Writer,
     group_chain,
 };
+use zeroize::Zeroizing;
 
+use crate::editor::Item;
 use crate::settings;
 
 #[derive(Default)]
@@ -70,6 +74,54 @@ impl Data {
         Arc::make_mut(&mut data.snippets)
             .sort_by_cached_key(|s| (s.package.to_lowercase(), s.label.to_lowercase()));
         Ok(data)
+    }
+
+    /// What [`Self::print`] needs, as it is in the middle of a change.
+    pub fn editable(writer: &Writer<'_>) -> Result<Self> {
+        Ok(Self {
+            hosts: writer.list()?,
+            groups: writer.list()?,
+            identities: writer.list()?,
+            keys: writer.list()?,
+            proxies: writer.list()?,
+            snippets: writer.list::<Snippet>()?.into(),
+            forwards: writer.list()?,
+            templates: writer.list()?,
+            ..Self::default()
+        })
+    }
+
+    /// Differs when a form for this entry would show something else.
+    pub fn print(&self, item: Item) -> u64 {
+        fn print(value: &impl Serialize) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            // Records are plain data, which always works.
+            let bytes = Zeroizing::new(serde_json::to_vec(value).unwrap_or_default());
+            bytes.hash(&mut hasher);
+            hasher.finish()
+        }
+        let own = |settings: Option<&Settings>| {
+            let identity = settings?.identity.and_then(|id| self.identity(id))?;
+            identity.label.is_empty().then_some(identity)
+        };
+        match item {
+            Item::Host(id) => {
+                let host = self.host(id);
+                print(&(host, own(host.map(|h| &h.settings))))
+            }
+            Item::Group(id) => {
+                let group = self.group(id);
+                print(&(group, own(group.map(|g| &g.settings))))
+            }
+            Item::Identity(id) => print(&self.identity(id)),
+            Item::Key(id) => print(&self.key(id)),
+            Item::Snippet(id) => print(&self.snippet(id)),
+            Item::Forward(id) => print(&self.forwards.iter().find(|f| f.id == id)),
+            Item::Proxy(id) => print(&self.proxy(id)),
+            Item::Template(id) => print(&self.template(id)),
+            // There is no form for these.
+            Item::KnownHost(_) | Item::Log(_) => 0,
+        }
     }
 
     pub fn group(&self, id: GroupId) -> Option<&Group> {
@@ -172,6 +224,8 @@ pub enum State {
 pub struct Store {
     pub state: State,
     pub data: Data,
+    /// Counts how often the records were read again. The command history does not count.
+    pub revision: u64,
     pending: Option<async_channel::Receiver<()>>,
 }
 
@@ -207,6 +261,7 @@ pub fn init(keys: Arc<dyn DeviceKeys>, cx: &mut App) {
             pending: None,
             state: State::Opening,
             data: Data::default(),
+            revision: 0,
         }
     });
     cx.set_global(Current(store));
@@ -297,6 +352,7 @@ impl Store {
                 // The vault can have been locked in the meantime.
                 if matches!(this.state, State::Open(_)) {
                     this.data = data;
+                    this.revision += 1;
                     cx.notify();
                 }
             });

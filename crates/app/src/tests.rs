@@ -1,6 +1,7 @@
 //! Uses the whole window without a screen.
 
 mod server;
+mod sync;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -16,6 +17,7 @@ use gpui_kit::{
     MouseButton, TestAppContext, WindowOptions, point, px,
 };
 use termirust_files::Policy;
+use termirust_sync_client::{Answer, Ask, Endpoint, Error, Transport};
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
     IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, Settings, Snippet, SnippetId,
@@ -25,6 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::editor::Item;
 use crate::files_view::FilesView;
+use crate::host_editor::delete_own;
 use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::{Echo, Server};
@@ -50,6 +53,18 @@ impl DeviceKeys for MemoryKeys {
     }
 }
 
+struct Offline;
+
+impl Transport for Offline {
+    fn connect(&mut self, _: &Endpoint) -> termirust_sync_client::Result<()> {
+        Err(Error::Offline("no network".into()))
+    }
+
+    fn send(&mut self, _: Ask<'_>) -> termirust_sync_client::Result<Answer> {
+        Err(Error::Offline("no network".into()))
+    }
+}
+
 struct Window {
     handle: AnyWindowHandle,
     workspace: Entity<Workspace>,
@@ -70,10 +85,15 @@ fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppConte
         // Otherwise it is the first start.
         std::fs::write(settings, "{}").expect("settings");
     }
-    open_new(dir, newest, cx)
+    open_new(dir, newest, Arc::new(|| Box::new(Offline)), cx)
 }
 
-fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
+fn open_new(
+    dir: tempfile::TempDir,
+    newest: updates::Fetch,
+    connect: crate::sync::Connect,
+    cx: &mut TestAppContext,
+) -> Window {
     let path = dir.path().to_owned();
     let created = Arc::new(Mutex::new(None));
     let slot = created.clone();
@@ -83,6 +103,7 @@ fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppCont
         i18n::init(cx);
         theme::init(cx);
         store::init(Arc::new(MemoryKeys::default()), cx);
+        crate::sync::init(connect, cx);
         tunnels::init(cx);
         shortcuts::init(cx);
         updates::init(newest, cx);
@@ -189,6 +210,71 @@ fn new_hosts_are_saved_and_listed(cx: &mut TestAppContext) {
         // Without a login there is no reason to store an empty one.
         assert!(data(cx).identities.is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn an_open_form_does_not_undo_a_change_from_elsewhere(cx: &mut TestAppContext) {
+    let window = open(cx);
+    window.click("start-host", cx);
+    window.input("db.example.org", cx);
+    window.click("save", cx);
+    window.input("2", cx);
+    window.click("save", cx);
+    let address = |cx: &mut TestAppContext| cx.read(|cx| data(cx).hosts[0].address.clone());
+    assert_eq!(address(cx), "db.example.org2");
+
+    let mut host = cx.read(|cx| data(cx).hosts[0].clone());
+    host.address = "new.example.org".into();
+    change(cx, move |w| w.put(&host));
+    window.input("3", cx);
+    window.click("save", cx);
+    assert_eq!(address(cx), "new.example.org");
+    // The warning was only about that change, not about a later one.
+    let mut host = cx.read(|cx| data(cx).hosts[0].clone());
+    host.address = "newer.example.org".into();
+    change(cx, move |w| w.put(&host));
+    window.click("save", cx);
+    assert_eq!(address(cx), "newer.example.org");
+    // Now the user knows.
+    window.click("save", cx);
+    assert_eq!(address(cx), "db.example.org23");
+    window.input("4", cx);
+    window.click("save", cx);
+    assert_eq!(address(cx), "db.example.org234");
+}
+
+#[gpui_kit::test]
+fn a_login_that_others_use_by_now_is_not_deleted(cx: &mut TestAppContext) {
+    let _window = open(cx);
+    let login = Identity {
+        id: IdentityId::new(),
+        label: String::new(),
+        username: "root".into(),
+        password: None,
+        key: None,
+    };
+    let id = login.id;
+    let user = Group {
+        id: GroupId::new(),
+        label: "others".into(),
+        parent: None,
+        settings: Settings {
+            identity: Some(id),
+            ..Settings::default()
+        },
+    };
+    let group = user.id;
+    change(cx, move |w| {
+        w.put(&login)?;
+        w.put(&user)?;
+        delete_own(w, Some(id))
+    });
+    cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
+    change(cx, move |w| {
+        w.delete::<Group>(group.uuid())?;
+        delete_own(w, Some(id))
+    });
+    cx.read(|cx| assert!(data(cx).identities.is_empty()));
 }
 
 #[gpui_kit::test]
@@ -1054,7 +1140,8 @@ fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
     let asked = Arc::new(AtomicUsize::new(0));
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().to_owned();
-    let window = open_new(dir, release("v0.0.1", &asked), cx);
+    let connect: crate::sync::Connect = Arc::new(|| Box::new(Offline));
+    let window = open_new(dir, release("v0.0.1", &asked), connect, cx);
     window.wait_for("setup-done", cx);
     // Shortcuts of the tabs do nothing yet.
     window.act(cx, |window, cx| {

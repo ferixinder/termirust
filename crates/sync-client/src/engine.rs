@@ -91,10 +91,17 @@ impl Status {
         })
     }
 
-    pub fn resolve(vault: &Vault, id: Id, choice: Choice) -> Result<()> {
+    /// `shown` is [`Conflict::print`] of what the user decided about.
+    pub fn resolve(vault: &Vault, id: Id, shown: Hash, choice: Choice) -> Result<()> {
         vault.try_write(|w| {
             let account = Account::load(w)?.ok_or(Error::Off)?;
             let mut links = load_links(w)?;
+            let open = links.conflicts(w, &account.state)?;
+            let open = open.iter().find(|conflict| conflict.id == id);
+            // The background can have brought another version, or even a deletion.
+            if open.is_some_and(|conflict| conflict.print() != shown) {
+                return Err(Error::Changed);
+            }
             links.resolve(w, &account.state, id, choice)?;
             save_links(w, &links)
         })

@@ -238,12 +238,15 @@ macro_rules! each {
 }
 
 /// Only counts, up to the limit of a value.
-struct Size(usize);
+struct Size {
+    now: usize,
+    most: usize,
+}
 
 impl std::io::Write for Size {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += bytes.len();
-        if self.0 > MAX_VALUE {
+        self.now += bytes.len();
+        if self.now > self.most {
             return Err(std::io::ErrorKind::FileTooLarge.into());
         }
         Ok(bytes.len())
@@ -255,10 +258,10 @@ impl std::io::Write for Size {
 }
 
 /// Growing would leave copies of secrets behind, so the size is taken first.
-fn write(record: &impl Serialize) -> serde_json::Result<Zeroizing<Vec<u8>>> {
-    let mut size = Size(0);
+fn write(record: &impl Serialize, most: usize) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    let mut size = Size { now: 0, most };
     serde_json::to_writer(&mut size, record)?;
-    let mut bytes = Zeroizing::new(Vec::with_capacity(size.0));
+    let mut bytes = Zeroizing::new(Vec::with_capacity(size.now));
     serde_json::to_writer(&mut *bytes, record)?;
     Ok(bytes)
 }
@@ -304,8 +307,16 @@ impl Value {
         Ok(hash(&self.encode()?))
     }
 
+    /// Like [`Self::fingerprint`], but also for values that are too large to be synced. Only
+    /// to compare values on this device.
+    pub fn print(&self) -> Hash {
+        let bytes = each!(self, record => write(record, usize::MAX));
+        // Without a limit there is nothing that can fail.
+        bytes.map_or_else(|_| Hash::default(), |bytes| hash(&bytes))
+    }
+
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let bytes = each!(self, record => write(record)).map_err(|_| Error::Framing)?;
+        let bytes = each!(self, record => write(record, MAX_VALUE)).map_err(|_| Error::Framing)?;
         // Lists can have more parts than others would read.
         json::parse(&bytes).map_err(|_| Error::Framing)?;
         Ok(bytes)

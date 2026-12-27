@@ -19,6 +19,7 @@ use crate::tunnels::{Status, bind_address, status, tunnels};
 pub struct ForwardEditor {
     forward: Forward,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     host: Entity<Choices<Option<HostId>>>,
@@ -29,7 +30,7 @@ pub struct ForwardEditor {
     target_port: Entity<InputState>,
 }
 
-editor!(ForwardEditor);
+editor!(ForwardEditor, seen);
 
 fn port_text(port: u16) -> String {
     if port == 0 {
@@ -84,7 +85,9 @@ impl ForwardEditor {
         if is_new {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
+        let seen = (!is_new).then(|| data(cx).print(Item::Forward(forward.id)));
         Self {
+            seen,
             label,
             host: choices(hosts, t(Msg::None, cx), host, window, cx),
             kind,
@@ -136,13 +139,13 @@ impl ForwardEditor {
         // A running one would keep its old settings.
         tunnels(cx).update(cx, |tunnels, cx| tunnels.stop(forward.id, cx));
         let event = EditorEvent::Saved(Item::Forward(forward.id));
-        commit(cx, event, move |w| w.put(&forward));
+        commit(self, cx, event, move |w| w.put(&forward));
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
         let id = self.forward.id;
         tunnels(cx).update(cx, |tunnels, cx| tunnels.stop(id, cx));
-        commit(cx, EditorEvent::Closed, move |w| {
+        commit(self, cx, EditorEvent::Closed, move |w| {
             w.delete::<Forward>(id.uuid())
         });
     }
@@ -229,6 +232,7 @@ impl Render for ForwardEditor {
 pub struct ProxyEditor {
     proxy: Proxy,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     kind: Entity<Choices<ProxyKind>>,
@@ -239,7 +243,7 @@ pub struct ProxyEditor {
     command: Entity<InputState>,
 }
 
-editor!(ProxyEditor);
+editor!(ProxyEditor, seen);
 
 impl ProxyEditor {
     pub fn new(proxy: Option<Proxy>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -266,7 +270,9 @@ impl ProxyEditor {
         if is_new {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
+        let seen = (!is_new).then(|| data(cx).print(Item::Proxy(proxy.id)));
         Self {
+            seen,
             label,
             kind,
             address: text(&proxy.address, window, cx),
@@ -313,7 +319,7 @@ impl ProxyEditor {
         self.proxy = proxy.clone();
         self.is_new = false;
         let event = EditorEvent::Saved(Item::Proxy(proxy.id));
-        commit(cx, event, move |w| w.put(&proxy));
+        commit(self, cx, event, move |w| w.put(&proxy));
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
@@ -325,7 +331,7 @@ impl ProxyEditor {
         if hosts.chain(groups).any(|s| s.proxy == Some(id)) {
             return reject(self, Msg::ErrorProxyInUse, cx);
         }
-        commit(cx, EditorEvent::Closed, move |w| {
+        commit(self, cx, EditorEvent::Closed, move |w| {
             w.delete::<Proxy>(id.uuid())
         });
     }

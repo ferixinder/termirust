@@ -30,11 +30,17 @@ impl Version {
     /// Only finished versions such as `1.2.3`: a page address is built from it.
     fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('.').map(|part| {
-            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            // `01` would lead to the page of `1`.
+            let is_short = part.len() == 1 || !part.starts_with('0');
+            let digits = !part.is_empty() && is_short && part.bytes().all(|b| b.is_ascii_digit());
             digits.then(|| part.parse().ok()).flatten()
         });
         let version = Self(parts.next()??, parts.next()??, parts.next()??);
         parts.next().is_none().then_some(version)
+    }
+
+    fn is_new(self) -> bool {
+        Self::parse(env!("CARGO_PKG_VERSION")).is_some_and(|this| self > this)
     }
 
     pub fn page(self) -> String {
@@ -61,6 +67,8 @@ pub fn github() -> anyhow::Result<String> {
         .build();
     let agent = ureq::Agent::config_builder()
         .https_only(true)
+        // The answer comes from here or not at all.
+        .max_redirects(0)
         .timeout_global(Some(TIMEOUT))
         .user_agent("termirust")
         .tls_config(tls)
@@ -70,6 +78,11 @@ pub fn github() -> anyhow::Result<String> {
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .call()?;
+    anyhow::ensure!(
+        answer.status() == 200,
+        "GitHub answered {}",
+        answer.status()
+    );
     let body = answer.body_mut().with_config().limit(MAX_ANSWER);
     Ok(body.read_to_string()?)
 }
@@ -162,9 +175,7 @@ impl Updates {
             };
             let _ = this.update(cx, |this, cx| {
                 this.status = match result {
-                    Ok(version) if Some(version) > Version::parse(env!("CARGO_PKG_VERSION")) => {
-                        Status::Available(version)
-                    }
+                    Ok(version) if version.is_new() => Status::Available(version),
                     Ok(_) => Status::Current,
                     Err(err) => {
                         eprintln!("could not look for a new version: {err:#}");
@@ -186,7 +197,10 @@ pub fn announce(window: &mut Window, cx: &mut App) {
         return;
     };
     let name = version.to_string();
-    if settings(cx).announced_version.as_deref() == Some(&*name) {
+    let known = settings(cx).announced_version.as_deref();
+    let is_known = known.and_then(Version::parse) >= Some(version);
+    // The user can have turned it off while GitHub was being asked.
+    if is_known || settings(cx).disable_update_check {
         return;
     }
     let text = i18n(cx).text_with(Msg::UpdateAvailable, "version", name.clone());
@@ -219,6 +233,7 @@ mod tests {
             "1.+2.3",
             "1.2.x",
             "1..3",
+            "01.2.3",
         ] {
             assert_eq!(Version::parse(text), None, "{text}");
         }

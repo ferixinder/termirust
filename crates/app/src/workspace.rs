@@ -31,6 +31,7 @@ use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::setup::{Done, Setup};
 use crate::shortcuts_page::ShortcutsPage;
 use crate::store::{State, data, store};
+use crate::sync;
 use crate::templates::{self, ResolvedTab, TemplateEditor};
 use crate::terminal_view::Typed;
 use crate::theme;
@@ -142,7 +143,7 @@ pub struct Workspace {
     /// The terminal below a dragged tab, and the side where the tab would go.
     drop_target: Option<(Entity<Pane>, Side)>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Workspace {
@@ -157,6 +158,10 @@ impl Workspace {
             }),
             cx.observe_in(&updates(cx), window, |_, _, window, cx| {
                 announce(window, cx);
+            }),
+            cx.observe_in(&sync::sync(cx), window, {
+                let mut told = 0;
+                move |_, _, window, cx| sync::announce(&mut told, window, cx)
             }),
             cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
                 this.on_explorer(event, window, cx);
@@ -178,6 +183,8 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.on_store(window, cx);
+        // The answer can come before there is a window to show it.
+        cx.defer_in(window, |_, window, cx| announce(window, cx));
         this
     }
 
