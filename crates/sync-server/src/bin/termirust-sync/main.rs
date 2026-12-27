@@ -301,7 +301,8 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
     // There is a complete copy at any time.
     std::fs::rename(to, &old).with_context(at)?;
     if let Err(err) = std::fs::rename(&draft, to) {
-        let _ = std::fs::rename(&old, to);
+        std::fs::rename(&old, to)
+            .with_context(|| format!("the older copy is now {}", old.display()))?;
         return Err(err).with_context(at);
     }
     std::fs::remove_dir_all(&old).with_context(at)
@@ -312,17 +313,17 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
 fn copy(settings: &Settings, relay: &Relay, to: &Path) -> Result<()> {
     relay.backup(to.join("relay.db"))?;
     let key = settings.data.join(tls::KEY);
-    let known = relay.config()?.endpoint.fingerprint;
-    if known != [0; 32] {
-        ensure!(
-            key.try_exists()? && tls::fingerprint(&key)? == known,
-            "{} is not the key that the devices know",
-            key.display()
-        );
-    }
+    let copied = to.join(tls::KEY);
     if key.try_exists()? {
-        std::fs::copy(key, to.join(tls::KEY))?;
+        std::fs::copy(&key, &copied)?;
     }
+    // The copy is checked and not the original, which could change in between.
+    let known = relay.config()?.endpoint.fingerprint;
+    ensure!(
+        known == [0; 32] || copied.try_exists()? && tls::fingerprint(&copied)? == known,
+        "{} is not the key that the devices know",
+        key.display()
+    );
     Ok(())
 }
 
