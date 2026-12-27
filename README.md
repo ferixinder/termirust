@@ -324,11 +324,13 @@ dependencies for known vulnerabilities, licenses and sources.
 The [releases page](https://github.com/ferixinder/termirust/releases) has programs for Windows,
 macOS and Linux. They are not signed, so the system may warn when you start them. To make a
 release, set the version in `Cargo.toml`, add its section to
-`CHANGELOG.md`, merge, and push the tag `vX.Y.Z`. It is published only if all platforms build.
+`CHANGELOG.md`, merge, wait for CI on `main`, and push the tag `vX.Y.Z`. It is published only if
+all platforms build.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome.
+Bug reports, ideas and pull requests are welcome. Report security problems as described in
+[SECURITY.md](SECURITY.md), not in a public issue.
 
 - For larger changes, open an issue first so that we can agree on the direction. The
   [roadmap](docs/ROADMAP.md) shows what is coming.

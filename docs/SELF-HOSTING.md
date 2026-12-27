@@ -45,7 +45,8 @@ stay inside a VPN or run the program without Docker.
 
 ## Without Docker
 
-Build the program with `cargo build --release --package termirust-sync-server`. It is then at
+Releases after 0.1.0 have a `termirust-sync` package for every system, with these files in it.
+Or build the program with `cargo build --release --package termirust-sync-server`. It is then at
 `target/release/termirust-sync`. On Linux with systemd:
 
 ```sh

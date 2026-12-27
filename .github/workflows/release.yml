@@ -15,6 +15,9 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,9 +27,40 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           grep -qx "version = \"$version\"" Cargo.toml || { echo "::error::Cargo.toml is not at $version"; exit 1; }
           grep -qF "## [$version]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+      # So the tests do not have to run again for every platform.
+      - name: CI must have passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          [ "$passed" -gt 0 ] || { echo "::error::CI has not passed for $GITHUB_SHA on main"; exit 1; }
+
+  licenses:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo install cargo-about --version 0.9.3 --features cli --locked
+      - name: List the licenses of all libraries
+        run: |
+          mkdir app sync
+          cargo about generate --locked --fail -m crates/app/Cargo.toml .github/licenses.hbs -o app/THIRD-PARTY-LICENSES.md
+          cargo about generate --locked --fail -m crates/sync-server/Cargo.toml .github/licenses.hbs -o sync/THIRD-PARTY-LICENSES.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licenses
+          path: |
+            app
+            sync
+          if-no-files-found: error
+          retention-days: 3
 
   build:
-    needs: verify
+    needs: licenses
     strategy:
       matrix:
         include:
@@ -50,22 +84,37 @@ jobs:
         run: ./.github/linux-deps.sh
       - run: rustup toolchain install && rustup target add "$TARGET"
       # No build cache here: release files are always built from scratch.
-      - run: cargo test --workspace --locked
       - run: cargo build --release --locked --package termirust --target "$TARGET"
+      # The one for Linux comes from the image, because that works on older systems too.
+      - if: runner.os != 'Linux'
+        run: cargo build --release --locked --package termirust-sync-server --target "$TARGET"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: licenses
       - name: Package
         run: |
           name="termirust-$GITHUB_REF_NAME-$TARGET"
           mkdir -p "dist/$name"
-          cp LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md "dist/$name/"
+          cp LICENSE THIRD-PARTY-NOTICES.md README.md README.tr.md CHANGELOG.md licenses/app/* "dist/$name/"
+          server="termirust-sync-$GITHUB_REF_NAME-$TARGET"
+          mkdir -p "dist/$server"
+          cp LICENSE THIRD-PARTY-NOTICES.md docs/SELF-HOSTING*.md deploy/termirust-sync.toml licenses/sync/* "dist/$server/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
             cp "../target/$TARGET/release/termirust.exe" "$name/"
+            cp "../target/$TARGET/release/termirust-sync.exe" "$server/"
             7z a "$name.zip" "$name"
+            7z a "$server.zip" "$server"
           else
             cp "../target/$TARGET/release/termirust" "$name/"
             tar -czf "$name.tar.gz" "$name"
+            if [ "$RUNNER_OS" = macOS ]; then
+              cp "../target/$TARGET/release/termirust-sync" "$server/"
+              tar -czf "$server.tar.gz" "$server"
+            fi
           fi
-          rm -r "$name"
+          rm -r "$name" "$server"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -73,8 +122,70 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Runs last, because an image is public as soon as it is pushed.
+  image:
+    needs: [build, server-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: licenses
+      - name: Build and push the image of the sync server
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cp licenses/sync/THIRD-PARTY-LICENSES.md .
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/termirust-sync"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --file deploy/Dockerfile --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image:${GITHUB_REF_NAME#v}" --tag "$image:latest" --push .
+
+  server-linux:
+    needs: licenses
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licenses
+          path: licenses
+      - name: Build and package the sync server
+        run: |
+          docker buildx create --use
+          docker buildx build --file deploy/Dockerfile --target program \
+            --platform linux/amd64,linux/arm64 --output type=local,dest=out .
+          mkdir dist
+          for pair in amd64:x86_64 arm64:aarch64; do
+            name="termirust-sync-$GITHUB_REF_NAME-${pair#*:}-unknown-linux-gnu"
+            mkdir "dist/$name"
+            cp LICENSE THIRD-PARTY-NOTICES.md docs/SELF-HOSTING*.md licenses/sync/* "dist/$name/"
+            cp deploy/termirust-sync.toml deploy/termirust-sync.service "dist/$name/"
+            cp "out/linux_${pair%:*}/termirust-sync" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            rm -r "dist/$name"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-linux
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
   publish:
-    needs: build
+    needs: [build, server-linux, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -86,6 +197,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          # Not the lists of licenses, which are inside the packages.
+          pattern: "{*-apple-darwin,*-windows-msvc,*-linux-gnu,server-linux}"
           merge-multiple: true
       - name: Publish
         env:

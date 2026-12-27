@@ -45,7 +45,8 @@ doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan 
 
 ## Docker olmadan
 
-Programı `cargo build --release --package termirust-sync-server` ile derle. Derlenen program
+0.1.0'dan sonraki sürümlerde her sistem için, bu dosyaları da içeren bir `termirust-sync`
+paketi bulunur. İstersen programı `cargo build --release --package termirust-sync-server` ile derle. Derlenen program
 `target/release/termirust-sync` konumundadır. systemd kullanan bir Linux'ta:
 
 ```sh
