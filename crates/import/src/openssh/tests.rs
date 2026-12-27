@@ -175,6 +175,27 @@ fn conditional_proxies_respect_order_includes_and_jump_routes() {
 }
 
 #[test]
+fn proxies_that_only_may_apply_are_never_dropped() {
+    let proxy = "ProxyJump gw";
+    for config in [
+        format!("Match exec office\nProxyJump none\nMatch host a\n{proxy}"),
+        format!("Match host = a\n{proxy}"),
+        format!("Match host =a\n{proxy}"),
+        format!("Match host=a\n{proxy}"),
+        format!("Match localuser=x user host exec y\n{proxy}"),
+        format!("Match user x\nHostName 10.0.0.5\nMatch host 10.0.0.5\n{proxy}"),
+        format!("CanonicalizeHostname yes\nMatch canonical host *.example\n{proxy}"),
+        format!("CanonicalizeHostname yes\nHost *.example\n{proxy}"),
+    ] {
+        let out = Fixture::new(&format!("Host a\nUser x\nHost *\n{config}\n")).read();
+        assert_eq!(out.skipped.unsupported_proxies, 1, "{config}");
+        assert!(out.hosts.is_empty(), "{config}");
+    }
+    let out = Fixture::new("Host a\nMatch host b\nProxyJump gw").read();
+    assert_eq!(out.hosts.len(), 1);
+}
+
+#[test]
 fn bom_and_mixed_case_revocations_are_honored() {
     let text = format!("\u{feff}@ReVoKeD * ssh-ed25519 {HOST_KEY}\nexample ssh-ed25519 {HOST_KEY}");
     let out = Fixture::new("").write("known_hosts", &text).read();
@@ -208,6 +229,8 @@ fn too_much_is_an_error() {
     refused(Fixture::new(&format!("Host {}", "x ".repeat(20_000))));
     let many: String = (0..=MAX_HOSTS).map(|i| format!("Host h{i}\n")).collect();
     refused(Fixture::new(&many));
+
+    refused(Fixture::new(&"Match\n".repeat(50_001)));
 
     let names = "a,!a,".repeat(MAX_EXCLUDED + 1);
     let line = format!("{names} ssh-ed25519 {HOST_KEY}");
