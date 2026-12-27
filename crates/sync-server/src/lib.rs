@@ -235,6 +235,21 @@ impl Relay {
         Ok(accounts)
     }
 
+    /// Writes a consistent copy while others keep using the database. Nobody is logged in
+    /// or halfway through anything there.
+    pub fn backup(&self, to: impl AsRef<Path>) -> Result<()> {
+        let to = to.as_ref();
+        let name = to.to_str().ok_or(Error::Invalid)?;
+        self.db.execute("VACUUM INTO ?", [name])?;
+        let copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        copy.execute_batch(
+            "PRAGMA secure_delete=ON; BEGIN IMMEDIATE;
+             DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots;
+             DELETE FROM enrollments; COMMIT;",
+        )?;
+        Ok(())
+    }
+
     pub fn disable(&mut self, account: Id) -> Result<()> {
         let tx = self.write()?;
         if tx.execute(

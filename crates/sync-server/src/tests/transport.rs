@@ -57,6 +57,7 @@ impl Web {
                 vec![proxy.into()],
                 axum::http::HeaderName::from_static("x-client"),
             )),
+            connections: 40,
             clock: Arc::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
         };
         let task = tokio::spawn(http::serve(
@@ -538,5 +539,50 @@ async fn slow_headers_bodies_and_connection_limits() -> Test {
         assert_eq!(&status, b"HTTP/1.1 431");
     }
     web.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_network_cannot_take_all_connections() -> Test {
+    let (dir, _db) = database();
+    let request = b"GET /v1/accounts HTTP/1.1\r\nHost: localhost\r\nX-Client: 192.0.2.1\r\n\r\n";
+    for is_proxy in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let mut options = http::Options::default();
+        if is_proxy {
+            let header = axum::http::HeaderName::from_static("x-client");
+            options.proxy = Some((vec![Ipv4Addr::LOCALHOST.into()], header));
+        }
+        let task = tokio::spawn(http::serve(
+            listener,
+            dir.path().join("sync.db"),
+            1,
+            options,
+        ));
+        let mut idle = Vec::new();
+        for _ in 0..8 {
+            idle.push(TcpStream::connect(addr).await?);
+        }
+        let mut stream = TcpStream::connect(addr).await?;
+        // The end of the connection can come before all of it was sent.
+        let _ = stream.write_all(request).await;
+        if is_proxy {
+            let mut answer = Vec::new();
+            timeout(Duration::from_secs(2), stream.read_to_end(&mut answer)).await??;
+            assert!(answer.starts_with(b"HTTP/1.1 404"));
+        } else {
+            closed(stream).await;
+            // Places are free again as soon as somebody leaves.
+            idle.pop();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut stream = TcpStream::connect(addr).await?;
+            stream.write_all(request).await?;
+            let mut answer = Vec::new();
+            timeout(Duration::from_secs(2), stream.read_to_end(&mut answer)).await??;
+            assert!(answer.starts_with(b"HTTP/1.1 404"));
+        }
+        task.abort();
+    }
     Ok(())
 }

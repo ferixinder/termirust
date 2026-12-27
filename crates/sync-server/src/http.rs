@@ -24,7 +24,7 @@ use hyper_util::{
 use termirust_sync_protocol::{Id, Secret, hash, relay};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    task::{JoinSet, spawn_blocking},
+    task::{AbortHandle, JoinSet, spawn_blocking},
     time::timeout,
 };
 
@@ -37,6 +37,8 @@ use crate::{Error, Relay, Result, auth};
 pub struct Options {
     /// Only these exact listener peers may supply a single bare client IP.
     pub proxy: Option<(Vec<IpAddr>, HeaderName)>,
+    /// At once from one network that is not a proxy, so that it cannot take all 32 places.
+    pub connections: usize,
     /// Unix time for SQLite and rolling limits. Transport deadlines use Tokio time.
     pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
@@ -45,6 +47,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             proxy: None,
+            connections: 8,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -99,19 +102,29 @@ pub async fn serve(
         recycle,
     });
     // Match raw path segments ourselves: no percent decoding or implicit HEAD.
-    let router = Router::new().fallback(handle).with_state(state);
+    let router = Router::new().fallback(handle).with_state(state.clone());
     let mut connections = JoinSet::new();
+    let mut open: Vec<(IpAddr, AbortHandle)> = Vec::new();
     loop {
         if connections.len() >= 32 {
             connections.join_next().await;
         }
         let (stream, peer) = listener.accept().await;
+        let ip = peer.ip().to_canonical();
+        let proxies = state.options.proxy.iter().flat_map(|(ips, _)| ips);
+        let is_proxy = proxies.into_iter().any(|proxy| proxy.to_canonical() == ip);
+        let network = limits::network(ip);
+        open.retain(|(_, connection)| !connection.is_finished());
+        let same = open.iter().filter(|(other, _)| *other == network);
+        if !is_proxy && same.count() >= state.options.connections {
+            continue;
+        }
         let app = router.clone().layer(Extension(Arc::new(Connection {
-            peer: peer.ip().to_canonical(),
+            peer: ip,
             request: OnceLock::new(),
             upload: OnceLock::new(),
         })));
-        connections.spawn(async move {
+        let connection = connections.spawn(async move {
             // A single deadline covers the request line through the last response byte.
             let mut http = http1::Builder::new();
             http.keep_alive(false)
@@ -123,6 +136,7 @@ pub async fn serve(
                 http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
             let _ = timeout(Duration::from_secs(60), connection).await;
         });
+        open.push((network, connection));
     }
 }
 
