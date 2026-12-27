@@ -211,11 +211,62 @@ fn a_backup_is_a_whole_server() {
     let path = copy.display().to_string();
     let running = admin.serve();
     admin.ok(&["backup", &path]);
-    // Never over an older one.
+    // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
+    admin.ok(&["backup", &path, "--replace"]);
+    let data = admin.dir.path().join("data").display().to_string();
+    let parent = admin.dir.path().display().to_string();
+    for wrong in [&data, &parent] {
+        admin.fails(&["backup", wrong, "--replace"]);
+    }
     drop(running);
     admin.set("TERMIRUST_SYNC_DATA", path);
     assert_eq!(admin.ok(&["endpoint"]), old);
+}
+
+#[test]
+fn commands_at_the_same_time_agree_on_one_key() {
+    for _ in 0..5 {
+        let admin = Admin::new();
+        let mut started = Vec::new();
+        for args in [["endpoint"], ["enroll"], ["endpoint"], ["enroll"]] {
+            let mut command = admin.command(&args);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            started.push((args, command.spawn().expect("started")));
+        }
+        let endpoint = change(&admin.ok(&["endpoint"])).endpoint;
+        for (args, child) in started {
+            let output = child.wait_with_output().expect("finished");
+            assert!(output.status.success(), "{args:?}");
+            let code = String::from_utf8(output.stdout).expect("text");
+            let same = match args {
+                ["enroll"] => SetupCode::decode(code.trim()).expect("a code").endpoint,
+                _ => change(&code).endpoint,
+            };
+            assert_eq!(same, endpoint);
+        }
+    }
+}
+
+#[test]
+fn a_key_is_only_replaced_on_request() {
+    let admin = Admin::new();
+    let old = change(&admin.ok(&["endpoint"])).endpoint;
+    let key = admin.dir.path().join("data").join("tls-key.der");
+    let bytes = std::fs::read(&key).expect("the key");
+    std::fs::remove_file(&key).expect("deleted");
+    for args in [&["serve"][..], &["enroll"], &["endpoint", "--apply"]] {
+        assert!(admin.fails(args).contains("is missing"), "{args:?}");
+    }
+    assert!(!key.exists());
+    std::fs::write(&key, bytes).expect("restored");
+    assert_eq!(change(&admin.ok(&["endpoint", "--apply"])).endpoint, old);
+
+    let new = change(&admin.ok(&["endpoint", "--new-key"])).endpoint;
+    assert!(new != old && new.origin() == old.origin());
+    assert_eq!(change(&admin.ok(&["endpoint"])).endpoint, new);
+    let _running = admin.serve();
+    assert_eq!(admin.get(true).expect("answered").1, new.fingerprint);
 }
 
 #[test]

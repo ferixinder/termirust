@@ -16,7 +16,7 @@ accounts = 8
 # "proxy":       nginx, Caddy or another program in front of this one ends TLS.
 tls = "self-signed"
 
-# For "files". Read again every hour.
+# For "files". Read again every hour. The user of the service must be able to read them.
 # certificate = "/etc/termirust-sync/fullchain.pem"
 # key = "/etc/termirust-sync/privkey.pem"
 

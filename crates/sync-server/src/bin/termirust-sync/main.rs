@@ -3,6 +3,7 @@ mod settings;
 mod tls;
 
 use std::{
+    fs::File,
     io::Write as _,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
@@ -10,13 +11,13 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use termirust_sync_protocol::Id;
+use termirust_sync_protocol::{Endpoint, Id};
 use termirust_sync_server::{Relay, http};
 use tokio::net::TcpListener;
 
 use crate::{
     settings::{Settings, Tls},
-    tls::{Certificate, Door},
+    tls::{Certificate, Door, UseKey},
 };
 
 const HELP: &str = "\
@@ -33,7 +34,10 @@ Usage: termirust-sync [--config FILE] COMMAND
                      Delete an account and its data for good
   endpoint           Print the code that tells devices the address and key of this server
   endpoint --apply   Take a new origin or tls mode from the configuration first
+  endpoint --new-key Replace the key, for example after it was stolen
   backup DIRECTORY   Write a copy into a new directory. Works while the server runs
+  backup DIRECTORY --replace
+                     The same, in place of an older copy
   health             Succeed if the server accepts connections
 
 Every setting can also come from the environment, such as TERMIRUST_SYNC_ORIGIN.";
@@ -62,22 +66,14 @@ fn main() -> Result<()> {
     match args[..] {
         ["serve"] => serve(&settings),
         ["enroll"] => {
-            let (mut relay, _) = open(&settings)?;
+            let mut relay = open(&settings)?.relay;
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let code = relay.create_enrollment(i64::try_from(now)?)?;
             print_code(code.encode()?.as_str())
         }
-        ["endpoint"] => {
-            let (relay, _) = open(&settings)?;
-            print_code(relay.config()?.encode()?.as_str())
-        }
-        ["endpoint", "--apply"] => {
-            let (code, changed) = apply(&settings)?;
-            if changed {
-                eprintln!("Restart the server, then enter this code on every device.");
-            }
-            print_code(&code)
-        }
+        ["endpoint"] => print_code(open(&settings)?.relay.config()?.encode()?.as_str()),
+        ["endpoint", "--apply"] => change_endpoint(&settings, false),
+        ["endpoint", "--new-key"] => change_endpoint(&settings, true),
         ["accounts"] => {
             for account in reopen(&settings)?.accounts()? {
                 let bytes = u64::from(account.history)
@@ -96,7 +92,8 @@ fn main() -> Result<()> {
         ["enable", account] => Ok(reopen(&settings)?.enable(id(account)?)?),
         ["delete", account, "--yes"] => Ok(reopen(&settings)?.delete(id(account)?)?),
         ["delete", _] => bail!("add --yes to delete the account and its data for good"),
-        ["backup", directory] => backup(&settings, Path::new(directory)),
+        ["backup", directory] => backup(&settings, Path::new(directory), false),
+        ["backup", directory, "--replace"] => backup(&settings, Path::new(directory), true),
         ["health"] => health(settings.listen),
         _ => bail!("unknown command\n\n{HELP}"),
     }
@@ -135,44 +132,81 @@ fn reopen(settings: &Settings) -> Result<Relay> {
     Relay::reopen(&path).with_context(|| format!("cannot open {}", path.display()))
 }
 
-/// Creates what is missing. The address may differ from the configured one.
-fn create(settings: &Settings) -> Result<(Relay, Option<Certificate>, bool)> {
+/// Only one command at a time creates, changes or copies the key and the database.
+fn lock(settings: &Settings) -> Result<File> {
+    let path = settings.data.join("lock");
+    let at = || format!("cannot lock {}", path.display());
+    let file = File::create(&path).with_context(at)?;
+    file.lock().with_context(at)?;
+    Ok(file)
+}
+
+struct Opened {
+    relay: Relay,
+    /// As configured. The devices may know another one.
+    endpoint: Endpoint,
+    certificate: Option<Certificate>,
+}
+
+/// Creates what is missing.
+fn create(settings: &Settings, new_key: bool) -> Result<Opened> {
     let data = &settings.data;
     private_directory()
         .recursive(true)
         .create(data)
         .with_context(|| format!("cannot create {}", data.display()))?;
-    let (endpoint, certificate) = tls::prepare(settings)?;
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&data.metadata()?.permissions()) & 0o077 != 0 {
+        eprintln!("Other users can read {}. Better: chmod 700", data.display());
+    }
+    let _lock = lock(settings)?;
     let path = database(settings);
+    let use_key = if new_key {
+        ensure!(
+            matches!(settings.tls, Tls::SelfSigned),
+            "only a server with tls = \"self-signed\" has a key of its own"
+        );
+        UseKey::Replace
+    } else if path.try_exists()? && reopen(settings)?.config()?.endpoint.fingerprint != [0; 32] {
+        UseKey::Existing
+    } else {
+        UseKey::CreateMissing
+    };
+    let (endpoint, certificate) = tls::prepare(settings, use_key)?;
     let relay = Relay::open(&path, endpoint.clone())
         .with_context(|| format!("cannot open {}", path.display()))?;
-    let is_current = relay.config()?.endpoint == endpoint;
-    Ok((relay, certificate, is_current))
+    Ok(Opened {
+        relay,
+        endpoint,
+        certificate,
+    })
 }
 
-fn open(settings: &Settings) -> Result<(Relay, Option<Certificate>)> {
-    let (relay, certificate, is_current) = create(settings)?;
+fn open(settings: &Settings) -> Result<Opened> {
+    let opened = create(settings, false)?;
     // Devices would refuse the server without a hint at the reason.
     ensure!(
-        is_current,
+        opened.relay.config()?.endpoint == opened.endpoint,
         "the devices know another address or key of this server. \
          Run \"termirust-sync endpoint --apply\" to change it"
     );
-    Ok((relay, certificate))
+    Ok(opened)
 }
 
-fn apply(settings: &Settings) -> Result<(String, bool)> {
-    let (mut relay, _, is_current) = create(settings)?;
-    if !is_current {
-        relay.change_endpoint(tls::prepare(settings)?.0)?;
+fn change_endpoint(settings: &Settings, new_key: bool) -> Result<()> {
+    let mut opened = create(settings, new_key)?;
+    let mut config = opened.relay.config()?;
+    if config.endpoint == opened.endpoint {
+        eprintln!("Nothing changed: this is still {}", settings.origin);
+    } else {
+        config = opened.relay.change_endpoint(opened.endpoint)?;
+        eprintln!("Restart the server, then enter this code on every device.");
     }
-    let code = relay.config()?.encode()?.as_str().to_owned();
-    Ok((code, !is_current))
+    print_code(config.encode()?.as_str())
 }
 
 fn serve(settings: &Settings) -> Result<()> {
-    let (relay, certificate) = open(settings)?;
-    drop(relay);
+    let certificate = open(settings)?.certificate;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -224,18 +258,38 @@ async fn stopped() -> Result<()> {
     Ok(())
 }
 
-/// The copy can be used as the data directory of another server.
-fn backup(settings: &Settings, to: &Path) -> Result<()> {
+/// The copy can be used as the data directory of another server. It gets its name when it
+/// is complete.
+fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
+    let _lock = lock(settings)?;
     let relay = reopen(settings)?;
     let at = || format!("cannot write to {}", to.display());
-    // Fails when it exists, so an older backup is never damaged.
-    private_directory().create(to).with_context(at)?;
-    relay.backup(to.join("relay.db")).with_context(at)?;
+    let is_old = to.try_exists().with_context(at)?;
+    if is_old {
+        ensure!(replace, "{} exists, add --replace", to.display());
+        let data = settings.data.canonicalize()?;
+        ensure!(
+            to.join("relay.db").try_exists()? && !data.starts_with(to.canonicalize()?),
+            "{} is not an older backup",
+            to.display()
+        );
+    }
+    let mut draft = to.as_os_str().to_owned();
+    draft.push(".new");
+    let draft = PathBuf::from(draft);
+    if draft.try_exists().with_context(at)? {
+        std::fs::remove_dir_all(&draft).with_context(at)?;
+    }
+    private_directory().create(&draft).with_context(at)?;
+    relay.backup(draft.join("relay.db")).with_context(at)?;
     let key = settings.data.join(tls::KEY);
     if key.try_exists()? {
-        std::fs::copy(key, to.join(tls::KEY)).with_context(at)?;
+        std::fs::copy(key, draft.join(tls::KEY)).with_context(at)?;
     }
-    Ok(())
+    if is_old {
+        std::fs::remove_dir_all(to).with_context(at)?;
+    }
+    std::fs::rename(&draft, to).with_context(at)
 }
 
 fn health(listen: SocketAddr) -> Result<()> {

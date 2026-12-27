@@ -58,6 +58,7 @@ impl Web {
                 axum::http::HeaderName::from_static("x-client"),
             )),
             connections: 40,
+            requests: 16,
             clock: Arc::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
         };
         let task = tokio::spawn(http::serve(
@@ -584,5 +585,55 @@ async fn one_network_cannot_take_all_connections() -> Test {
         }
         task.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_client_behind_the_proxy_cannot_take_all_requests() -> Test {
+    let (dir, _db) = database();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let header = axum::http::HeaderName::from_static("x-client");
+    let options = http::Options {
+        proxy: Some((vec![Ipv4Addr::LOCALHOST.into()], header)),
+        ..http::Options::default()
+    };
+    let task = tokio::spawn(http::serve(
+        listener,
+        dir.path().join("sync.db"),
+        1,
+        options,
+    ));
+    let path = format!("/{}/challenge", "11".repeat(16));
+    let start = async |client: &str| -> std::io::Result<TcpStream> {
+        let headers = format!("X-Client: {client}\r\nContent-Length: 16\r\n");
+        let mut stream = TcpStream::connect(addr).await?;
+        stream
+            .write_all(post_headers(&path, &headers).as_bytes())
+            .await?;
+        Ok(stream)
+    };
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(start("192.0.2.1").await?);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for (client, status) in [("192.0.2.1", "429"), ("192.0.2.2", "200")] {
+        let mut stream = start(client).await?;
+        // The refusal can come first.
+        let _ = stream.write_all(&[1; 16]).await;
+        let mut answer = [0; 12];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut answer)).await??;
+        assert_eq!(answer, format!("HTTP/1.1 {status}").as_bytes(), "{client}");
+    }
+    // Places come back when somebody gives up.
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut stream = start("192.0.2.1").await?;
+    stream.write_all(&[1; 16]).await?;
+    let mut answer = [0; 12];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut answer)).await??;
+    assert_eq!(&answer, b"HTTP/1.1 200");
+    task.abort();
     Ok(())
 }

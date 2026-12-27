@@ -34,10 +34,14 @@ boş ve dışarıdan erişilebilir olmalı:
 
 ```sh
 cd deploy
-echo "DOMAIN=sync.example.org" > .env
-docker compose -f compose.domain.yaml up -d
-docker compose -f compose.domain.yaml exec sync /termirust-sync enroll
+printf 'COMPOSE_FILE=compose.domain.yaml\nDOMAIN=sync.example.org\n' > .env
+docker compose up -d
+docker compose exec sync /termirust-sync enroll
 ```
+
+Windows ve macOS'taki Docker Desktop, rootless Docker ve IPv6 çoğu zaman istemci adreslerini
+gizler. Bu durumda tüm istemciler aynı sınırları paylaşır ve bir yabancı bu sınırları
+doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan çalıştır.
 
 ## Docker olmadan
 
@@ -57,9 +61,22 @@ sudo -u termirust-sync termirust-sync --config /etc/termirust-sync.toml enroll
 Komutları her zaman servisin kullanıcısıyla çalıştır. Aksi halde servis kendi dosyalarını
 açamaz.
 
+Sertifikan certbot'tan geliyorsa `tls = "files"` seç. Certbot dosyalarını yalnızca root okuyabilir.
+Bu yüzden her yenilemeden sonra servise kopyalatman gerekir. Aşağıdakini
+`/etc/letsencrypt/renewal-hooks/deploy/termirust-sync` olarak kaydet, çalıştırılabilir yap ve bir
+kez `RENEWED_LINEAGE=/etc/letsencrypt/live/sync.example.org` ile çalıştır:
+
+```sh
+#!/bin/sh
+install -d -o termirust-sync -m 700 /etc/termirust-sync
+install -o termirust-sync -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" \
+  /etc/termirust-sync/
+```
+
 Windows ve macOS'ta `termirust-sync --config termirust-sync.toml serve` ile başlat. Ayarların
 açıklaması [`deploy/termirust-sync.toml`](../deploy/termirust-sync.toml) dosyasında. Her ayar
-`TERMIRUST_SYNC_ORIGIN` gibi bir ortam değişkeniyle de verilebilir.
+`TERMIRUST_SYNC_ORIGIN` gibi bir ortam değişkeniyle de verilebilir. Veri klasörünü yalnızca kendi
+kullanıcının açabildiği bir yere koy.
 
 ## Bilgisayarlarını bağla
 
@@ -78,26 +95,44 @@ açıklaması [`deploy/termirust-sync.toml`](../deploy/termirust-sync.toml) dosy
 | `accounts` | Hesapları ve kapladıkları yeri listeler |
 | `disable HESAP` | Hesabı kilitler, verisini saklar; `enable` yeniden açar |
 | `delete HESAP --yes` | Hesabı ve verisini kalıcı olarak siler |
-| `backup KLASÖR` | Sunucu çalışırken yeni bir klasöre kopya yazar |
+| `backup KLASÖR` | Sunucu çalışırken yeni bir klasöre kopya yazar. `--replace` eski kopyanın yerine yazar |
 | `health` | Sunucu bağlantı kabul ediyorsa başarılı olur |
 
 **Yedekler.** Kopyada veritabanı ve TLS anahtarı bulunur. İçindeki kayıtlar şifrelidir, ama
 anahtarı ele geçiren biri kendini senin sunucun gibi gösterebilir. Bu yüzden yedeği gizli tut.
-Docker ile:
+Docker ile, `deploy` klasöründe:
 
 ```sh
-docker compose exec sync /termirust-sync backup /data/backup
-docker compose cp sync:/data/backup ./backup
+docker compose exec sync /termirust-sync backup /data/backup --replace
+docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F)"
 ```
 
-Geri yüklemek için sunucuyu durdur ve kopyayı veri klasörü olarak kullan. Bunu yalnızca güncel
-bir kopyayla yap: Daha yeni bir durumu görmüş bilgisayarlar eski durumu reddeder, çünkü bu bir
-saldırı olabilir. Kayıtlarının hepsi bilgisayarlarda kalır. Böyle bir durumda oralarda
-eşitlemeyi kapat ve yeni bir hesap kur.
+Docker olmadan geri yüklemek için sunucuyu durdur, veri klasörünü boşalt, kopyadaki dosyaları
+oraya koy ve sahibini servisin kullanıcısı yap. Docker ile:
 
-**Yeni adres veya anahtar.** `origin` ya da `tls` ayarını değiştir, `endpoint --apply` çalıştır
-ve sunucuyu yeniden başlat. Verdiği kodu her bilgisayarda **Sunucu adresini değiştir** bölümüne
-gir.
+```sh
+docker compose down
+docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27:/backup:ro" busybox \
+  sh -c 'rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
+docker compose up -d
+```
+
+Bunu yalnızca güncel bir kopyayla yap: Daha yeni bir durumu görmüş bilgisayarlar eski durumu
+reddeder, çünkü bu bir saldırı olabilir. Kayıtlarının hepsi bilgisayarlarda kalır. Böyle bir
+durumda oralarda eşitlemeyi kapat ve yeni bir hesap kur.
+
+**Yeni adres.** `origin` veya `tls` ayarını değiştir, `endpoint --apply` çalıştır ve sunucuyu
+yeniden başlat. Verdiği kodu her bilgisayarda **Sunucu adresini değiştir** bölümüne gir. Docker
+kullanıyorsan `.env` dosyasını değiştir, sonra:
+
+```sh
+docker compose down
+docker compose run --rm sync endpoint --apply
+docker compose up -d
+```
+
+**Çalınan anahtar.** Sunucunun anahtarı veya eski bir yedeği başkasının eline geçmiş olabilirse
+aynı şekilde `endpoint --new-key` çalıştır.
 
 **Güncelleme.** Yedek al, programı değiştir veya `docker compose up -d --build` çalıştır ve
 sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.

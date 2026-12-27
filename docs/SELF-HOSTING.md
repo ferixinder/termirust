@@ -34,10 +34,14 @@ so that Caddy can get a certificate:
 
 ```sh
 cd deploy
-echo "DOMAIN=sync.example.org" > .env
-docker compose -f compose.domain.yaml up -d
-docker compose -f compose.domain.yaml exec sync /termirust-sync enroll
+printf 'COMPOSE_FILE=compose.domain.yaml\nDOMAIN=sync.example.org\n' > .env
+docker compose up -d
+docker compose exec sync /termirust-sync enroll
 ```
+
+Docker Desktop on Windows and macOS, rootless Docker and IPv6 often hide the addresses of the
+clients. They then share one set of limits, and a stranger can use it up. On such a machine,
+stay inside a VPN or run the program without Docker.
 
 ## Without Docker
 
@@ -56,9 +60,22 @@ sudo -u termirust-sync termirust-sync --config /etc/termirust-sync.toml enroll
 
 Always run the commands as the user of the service, otherwise it cannot open its own files.
 
+With a certificate from certbot, choose `tls = "files"`. Certbot keeps its files for root, so
+let it copy them for the service after each renewal. Save this as
+`/etc/letsencrypt/renewal-hooks/deploy/termirust-sync`, make it executable and run it once with
+`RENEWED_LINEAGE=/etc/letsencrypt/live/sync.example.org`:
+
+```sh
+#!/bin/sh
+install -d -o termirust-sync -m 700 /etc/termirust-sync
+install -o termirust-sync -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" \
+  /etc/termirust-sync/
+```
+
 On Windows and macOS, start `termirust-sync --config termirust-sync.toml serve`. The settings
 are explained in [`deploy/termirust-sync.toml`](../deploy/termirust-sync.toml). Every one can
-also come from the environment, such as `TERMIRUST_SYNC_ORIGIN`.
+also come from the environment, such as `TERMIRUST_SYNC_ORIGIN`. Put the data into a directory
+that only your user can open.
 
 ## Connect your computers
 
@@ -76,23 +93,44 @@ also come from the environment, such as `TERMIRUST_SYNC_ORIGIN`.
 | `accounts` | Lists the accounts and how much space they take |
 | `disable ACCOUNT` | Locks an account out and keeps its data; `enable` lets it in again |
 | `delete ACCOUNT --yes` | Deletes an account and its data for good |
-| `backup DIRECTORY` | Writes a copy into a new directory while the server runs |
+| `backup DIRECTORY` | Writes a copy into a new directory while the server runs. `--replace` replaces an older one |
 | `health` | Succeeds if the server accepts connections |
 
 **Backups.** The copy holds the database and the TLS key. The records in it are encrypted, but
-whoever has the key can pretend to be your server, so keep it private. With Docker:
+whoever has the key can pretend to be your server, so keep it private. With Docker, in the
+directory `deploy`:
 
 ```sh
-docker compose exec sync /termirust-sync backup /data/backup
-docker compose cp sync:/data/backup ./backup
+docker compose exec sync /termirust-sync backup /data/backup --replace
+docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F)"
 ```
 
-To restore, stop the server and use the copy as its data directory. Do this only with a current
-copy: computers that have already seen something newer refuse an older state, because it could
-be an attack. They keep all their records. Then turn syncing off there and set up a new account.
+To restore without Docker, stop the server, empty its data directory, put the files of the copy
+there and give them to the user of the service. With Docker:
 
-**A new address or key.** Change `origin` or `tls`, then run `endpoint --apply` and restart the
-server. Enter the code it prints on every computer under **Change server address**.
+```sh
+docker compose down
+docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27:/backup:ro" busybox \
+  sh -c 'rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
+docker compose up -d
+```
+
+Do this only with a current copy: computers that have already seen something newer refuse an
+older state, because it could be an attack. They keep all their records. Then turn syncing off
+there and set up a new account.
+
+**A new address.** Change `origin` or `tls`, run `endpoint --apply` and restart the server. Enter
+the code it prints on every computer under **Change server address**. With Docker, change `.env`
+and then:
+
+```sh
+docker compose down
+docker compose run --rm sync endpoint --apply
+docker compose up -d
+```
+
+**A stolen key.** If somebody else may have the key of the server or an old backup, run
+`endpoint --new-key` in the same way.
 
 **Updates.** Make a backup, replace the program or run `docker compose up -d --build`, and
 restart. Data from older versions is taken over.

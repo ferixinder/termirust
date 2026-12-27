@@ -40,8 +40,16 @@ fn provider() -> CryptoProvider {
 
 pub const KEY: &str = "tls-key.der";
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum UseKey {
+    /// The devices already know it, so a new one would lock them out.
+    Existing,
+    CreateMissing,
+    Replace,
+}
+
 /// What clients have to know to reach this server, and what it needs for TLS.
-pub fn prepare(settings: &Settings) -> Result<(Endpoint, Option<Certificate>)> {
+pub fn prepare(settings: &Settings, use_key: UseKey) -> Result<(Endpoint, Option<Certificate>)> {
     let host = host(&settings.origin)?;
     let (fingerprint, certificate) = match &settings.tls {
         Tls::Proxy { .. } => ([0; 32], None),
@@ -51,7 +59,7 @@ pub fn prepare(settings: &Settings) -> Result<(Endpoint, Option<Certificate>)> {
             ([0; 32], Some(Certificate::new(current, files, host)))
         }
         Tls::SelfSigned => {
-            let key = own_key(&settings.data.join(KEY))?;
+            let key = own_key(&settings.data.join(KEY), use_key)?;
             let name = host.to_str().into_owned();
             let certificate = rcgen::CertificateParams::new([name])?.self_signed(&key)?;
             let parsed = ParsedCertificate::try_from(certificate.der())?;
@@ -76,10 +84,17 @@ fn host(origin: &str) -> Result<ServerName<'static>> {
     Ok(ServerName::try_from(host.to_owned())?)
 }
 
-/// The key stays when the address changes, so it is never written over.
-fn own_key(path: &Path) -> Result<rcgen::KeyPair> {
+/// The key stays when the address changes. The caller holds the lock of the directory.
+fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
     let at = || path.display().to_string();
-    if !path.try_exists().with_context(at)? {
+    let is_missing = !path.try_exists().with_context(at)?;
+    ensure!(
+        !is_missing || use_key != UseKey::Existing,
+        "{} is missing, but the devices rely on it. Restore it from a backup. If it is lost, \
+         run \"termirust-sync endpoint --new-key\" and enter the new code on every device",
+        at()
+    );
+    if is_missing || use_key == UseKey::Replace {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         // Complete or not there at all, also when the power fails.
         let draft = path.with_extension("new");
@@ -143,7 +158,7 @@ impl Certificate {
 
     /// Public certificates are replaced every few weeks, without anybody restarting this.
     pub async fn keep_fresh(self) {
-        loop {
+        while self.files.is_some() {
             tokio::time::sleep(Duration::from_secs(60 * 60)).await;
             if let Err(error) = self.refresh() {
                 eprintln!("The certificate files cannot be used, the old ones stay: {error:#}");

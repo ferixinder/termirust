@@ -39,6 +39,8 @@ pub struct Options {
     pub proxy: Option<(Vec<IpAddr>, HeaderName)>,
     /// At once from one network that is not a proxy, so that it cannot take all 32 places.
     pub connections: usize,
+    /// At once for one client, also behind a proxy, of 16 for all.
+    pub requests: usize,
     /// Unix time for SQLite and rolling limits. Transport deadlines use Tokio time.
     pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
@@ -48,6 +50,7 @@ impl Default for Options {
         Self {
             proxy: None,
             connections: 8,
+            requests: 4,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -62,6 +65,7 @@ struct Server {
     requests: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
     limits: Mutex<Limits>,
+    active: Arc<Mutex<Vec<IpAddr>>>,
     idle: tokio::sync::Mutex<mpsc::Receiver<Relay>>,
     recycle: mpsc::Sender<Relay>,
 }
@@ -71,6 +75,23 @@ struct Connection {
     peer: IpAddr,
     request: OnceLock<OwnedSemaphorePermit>,
     upload: OnceLock<OwnedSemaphorePermit>,
+    active: OnceLock<Active>,
+}
+
+/// A client with a request in progress.
+struct Active {
+    client: IpAddr,
+    all: Arc<Mutex<Vec<IpAddr>>>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        if let Ok(mut all) = self.all.lock()
+            && let Some(index) = all.iter().position(|client| *client == self.client)
+        {
+            all.swap_remove(index);
+        }
+    }
 }
 
 /// Serve an initialized database on a TCP listener or a listener yielding TLS streams.
@@ -98,6 +119,7 @@ pub async fn serve(
         requests: Arc::new(Semaphore::new(16)),
         uploads: Arc::new(Semaphore::new(2)),
         limits: Mutex::default(),
+        active: Arc::default(),
         idle: tokio::sync::Mutex::new(idle),
         recycle,
     });
@@ -123,6 +145,7 @@ pub async fn serve(
             peer: ip,
             request: OnceLock::new(),
             upload: OnceLock::new(),
+            active: OnceLock::new(),
         })));
         let connection = connections.spawn(async move {
             // A single deadline covers the request line through the last response byte.
@@ -206,6 +229,19 @@ impl Server {
         .map_err(|_| Error::Unavailable)?
     }
 
+    fn enter(&self, conn: &Connection, client: IpAddr) -> Result<()> {
+        let mut all = self.active.lock().map_err(|_| Error::Unavailable)?;
+        if all.iter().filter(|other| **other == client).count() >= self.options.requests {
+            return Err(Error::Throttled);
+        }
+        all.push(client);
+        let active = Active {
+            client,
+            all: self.active.clone(),
+        };
+        conn.active.set(active).map_err(|_| Error::Unavailable)
+    }
+
     fn charge(&self, key: Key) -> Result<()> {
         self.limits
             .lock()
@@ -217,6 +253,7 @@ impl Server {
         reserve(&conn.request, &self.requests)?;
         let (parts, body) = request.into_parts();
         let ip = wire::client(&parts, conn.peer, &self.options)?;
+        self.enter(conn, ip)?;
         let route = wire::route(&parts)?;
         let cap = match route {
             None => relay::MAX_ACCOUNT_BODY,

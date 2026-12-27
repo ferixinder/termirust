@@ -1,6 +1,6 @@
 # Build from the root of the repository: docker build -f deploy/Dockerfile .
 # The compiler runs on the machine that builds, also for the other architecture.
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm AS build
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
 ARG TARGETARCH
 # Without this the pinned toolchain would be downloaded again with its extra tools.
 ENV RUSTUP_TOOLCHAIN=1.100.0
@@ -24,7 +24,7 @@ RUN set -eu; \
     cp "target/$target/release/termirust-sync" /termirust-sync; \
     mkdir -m 700 /data
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=build /termirust-sync /termirust-sync
 COPY --from=build /src/LICENSE /src/THIRD-PARTY-NOTICES.md /
 COPY --from=build --chown=65532:65532 /data /data
