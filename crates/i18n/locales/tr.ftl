@@ -454,4 +454,5 @@ sync-error-expired = Kodun süresi doldu. Baştan başla.
 sync-error-cancelled = Durduruldu. Bilgisayar eklenmedi.
 sync-error-paused = Önce aşağıdaki sorunu çöz.
 sync-error-too-often = Çok fazla deneme yapıldı. On dakika bekle.
+sync-error-changed = Bu sırada iki sürümden biri değişti. Seçmeden önce ikisine yeniden bak.
 sync-error-answer = Sunucu beklenmeyen bir yanıt gönderdi.

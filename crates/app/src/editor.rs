@@ -42,8 +42,8 @@ pub enum EditorEvent {
 pub trait Editor: Render + EventEmitter<EditorEvent> {
     fn set_error(&mut self, error: Option<SharedString>);
 
-    /// [`Data::print`] of what the form was filled with. `None` for new entries, and once
-    /// the user knows that saving replaces something else.
+    /// [`Data::print`] of the version that the user knows about: what the form was filled
+    /// with, or what they were warned that saving replaces. `None` for new entries.
     fn seen(&mut self) -> Option<&mut Option<u64>> {
         None
     }
@@ -83,21 +83,22 @@ pub fn commit<E: Editor>(
     let seen = editor.seen().and_then(|seen| *seen);
     let change = move |w: &Writer<'_>| {
         let print = || Data::editable(w).map(|data| saved.map(|item| data.print(item)));
-        if saved.is_some() && seen.is_some() && print()? != seen {
-            return Ok(None);
+        let now = print()?;
+        if saved.is_some() && seen.is_some() && now != seen {
+            return Ok((false, now));
         }
         change(w)?;
-        Ok(Some(print()?))
+        Ok((true, print()?))
     };
     let stored = store(cx).update(cx, |store, cx| store.change(cx, change));
     cx.spawn(async move |this, cx| {
         let result = stored.await;
         let _ = this.update(cx, |this, cx| {
             match result {
-                Ok(print) => {
-                    let is_stored = print.is_some();
+                Ok((is_stored, print)) => {
+                    // Saving again replaces exactly this version, and none that comes later.
                     if let Some(seen) = this.seen() {
-                        *seen = print.flatten();
+                        *seen = print;
                     }
                     if is_stored {
                         cx.emit(event);

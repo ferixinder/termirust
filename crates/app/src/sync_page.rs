@@ -73,6 +73,9 @@ impl SyncPage {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if sync(cx).read(cx).busy {
+            return;
+        }
         let Some(form) = &mut self.form else { return };
         self.error = None;
         cx.notify();
@@ -215,13 +218,14 @@ impl SyncPage {
                         Button::new("sync-submit")
                             .primary()
                             .label(t(Msg::Continue, cx))
+                            .disabled(sync(cx).read(cx).busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
                     .child(cancel),
             )
     }
 
-    fn render_off(&self, cx: &Context<Self>) -> Div {
+    fn render_off(&self, busy: bool, cx: &Context<Self>) -> Div {
         let ways = [
             (Way::Create, Msg::SyncCreate),
             (Way::Join, Msg::SyncJoin),
@@ -231,6 +235,7 @@ impl SyncPage {
             Button::new(("sync-way", way as usize))
                 .outline()
                 .label(t(label, cx))
+                .disabled(busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.begin(way, window, cx)))
         });
         h_flex().flex_wrap().gap_2().children(ways)
@@ -252,7 +257,7 @@ impl SyncPage {
                 .primary()
                 .label(t(label, cx))
                 .disabled(busy)
-                .on_click(move |_, _, cx| send(Command::Restore(secrets), cx))
+                .on_click(move |_, _, cx| send(Command::Restore(found.id, secrets), cx))
         };
         let buttons = match found.records {
             Some(_) => vec![restore("sync-restore", Msg::SyncRestore, false)],
@@ -273,6 +278,8 @@ impl SyncPage {
                     Button::new("sync-cancel")
                         .ghost()
                         .label(t(Msg::Cancel, cx))
+                        // Once it has begun, it cannot be taken back.
+                        .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 ),
             )
@@ -580,7 +587,7 @@ fn render_conflict(index: usize, conflict: &Conflict, cx: &App) -> Div {
         Kind::Snippet => Msg::NavSnippets,
         Kind::Device => Msg::SyncDevices,
     };
-    let id = conflict.id;
+    let (id, shown) = (conflict.id, conflict.print());
     let can_have_both = conflict.mine.is_some() && conflict.theirs.is_some();
     let buttons = [
         (Choice::Mine, Msg::SyncKeepMine),
@@ -596,7 +603,7 @@ fn render_conflict(index: usize, conflict: &Conflict, cx: &App) -> Div {
                 .outline()
                 .label(t(label, cx))
                 .on_click(move |_, _, cx| {
-                    sync(cx).update(cx, |sync, cx| sync.resolve(id, choice, cx));
+                    sync(cx).update(cx, |sync, cx| sync.resolve(id, shown, choice, cx));
                 })
         });
     let side = |label: Msg, value: Option<&Value>| {
@@ -696,7 +703,7 @@ impl Render for SyncPage {
             } else if is_on {
                 self.render_on(state, cx)
             } else {
-                self.render_off(cx)
+                self.render_off(busy, cx)
             })
             .when(busy, |this| this.child(h_flex().child(Spinner::new())))
             .children(error.map(|error| {

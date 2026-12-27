@@ -51,11 +51,13 @@ pub enum Error {
     Paused,
     #[error("too many attempts, wait ten minutes")]
     TooOften,
+    #[error("a version in the conflict has changed in the meantime")]
+    Changed,
 }
 
 pub use remote::{Answer, Ask, Transport};
 pub use termirust_sync_protocol::records::{Kind, Value};
-pub use termirust_sync_protocol::{Endpoint, Id};
+pub use termirust_sync_protocol::{Endpoint, Hash, Id};
 pub use walk::Fault;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

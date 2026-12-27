@@ -30,7 +30,9 @@ impl Version {
     /// Only finished versions such as `1.2.3`: a page address is built from it.
     fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('.').map(|part| {
-            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            // `01` would lead to the page of `1`.
+            let is_short = part.len() == 1 || !part.starts_with('0');
+            let digits = !part.is_empty() && is_short && part.bytes().all(|b| b.is_ascii_digit());
             digits.then(|| part.parse().ok()).flatten()
         });
         let version = Self(parts.next()??, parts.next()??, parts.next()??);
@@ -231,6 +233,7 @@ mod tests {
             "1.+2.3",
             "1.2.x",
             "1..3",
+            "01.2.3",
         ] {
             assert_eq!(Version::parse(text), None, "{text}");
         }

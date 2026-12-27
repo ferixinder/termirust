@@ -977,7 +977,13 @@ fn an_older_snapshot_costs_no_edits() {
     assert_eq!(a.labels(), ["newer"]);
     let conflicts = a.status().conflicts;
     assert_eq!(conflicts.len(), 1);
-    Status::resolve(&a.vault.vault, conflicts[0].id, Choice::Mine).expect("resolved");
+    let resolve = |shown| Status::resolve(&a.vault.vault, conflicts[0].id, shown, Choice::Mine);
+    // The user can only decide about what they have seen.
+    let shown = conflicts[0].print();
+    rename(&a.vault, "newest");
+    assert!(matches!(resolve(shown), Err(Error::Changed)));
+    rename(&a.vault, "newer");
+    resolve(shown).expect("resolved");
     a.sync();
     let mut c = add_device(&server, &mut a);
     c.sync();

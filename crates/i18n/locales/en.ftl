@@ -493,4 +493,5 @@ sync-error-expired = The code has expired. Start again.
 sync-error-cancelled = Stopped. No computer was added.
 sync-error-paused = Settle the problem below first.
 sync-error-too-often = Too many attempts. Wait ten minutes.
+sync-error-changed = One of the two versions has changed in the meantime. Look at them again before you choose.
 sync-error-answer = The server sent something unexpected.

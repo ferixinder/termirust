@@ -228,6 +228,12 @@ fn an_open_form_does_not_undo_a_change_from_elsewhere(cx: &mut TestAppContext) {
     window.input("3", cx);
     window.click("save", cx);
     assert_eq!(address(cx), "new.example.org");
+    // The warning was only about that change, not about a later one.
+    let mut host = cx.read(|cx| data(cx).hosts[0].clone());
+    host.address = "newer.example.org".into();
+    change(cx, move |w| w.put(&host));
+    window.click("save", cx);
+    assert_eq!(address(cx), "newer.example.org");
     // Now the user knows.
     window.click("save", cx);
     assert_eq!(address(cx), "db.example.org23");

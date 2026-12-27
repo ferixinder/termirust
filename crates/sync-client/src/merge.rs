@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{
     Device, Edit, Kind, MAX_CHANGES, MAX_EDITS, Reference, State, Value, encode_changes,
 };
-use termirust_sync_protocol::{Hash, Id};
+use termirust_sync_protocol::{Hash, Id, hash};
 use termirust_vault::Writer;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -40,6 +40,20 @@ pub struct Conflict {
     /// Without secrets when they are not synced.
     pub mine: Option<Value>,
     pub theirs: Option<Value>,
+    /// Identifies the secrets here, which are not in `mine` when they are not synced.
+    secrets: Option<Hash>,
+}
+
+impl Conflict {
+    /// Identifies what the user sees and decides about.
+    pub fn print(&self) -> Hash {
+        let print = |value: &Option<Value>| {
+            let print = value.as_ref().and_then(|value| value.fingerprint().ok());
+            print.unwrap_or_default()
+        };
+        let secrets = self.secrets.unwrap_or_default();
+        hash(&[print(&self.mine), print(&self.theirs), secrets].concat())
+    }
 }
 
 /// What happened to syncing of secrets between two states.
@@ -468,6 +482,7 @@ impl Links {
             };
             open.push(Conflict {
                 id,
+                secrets: view.local(id).and_then(Local::secrets),
                 kind: row.kind(),
                 mine,
                 theirs: theirs.cloned(),

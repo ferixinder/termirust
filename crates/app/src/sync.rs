@@ -12,8 +12,8 @@ use gpui::*;
 use jiff::Timestamp;
 use termirust_i18n::Msg;
 use termirust_sync_client::{
-    Choice, Compare, Engine, Error, Fault, Id, News, Problem, Recovery, Report, Result, Status,
-    Transport, join,
+    Choice, Compare, Engine, Error, Fault, Hash, Id, News, Problem, Recovery, Report, Result,
+    Status, Transport, join,
 };
 use termirust_vault::Vault;
 
@@ -30,6 +30,8 @@ const INTERVAL: Duration = Duration::from_secs(50);
 /// While another computer is on its way. The server allows 20 logins a minute.
 const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 4000 });
 const LONGEST_RETRY: Duration = Duration::from_secs(300);
+/// Also when the server says that it can be asked again at once.
+const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
 
 pub enum Command {
     /// The user wants it now.
@@ -47,8 +49,9 @@ pub enum Command {
     Join(String),
     /// Opens the account with a recovery code, to show what is there.
     Recover(String),
-    /// Goes through with it. Whether secrets are synced only matters without any content.
-    Restore(bool),
+    /// Goes through with what [`Found::id`] names. Whether secrets are synced only matters
+    /// without any content.
+    Restore(u64, bool),
     /// Drops what the recovery code has opened.
     Forget,
 }
@@ -65,6 +68,8 @@ pub enum Pairing {
 
 #[derive(Clone, Copy)]
 pub struct Found {
+    /// The command that opened it, so that nothing else is restored by mistake.
+    pub id: u64,
     /// `None` when there is content, but nothing of it can be read.
     pub records: Option<usize>,
     pub fault: Option<Fault>,
@@ -167,6 +172,7 @@ pub fn error_text(err: &Error, cx: &App) -> SharedString {
         Error::Cancelled => Msg::SyncErrorCancelled,
         Error::Paused => Msg::SyncErrorPaused,
         Error::TooOften => Msg::SyncErrorTooOften,
+        Error::Changed => Msg::SyncErrorChanged,
         Error::Off | Error::Protocol(_) => Msg::SyncErrorAnswer,
     };
     t(msg, cx)
@@ -251,6 +257,9 @@ impl Sync {
         if !matches!(command, Command::Changed | Command::Forget) {
             self.error = None;
         }
+        if matches!(command, Command::Recover(_)) {
+            self.found = None;
+        }
         if is_command(&command) {
             self.busy = true;
             self.count += 1;
@@ -296,7 +305,8 @@ impl Sync {
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Pairing(pairing) => self.pairing = Some(pairing),
-            Event::Found(found) => self.found = found,
+            // The user can have gone on to something else.
+            Event::Found(found) => self.found = found.filter(|found| found.id == self.count),
             Event::Finished {
                 result,
                 status,
@@ -379,8 +389,8 @@ impl Sync {
         .detach();
     }
 
-    pub fn resolve(&mut self, id: Id, choice: Choice, cx: &mut Context<Self>) {
-        self.with_vault(move |vault| Status::resolve(vault, id, choice), cx);
+    pub fn resolve(&mut self, id: Id, shown: Hash, choice: Choice, cx: &mut Context<Self>) {
+        self.with_vault(move |vault| Status::resolve(vault, id, shown, choice), cx);
     }
 
     pub fn forget_news(&mut self, cx: &mut Context<Self>) {
@@ -527,7 +537,9 @@ fn work(
 ) {
     let computer = gethostname::gethostname().to_string_lossy().into_owned();
     let mut engine = Engine::new(vault.clone(), connect(), &computer);
-    let mut recovery = None;
+    let mut recovery: Option<(u64, Recovery)> = None;
+    // The server does not want to be asked before.
+    let mut closed = Instant::now();
     let mut retry = Duration::from_secs(1);
     let mut queue = Queue {
         commands,
@@ -540,7 +552,17 @@ fn work(
         let is_command = is_command(&command);
         // Whether the vault looks different, not only through what a round brought.
         let mut is_other = false;
+        let left = closed.saturating_duration_since(Instant::now());
         let result = match command {
+            // The others may ask another server, or have to be remembered in any case.
+            Command::Sync | Command::Repair | Command::Accept | Command::Invite
+                if !left.is_zero() =>
+            {
+                let wait = u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
+                Err(Error::Busy {
+                    wait: wait.saturating_add(1),
+                })
+            }
             Command::Sync | Command::Changed => engine.sync(),
             Command::Secrets(secrets) => engine.sync_secrets(secrets),
             Command::Remove(ids) => engine.remove(ids),
@@ -552,18 +574,24 @@ fn work(
                 is_other = true;
                 engine.sync()
             }),
-            Command::Recover(code) => Recovery::open(vault, &mut connect(), &code).map(|opened| {
-                let _ = events.send_blocking(Event::Found(Some(Found {
-                    records: opened.records(),
-                    fault: opened.fault(),
-                })));
-                recovery = Some(opened);
-                Report::default()
-            }),
-            Command::Restore(secrets) => {
-                let opened = recovery.as_ref().ok_or(Error::Expired);
-                let result = opened
-                    .and_then(|opened: &Recovery| opened.finish(vault, &mut connect(), secrets));
+            Command::Recover(code) => {
+                // Also when this one fails, the one before is not what the user wants.
+                recovery = None;
+                Recovery::open(vault, &mut connect(), &code).map(|opened| {
+                    let _ = events.send_blocking(Event::Found(Some(Found {
+                        id: count,
+                        records: opened.records(),
+                        fault: opened.fault(),
+                    })));
+                    recovery = Some((count, opened));
+                    Report::default()
+                })
+            }
+            Command::Restore(id, secrets) => {
+                let opened = recovery.as_ref().filter(|(opened, _)| *opened == id);
+                let opened = opened.ok_or(Error::Expired);
+                let result =
+                    opened.and_then(|(_, opened)| opened.finish(vault, &mut connect(), secrets));
                 // Without an answer from the server the user can try again.
                 if !matches!(result, Err(Error::Offline(_) | Error::Busy { .. })) {
                     recovery = None;
@@ -581,7 +609,11 @@ fn work(
         };
         let now = Instant::now();
         let wait = match &result {
-            Err(Error::Busy { wait }) => Duration::from_secs(u64::from(*wait)),
+            Err(Error::Busy { wait }) => {
+                let wait = Duration::from_secs(u64::from(*wait)).max(SHORTEST_PAUSE);
+                closed = closed.max(now + wait);
+                wait
+            }
             Err(Error::Offline(_)) => {
                 retry = (retry * 2).min(LONGEST_RETRY);
                 retry / 2 + jitter(retry / 2)

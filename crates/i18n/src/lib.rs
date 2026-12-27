@@ -181,6 +181,7 @@ messages! {
     SyncErrorCancelled => "sync-error-cancelled",
     SyncErrorPaused => "sync-error-paused",
     SyncErrorTooOften => "sync-error-too-often",
+    SyncErrorChanged => "sync-error-changed",
     SyncErrorAnswer => "sync-error-answer",
     ImportOpenssh => "import-openssh",
     ImportPutty => "import-putty",
