@@ -127,16 +127,32 @@ pub fn resolve_template(
     }
 }
 
-pub fn pane_count(template: &WorkspaceTemplate) -> usize {
+const MAX_PANES: usize = 64;
+const MAX_DEPTH: usize = 16;
+
+/// Whether the layout is too big to save, show or open at once.
+pub fn is_too_large(tabs: &[TemplateTab]) -> bool {
+    fn fits(node: &TemplateNode, depth: usize) -> bool {
+        match node {
+            TemplateNode::Pane(_) => true,
+            TemplateNode::Split { children, .. } => {
+                depth > 0 && children.iter().all(|child| fits(child, depth - 1))
+            }
+        }
+    }
+    let deep =
+        |tab: &TemplateTab| matches!(tab, TemplateTab::Terminals(node) if !fits(node, MAX_DEPTH));
+    tabs.iter().any(deep) || pane_count(tabs) > MAX_PANES || tabs.len() > MAX_PANES
+}
+
+pub fn pane_count(tabs: &[TemplateTab]) -> usize {
     fn node_panes(node: &TemplateNode) -> usize {
         match node {
             TemplateNode::Pane(_) => 1,
             TemplateNode::Split { children, .. } => children.iter().map(node_panes).sum(),
         }
     }
-    template
-        .tabs
-        .iter()
+    tabs.iter()
         .map(|tab| match tab {
             TemplateTab::Terminals(node) => node_panes(node),
             TemplateTab::Files { .. } => 1,
@@ -146,7 +162,7 @@ pub fn pane_count(template: &WorkspaceTemplate) -> usize {
 
 pub fn summary(template: &WorkspaceTemplate, cx: &App) -> String {
     let tabs = i18n(cx).text_with(Msg::TemplateTabCount, "count", template.tabs.len());
-    let panes = pane_count(template);
+    let panes = pane_count(&template.tabs);
     if panes > template.tabs.len() {
         let panes = i18n(cx).text_with(Msg::TemplatePaneCount, "count", panes);
         format!("{tabs} · {panes}")
@@ -350,18 +366,22 @@ fn render_tab(index: usize, tab: &TemplateTab, data: &Data, cx: &App) -> Div {
 impl Render for TemplateEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current_data = data(cx);
-        let tabs: Vec<_> = self
-            .template
-            .tabs
+        let too_large = is_too_large(&self.template.tabs);
+        let shown: &[_] = if too_large { &[] } else { &self.template.tabs };
+        let tabs: Vec<_> = shown
             .iter()
             .enumerate()
             .map(|(index, tab)| render_tab(index, tab, current_data, cx))
             .collect();
         let content = [
             input(Msg::Name, &self.label, cx).into_any_element(),
-            section(Msg::TemplateTabs, None, cx)
-                .children(tabs)
-                .into_any_element(),
+            section(
+                Msg::TemplateTabs,
+                too_large.then_some(Msg::TemplateTooLarge),
+                cx,
+            )
+            .children(tabs)
+            .into_any_element(),
         ];
         let mut action_buttons = buttons(self.is_new, Self::save, Self::delete, cx);
         if !self.is_new {
@@ -388,7 +408,8 @@ impl Render for TemplateEditor {
 mod tests {
     use super::{
         Axis, HostId, Node, ResolvedTab, Source, SplitAxis, TemplateId, TemplateNode,
-        TemplateSource, TemplateTab, WorkspaceTemplate, capture_node, pane_count, resolve_template,
+        TemplateSource, TemplateTab, WorkspaceTemplate, capture_node, is_too_large, pane_count,
+        resolve_template,
     };
 
     fn shape(node: &Node<Source>, a: HostId, b: HostId) -> String {
@@ -425,7 +446,7 @@ mod tests {
                 TemplateTab::Files { host: Some(a) },
             ],
         };
-        assert_eq!(pane_count(&template), 4);
+        assert_eq!(pane_count(&template.tabs), 4);
 
         let mut next = 10;
         let resolved = resolve_template(&template, |id| id == a || id == b, &mut || {
@@ -439,6 +460,22 @@ mod tests {
         };
         assert_eq!(shape(restored, a, b), "(L|(A-B))");
         assert_eq!(resolved.tabs[1], ResolvedTab::Files(Some(a)));
+    }
+
+    #[test]
+    fn oversized_layouts_are_refused() {
+        let nested = |depth: usize| {
+            let pane = TemplateNode::Pane(TemplateSource::Local);
+            let node = (0..depth).fold(pane.clone(), |inner, _| TemplateNode::Split {
+                axis: SplitAxis::Horizontal,
+                children: vec![inner],
+            });
+            [TemplateTab::Terminals(node)]
+        };
+        assert!(!is_too_large(&nested(16)));
+        assert!(is_too_large(&nested(17)));
+        assert!(!is_too_large(&vec![TemplateTab::Files { host: None }; 64]));
+        assert!(is_too_large(&vec![TemplateTab::Files { host: None }; 65]));
     }
 
     #[test]

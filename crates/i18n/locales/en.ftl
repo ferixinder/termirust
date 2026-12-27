@@ -372,6 +372,7 @@ template-all-missing = { $count ->
    *[other] Nothing could be opened because all { $count } hosts were deleted.
 }
 template-empty = This template has no tabs.
+template-too-large = This layout is too large for a template. The limit is 64 terminals and tabs, split at most 16 levels deep.
 template-split-horizontal = Side by side
 template-split-vertical = Stacked
 template-tab-heading = Tab { $index }

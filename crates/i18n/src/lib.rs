@@ -392,6 +392,7 @@ messages! {
     TemplateSkippedHosts => "template-skipped-hosts",
     TemplateAllMissing => "template-all-missing",
     TemplateEmpty => "template-empty",
+    TemplateTooLarge => "template-too-large",
     TemplateSplitHorizontal => "template-split-horizontal",
     TemplateSplitVertical => "template-split-vertical",
     TemplateTabHeading => "template-tab-heading",

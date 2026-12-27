@@ -406,6 +406,10 @@ impl Workspace {
             window.push_notification(Notification::info(t(Msg::TemplateNoTabs, cx)), cx);
             return;
         }
+        if templates::is_too_large(&captured) {
+            window.push_notification(Notification::warning(t(Msg::TemplateTooLarge, cx)), cx);
+            return;
+        }
         self.explorer
             .update(cx, |explorer, cx| explorer.select(None, cx));
         let editor = cx.new(|cx| TemplateEditor::new(None, captured, window, cx));
@@ -419,6 +423,10 @@ impl Workspace {
         let Some(template) = data(cx).template(id).cloned() else {
             return;
         };
+        if templates::is_too_large(&template.tabs) {
+            window.push_notification(Notification::warning(t(Msg::TemplateTooLarge, cx)), cx);
+            return;
+        }
         let resolved = {
             let current = data(cx);
             let mut next_id = self.next_id;

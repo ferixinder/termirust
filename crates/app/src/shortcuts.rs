@@ -266,7 +266,8 @@ pub fn validate_keystroke(
         return Err(RejectReason::Unusable);
     }
 
-    let key = keystroke.key.to_lowercase();
+    // Other letters keep their case: with Shift, `ş` arrives as `Ş` without the modifier.
+    let key = keystroke.key.to_ascii_lowercase();
     let mods = keystroke.modifiers;
     let has_command = mods.control || mods.alt || mods.platform;
     let is_shift_nav = mods.shift
@@ -297,7 +298,11 @@ pub fn parse_shortcut(raw: &str, os: OperatingSystem) -> Result<Keystroke, Rejec
 /// Formats a keystroke for buttons and hints.
 pub fn format_shortcut(keystroke: &Keystroke, os: OperatingSystem) -> String {
     let mut out = String::new();
-    let mods = keystroke.modifiers;
+    let mut mods = keystroke.modifiers;
+    let mut chars = keystroke.key.chars();
+    if let (Some(letter), None) = (chars.next(), chars.next()) {
+        mods.shift |= !letter.is_ascii() && letter.is_uppercase();
+    }
     if os == OperatingSystem::Mac {
         if mods.control {
             out.push('⌃');
@@ -563,8 +568,11 @@ fn apply_keymap(cx: &mut App) {
         let context = KeyBindingContextPredicate::parse(action.context())
             .ok()
             .map(Rc::new);
+        // Defaults such as Cmd+] move to a reachable key on other macOS layouts.
+        // A recorded shortcut is already the key that was pressed.
+        let adapt = cfg!(target_os = "macos") && !map.is_custom(action);
         if let Ok(binding) =
-            KeyBinding::load(&keystroke, action.boxed_action(), context, false, None, cx)
+            KeyBinding::load(&keystroke, action.boxed_action(), context, adapt, None, cx)
         {
             bindings.push(binding);
         }
@@ -593,6 +601,23 @@ mod tests {
             }
             assert!(!map.has_conflicts(), "default conflicts on {os:?}");
         }
+    }
+
+    #[test]
+    fn shifted_letters_outside_ascii_stay_distinct() {
+        let os = OperatingSystem::Windows;
+        let pressed = |key: &str| Keystroke {
+            modifiers: Modifiers::control(),
+            key: key.into(),
+            key_char: None,
+        };
+        let shifted = validate_keystroke(&pressed("Ş"), false).expect("usable");
+        let plain = validate_keystroke(&pressed("ş"), false).expect("usable");
+        assert_ne!(shifted, plain);
+        assert_eq!(format_shortcut(&shifted, os), "Ctrl+Shift+Ş");
+        assert_eq!(format_shortcut(&plain, os), "Ctrl+Ş");
+        // Still the pressed key after a restart.
+        assert_eq!(parse_shortcut(&shifted.unparse(os), os), Ok(shifted));
     }
 
     #[test]

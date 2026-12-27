@@ -333,6 +333,7 @@ template-pane-count = { $count } bölme
 template-skipped-hosts = { $count } silinmiş sunucu atlandı.
 template-all-missing = { $count } sunucu silindiği için hiçbir sekme açılamadı.
 template-empty = Bu şablonda sekme yok.
+template-too-large = Bu düzen bir şablon için çok büyük. En fazla 64 terminal ve sekme, 16 kat iç içe bölme olabilir.
 template-split-horizontal = Yan yana
 template-split-vertical = Alt alta
 template-tab-heading = Sekme { $index }
