@@ -15,6 +15,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::convert::{Local, Locals, delete, read_all};
+use crate::scope::{Scope, staying};
 use crate::{Error, Result};
 
 /// Which records of the vault and of the account belong together. Ids of the account are
@@ -22,7 +23,7 @@ use crate::{Error, Result};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Links {
     /// From ids of the vault to those of the account.
-    ids: BTreeMap<Uuid, Uuid>,
+    pub(crate) ids: BTreeMap<Uuid, Uuid>,
     /// Records that changed on both sides, with a fingerprint of the last common version.
     conflicts: BTreeMap<Uuid, Option<Hash>>,
     /// Secrets that stay here because they were kept out when another device turned syncing
@@ -106,15 +107,16 @@ struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// Gives every record that can be synced an id for the account.
+    /// Gives every record an id for the account that can be synced and does not stay here.
     fn new(writer: &Writer<'_>, links: &'a mut Links, state: &State) -> Result<Self> {
         let locals = read_all(writer)?;
         let mut names = BTreeMap::new();
         for (local, wire) in &links.ids {
             names.insert(inner(*wire)?, *local);
         }
+        let staying = staying(&locals, &links.ids, &Scope::load(writer)?);
         for (id, local) in &locals {
-            if links.ids.contains_key(id) || !local.is_synced() {
+            if links.ids.contains_key(id) || staying.contains(id) || !local.is_synced() {
                 continue;
             }
             // Two devices that trust the same key share one claim.
@@ -181,18 +183,20 @@ impl<'a> View<'a> {
         let local = self.names.get(&id).copied();
         let withheld = self.kept_out(id);
         self.unlink(id);
-        if let (Some(local), Some(secrets)) = (local, withheld) {
-            self.withhold(local, secrets)?;
+        match local {
+            Some(local) => self.link(local, withheld),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Keeps the secret of a record out that the account does not know yet.
-    fn withhold(&mut self, local: Uuid, secrets: Hash) -> Result<()> {
+    /// Syncs a record that the account does not know yet, but not this secret of it.
+    fn link(&mut self, local: Uuid, withheld: Option<Hash>) -> Result<()> {
         let id = Id::generate()?;
         self.links.ids.insert(local, outer(id));
         self.names.insert(id, local);
-        self.links.withheld.insert(outer(id), secrets);
+        if let Some(secrets) = withheld {
+            self.links.withheld.insert(outer(id), secrets);
+        }
         Ok(())
     }
 
@@ -292,11 +296,27 @@ impl View<'_> {
         let values = values.filter(|value| !matches!(value, Value::Forward(_)));
         let used = values.flat_map(|value| value.references());
         let used = used.filter(|(kind, id)| *kind != Kind::Group && deleted.contains(id));
-        used.map(|(_, id)| id).collect()
+        let used = used.map(|(_, id)| id);
+        // What stays here has no id there.
+        let ids = &self.links.ids;
+        let here = self.locals.iter().filter(|(id, _)| !ids.contains_key(id));
+        let here = here.flat_map(|(_, local)| local.uses());
+        let here = here.filter_map(|id| inner(*ids.get(&id)?).ok());
+        used.chain(here.filter(|id| deleted.contains(id))).collect()
     }
 }
 
 impl Links {
+    /// For the account this is deleted. The vault keeps it.
+    pub(crate) fn detach(&mut self, local: Uuid) {
+        if let Some(id) = self.ids.remove(&local) {
+            // As if there had been another record that is gone now.
+            self.ids.insert(Uuid::now_v7(), id);
+            self.withheld.remove(&id);
+            self.set_aside.remove(&id);
+        }
+    }
+
     /// Deletes everything that the account has. What only this computer knows stays, but it
     /// cannot use the rest any more.
     pub fn wipe(&mut self, writer: &Writer<'_>, state: &State) -> Result<()> {
@@ -553,9 +573,7 @@ impl Links {
         {
             let copy = mine.copy();
             copy.put(writer)?;
-            if let Some(secrets) = view.kept_out(id) {
-                view.withhold(copy.id(), secrets)?;
-            }
+            view.link(copy.id(), view.kept_out(id))?;
         }
         view.links.set_aside.remove(&outer(id));
         view.accept(writer, id, row.kind(), row.value(), !state.secrets())?;

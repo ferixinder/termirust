@@ -7,6 +7,7 @@ mod https;
 mod join;
 mod merge;
 mod remote;
+mod scope;
 mod signin;
 mod walk;
 

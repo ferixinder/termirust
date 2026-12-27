@@ -385,6 +385,36 @@ impl Local {
         })
     }
 
+    /// The group that this is in.
+    pub(crate) fn above(&self) -> Option<Uuid> {
+        match self {
+            Self::Host(host) => host.group.map(|id| id.uuid()),
+            Self::Group(group) => group.parent.map(|id| id.uuid()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn jump_hosts(&self) -> Vec<Uuid> {
+        let hosts = self
+            .settings()
+            .and_then(|settings| settings.jump_hosts.as_ref());
+        hosts.into_iter().flatten().map(|id| id.uuid()).collect()
+    }
+
+    /// What this cannot do without, except for the group and the host of a forward.
+    pub(crate) fn uses(&self) -> Vec<Uuid> {
+        let mut used = self.jump_hosts();
+        if let Some(settings) = self.settings() {
+            used.extend(settings.identity.map(|id| id.uuid()));
+            used.extend(settings.proxy.map(|id| id.uuid()));
+            used.extend(settings.startup_snippet.map(|id| id.uuid()));
+        }
+        if let Self::Identity(identity) = self {
+            used.extend(identity.key.map(|id| id.uuid()));
+        }
+        used
+    }
+
     fn settings(&self) -> Option<&vault::Settings> {
         match self {
             Self::Host(host) => Some(&host.settings),

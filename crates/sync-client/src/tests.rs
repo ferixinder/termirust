@@ -1,4 +1,5 @@
 mod engine;
+mod scope;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

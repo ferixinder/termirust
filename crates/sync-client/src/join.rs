@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::account::{Account, Outbox, Rescue, Wishes, load_links, save_links};
 use crate::merge::Preference;
 use crate::remote::{Remote, Transport};
+use crate::scope::delete_sync;
 use crate::walk::{Fault, Known, Taken, Walk};
 use crate::{Error, Result};
 
@@ -152,7 +153,7 @@ fn adopt(vault: &Vault, account: &Account) -> Result<()> {
             Some(_) => Wishes::load(w)?,
             None => Wishes::default(),
         };
-        w.delete_sync()?;
+        delete_sync(w)?;
         let old = before.map_or_else(|| State::empty(false), |old| old.state);
         // Nobody knows whether secrets were off in the meantime.
         links.pull(w, &old, &account.state, Preference::Flipped)?;
@@ -224,7 +225,7 @@ impl Draft {
             return Err(Error::WrongCode);
         }
         vault.try_write(|w| {
-            w.delete_sync()?;
+            delete_sync(w)?;
             self.account.save(w)?;
             self.genesis.save(w)
         })
