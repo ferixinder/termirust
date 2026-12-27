@@ -108,6 +108,11 @@ fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
         drop(file);
         std::fs::rename(&draft, path).with_context(at)?;
     }
+    #[cfg(unix)]
+    ensure!(
+        std::os::unix::fs::PermissionsExt::mode(&path.metadata()?.permissions()) & 0o077 == 0,
+        "the TLS key must be private, set its permissions to 600"
+    );
     let bytes = std::fs::read(path).with_context(at)?;
     rcgen::KeyPair::try_from(bytes).context("the self-signed TLS key is damaged")
 }

@@ -254,6 +254,14 @@ fn a_key_is_only_replaced_on_request() {
     let admin = Admin::new();
     let old = change(&admin.ok(&["endpoint"])).endpoint;
     let key = admin.dir.path().join("data").join("tls-key.der");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            key.metadata().expect("key").permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let bytes = std::fs::read(&key).expect("the key");
     std::fs::remove_file(&key).expect("deleted");
     for args in [&["serve"][..], &["enroll"], &["endpoint", "--apply"]] {
@@ -261,10 +269,22 @@ fn a_key_is_only_replaced_on_request() {
     }
     assert!(!key.exists());
     std::fs::write(&key, bytes).expect("restored");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+            .expect("private key");
+    }
     assert_eq!(change(&admin.ok(&["endpoint", "--apply"])).endpoint, old);
 
+    let replacement = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+    std::fs::write(&key, replacement.serialize_der()).expect("replace key");
+    assert!(admin.fails(&["serve"]).contains("endpoint --apply"));
+    let changed = change(&admin.ok(&["endpoint", "--apply"])).endpoint;
+    assert_ne!(changed.fingerprint, old.fingerprint);
+
     let new = change(&admin.ok(&["endpoint", "--new-key"])).endpoint;
-    assert!(new != old && new.origin() == old.origin());
+    assert!(new != changed && new.origin() == old.origin());
     assert_eq!(change(&admin.ok(&["endpoint"])).endpoint, new);
     let _running = admin.serve();
     admin.get(new.fingerprint, "localhost");
@@ -336,4 +356,154 @@ fn only_the_proxy_gets_in_without_tls() {
     admin.set("TERMIRUST_SYNC_TRUSTED_PROXIES", "127.0.0.1");
     let _running = admin.serve();
     assert!(ask(admin.port).starts_with("HTTP/1.1 404"));
+}
+
+#[test]
+fn enroll_login_and_revoke_over_pinned_tls() -> anyhow::Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use termirust_sync_protocol::{Action, Chain, Context, Id, Keys, Login, Secret, relay};
+
+    let admin = Admin::new();
+    let _server = admin.serve();
+    let output = admin.run(&["enroll"]);
+    assert!(output.status.success());
+    let code = SetupCode::decode(str::from_utf8(&output.stdout)?.trim())?;
+    assert!(String::from_utf8_lossy(&output.stderr).contains("15 minutes"));
+    let ctx = Context {
+        instance: code.instance,
+        account: Id::generate()?,
+        vault: Id::generate()?,
+    };
+    let account = format!("{:032x}", u128::from_be_bytes(ctx.account.bytes()));
+    let owner = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?;
+    let recovery = Keys::recovery(ctx, &Secret::generate()?)?;
+    let mut chain = Chain::new(ctx);
+    let proposal = chain.propose_manifest(
+        Action::Create,
+        &owner,
+        recovery.bundle(),
+        &[owner.bundle()],
+        b"",
+    )?;
+    let upload = relay::Upload {
+        header: &proposal.header,
+        blob: &proposal.blob,
+    }
+    .encode_account(&code.token)?;
+    let expected = chain.verify_manifest(&proposal.header)?.pin().encode()?;
+
+    let request = |route: &str,
+                   body: &[u8],
+                   token: &str,
+                   expected: u16|
+     -> anyhow::Result<Vec<u8>> {
+        let mut stream = admin.connect(true, code.endpoint.fingerprint, "localhost")?;
+        let method = if token.is_empty() { "POST" } else { "GET" };
+        let path = if route.is_empty() {
+            String::new()
+        } else {
+            format!("/{account}/{route}")
+        };
+        write!(
+            stream,
+            "{method} /v1/accounts{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n{token}\r\n",
+            body.len()
+        )?;
+        stream.write_all(body)?;
+        stream.flush()?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response)?;
+        assert!(
+            response.starts_with(format!("HTTP/1.1 {expected} ").as_bytes()),
+            "{route} expected {expected}"
+        );
+        let end = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("headers");
+        Ok(response.split_off(end + 4))
+    };
+    assert_eq!(request("", upload.as_ref(), "", 201)?, expected);
+    let login = || -> anyhow::Result<String> {
+        let challenge = request(
+            "challenge",
+            &relay::challenge_request(owner.bundle().id()),
+            "",
+            200,
+        )?;
+        let proof = Login::sign(ctx, &code.endpoint, &owner, relay::read_hash(&challenge)?)?;
+        let token = request("session", &proof.encode(), "", 200)?;
+        Ok(format!(
+            "Authorization: Bearer {}\r\n",
+            URL_SAFE_NO_PAD.encode(token)
+        ))
+    };
+    let session = login()?;
+    assert_eq!(request("head", &[], &session, 200)?, expected);
+    let listed = admin.ok(&["accounts"]);
+    assert!(listed.starts_with(&format!("{account} enabled ")) && listed.trim().ends_with(" MiB"));
+
+    let backup = admin.dir.path().join("live.db");
+    admin.ok(&["backup", backup.to_str().expect("path")]);
+    let restored = rusqlite::Connection::open(backup)?;
+    assert_eq!(
+        restored.query_row("SELECT count(*) FROM accounts", [], |row| row
+            .get::<_, u32>(0))?,
+        1
+    );
+    assert_eq!(
+        restored.query_row("SELECT count(*) FROM sessions", [], |row| row
+            .get::<_, u32>(0))?,
+        0
+    );
+    admin.ok(&["disable", &account]);
+    assert!(admin.ok(&["accounts"]).contains("disabled"));
+    request("head", &[], &session, 401)?;
+    admin.ok(&["enable", &account]);
+    request("head", &[], &session, 401)?;
+    let session = login()?;
+    admin.fails(&["delete", &account]);
+    assert_eq!(request("head", &[], &session, 200)?, expected);
+    let mut confirm = admin
+        .command(&["delete", &account])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    writeln!(confirm.stdin.take().expect("input"), "{account}")?;
+    assert!(confirm.wait()?.success());
+    request("head", &[], &session, 401)?;
+    assert!(admin.ok(&["accounts"]).is_empty());
+    Ok(())
+}
+
+#[test]
+fn invalid_settings_never_print_source_lines() {
+    let admin = Admin::new();
+    let path = admin.dir.path().join("server.toml");
+    std::fs::write(&path, "unknown = 'secret-canary'").expect("write");
+    let error = admin.fails(&["--config", path.to_str().expect("path"), "serve"]);
+    assert_eq!(error.lines().count(), 1);
+    assert!(!error.contains("secret-canary"));
+}
+
+#[test]
+fn health_needs_an_http_response() {
+    let mut admin = Admin::new();
+    admin.set("TERMIRUST_SYNC_TLS", "proxy");
+    admin.set("TERMIRUST_SYNC_TRUSTED_PROXIES", "127.0.0.1");
+    admin.set("TERMIRUST_SYNC_CLIENT_IP_HEADER", "x-real-ip");
+    let listener = TcpListener::bind(("127.0.0.1", admin.port)).expect("bind");
+    let mut probe = admin
+        .command(&["health"])
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("probe");
+    let (mut tcp, _) = listener.accept().expect("accept");
+    tcp.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    let mut method = [0; 3];
+    tcp.read_exact(&mut method).expect("request");
+    assert_eq!(&method, b"GET");
+    tcp.write_all(b"not HTTP at all").expect("response");
+    assert!(!probe.wait().expect("finished").success());
 }

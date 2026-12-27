@@ -595,6 +595,34 @@ async fn one_network_cannot_take_all_connections() -> Test {
 }
 
 #[tokio::test]
+async fn stalled_tls_handshakes_count_towards_the_peer_limit_and_expire() -> Test {
+    let dir = tempfile::tempdir()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let settings = settings::Settings {
+        data: dir.path().to_owned(),
+        origin: "https://localhost".into(),
+        listen: addr,
+        accounts: 8,
+        tls: settings::Tls::SelfSigned,
+    };
+    let (endpoint, certificate) = tls::prepare(&settings, tls::UseKey::CreateMissing)?;
+    Relay::open(dir.path().join("relay.db"), endpoint)?;
+    let task = tokio::spawn(async move { tls::run(&settings, listener, certificate).await });
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        held.push(TcpStream::connect(addr).await?);
+    }
+    closed(TcpStream::connect(addr).await?).await;
+    elapse(11).await;
+    for stream in held {
+        closed(stream).await;
+    }
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn one_client_behind_the_proxy_cannot_take_all_requests() -> Test {
     let (dir, _db) = database();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -611,31 +639,39 @@ async fn one_client_behind_the_proxy_cannot_take_all_requests() -> Test {
         options,
     ));
     let path = format!("/{}/challenge", "11".repeat(16));
-    let start = async |client: &str| -> std::io::Result<TcpStream> {
-        let headers = format!("X-Client: {client}\r\nContent-Length: 16\r\n");
+    let start = async |client: &str, admitted: bool| -> std::io::Result<TcpStream> {
+        let headers =
+            format!("X-Client: {client}\r\nExpect: 100-continue\r\nContent-Length: 16\r\n");
         let mut stream = TcpStream::connect(addr).await?;
         stream
             .write_all(post_headers(&path, &headers).as_bytes())
             .await?;
+        if admitted {
+            let mut interim = [0; 25];
+            timeout(Duration::from_secs(5), stream.read_exact(&mut interim)).await??;
+            assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
         Ok(stream)
     };
     let mut held = Vec::new();
     for _ in 0..4 {
-        held.push(start("192.0.2.1").await?);
+        held.push(start("192.0.2.1", true).await?);
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
     for (client, status) in [("192.0.2.1", "429"), ("192.0.2.2", "200")] {
-        let mut stream = start(client).await?;
-        // The refusal can come first.
-        let _ = stream.write_all(&[1; 16]).await;
+        let mut stream = start(client, status == "200").await?;
+        if status == "200" {
+            stream.write_all(&[1; 16]).await?;
+        }
         let mut answer = [0; 12];
         timeout(Duration::from_secs(5), stream.read_exact(&mut answer)).await??;
         assert_eq!(answer, format!("HTTP/1.1 {status}").as_bytes(), "{client}");
     }
     // Places come back when somebody gives up.
-    drop(held);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let mut stream = start("192.0.2.1").await?;
+    for mut stream in held {
+        stream.shutdown().await?;
+        let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut Vec::new())).await?;
+    }
+    let mut stream = start("192.0.2.1", true).await?;
     stream.write_all(&[1; 16]).await?;
     let mut answer = [0; 12];
     timeout(Duration::from_secs(5), stream.read_exact(&mut answer)).await??;
