@@ -217,6 +217,11 @@ fn a_backup_is_a_whole_server() {
         std::fs::write(other.join("mine"), "").expect("written");
     }
     admin.ok(&["backup", &path]);
+    // The key of the sign-in is a file of its own, so that it can be kept elsewhere.
+    let sign_in = |dir: &Path| std::fs::read(dir.join("sign-in.key")).expect("the key");
+    let original = sign_in(&admin.dir.path().join("data"));
+    assert_eq!(original.len(), 128);
+    assert_eq!(sign_in(&copy), original);
     // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
     admin.ok(&["backup", &path, "--replace"]);

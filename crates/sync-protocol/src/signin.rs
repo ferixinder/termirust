@@ -4,6 +4,8 @@
 //! does not know. That key opens the [`Locker`] with the secrets of the sign-in device.
 //! Nothing outside of this module sees the library behind it.
 
+pub mod messages;
+
 use std::convert::Infallible;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};

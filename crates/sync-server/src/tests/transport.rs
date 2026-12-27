@@ -13,6 +13,11 @@ use tokio::{
     time::{advance, pause, resume, timeout},
 };
 
+use termirust_sync_protocol::signin::{
+    Attempt, Locker, Password, Registration, Setup, UserName,
+    messages::{self, Entry},
+};
+
 use super::*;
 
 struct Web {
@@ -59,6 +64,7 @@ impl Web {
             )),
             connections: 40,
             requests: 16,
+            signin: Some(Arc::new(Setup::generate().expect("setup"))),
             clock: Arc::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
         };
         let task = tokio::spawn(http::serve(
@@ -116,6 +122,16 @@ impl Web {
 
     async fn post(&self, path: &str, headers: &str, bytes: &[u8], status: u16) -> Vec<u8> {
         let mut request = format!("POST /v1/accounts{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\n{headers}Content-Length: {}\r\n\r\n", bytes.len()).into_bytes();
+        request.extend_from_slice(bytes);
+        self.raw(&request, status).await
+    }
+
+    async fn sign_in(&self, path: &str, headers: &str, bytes: &[u8], status: u16) -> Vec<u8> {
+        let length = bytes.len();
+        let start = format!("POST /v1/signin{path} HTTP/1.1\r\nHost: localhost\r\n");
+        let kind = "Content-Type: application/octet-stream\r\n";
+        let mut request =
+            format!("{start}{kind}{headers}Content-Length: {length}\r\n\r\n").into_bytes();
         request.extend_from_slice(bytes);
         self.raw(&request, status).await
     }
@@ -635,5 +651,239 @@ async fn one_client_behind_the_proxy_cannot_take_all_requests() -> Test {
     timeout(Duration::from_secs(5), stream.read_exact(&mut answer)).await??;
     assert_eq!(&answer, b"HTTP/1.1 200");
     task.abort();
+    Ok(())
+}
+
+fn name(text: &str) -> UserName {
+    UserName::new(text).expect("name")
+}
+
+fn password(text: &str) -> Password {
+    Password::new(text).expect("password")
+}
+
+/// Sets a password over the wire. The relay cannot look into the locker.
+async fn set_password(
+    web: &Web,
+    client: &Client,
+    bearer: &str,
+    (name, password): (&UserName, &Password),
+    (before, device): (Option<Id>, Id),
+    status: u16,
+) -> Test {
+    let path = format!("/{}/signin", hex(client.a.bytes()));
+    let (registration, request) = Registration::start(name, password)?;
+    let body = messages::encode_registration(name, &request)?;
+    let answer = web.post(&format!("{path}/start"), bearer, &body, 200).await;
+    let locker = Locker {
+        context: client.chain.context(),
+        genesis: client.genesis.head,
+        pin: client.chain.pin(),
+        device,
+        signing: Secret::generate()?,
+        wrapping: Secret::generate()?,
+    };
+    let response = messages::decode_registration_answer(&answer)?;
+    let (record, locker) = registration.finish(response, &locker)?;
+    let entry = Entry {
+        name: name.clone(),
+        before,
+        device,
+        record,
+        locker,
+    };
+    let body = entry.encode()?;
+    web.post(&path, bearer, &body, status).await;
+    if status == 204 {
+        // The same again after a lost answer.
+        web.post(&path, bearer, &body, 204).await;
+    }
+    Ok(())
+}
+
+async fn sign_in(
+    web: &Web,
+    headers: &str,
+    name: &UserName,
+    password: &Password,
+) -> std::result::Result<Option<(Endpoint, Locker)>, Box<dyn std::error::Error>> {
+    let (attempt, request) = Attempt::start(name, password)?;
+    let body = messages::encode_login(name, &request)?;
+    let answer = web.sign_in("", headers, &body, 200).await;
+    let (login, response) = messages::decode_login_answer(&answer)?;
+    let path = format!("/{}", hex(login));
+    let Ok((proven, proof)) = attempt.finish(response) else {
+        // A guesser would not even ask.
+        web.sign_in(&path, headers, &[1; 64], 401).await;
+        return Ok(None);
+    };
+    let answer = web.sign_in(&path, headers, &proof, 200).await;
+    // Works once.
+    web.sign_in(&path, headers, &proof, 401).await;
+    Ok(Some(proven.open(&answer)?))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_signs_in_until_its_device_leaves() -> Test {
+    let (dir, mut db) = database();
+    let mut client = Client::new(&mut db)?;
+    let endpoint = db.config()?.endpoint;
+    let web = Web::start(&dir, true).await;
+    let current = format!("/{}/signin", hex(client.a.bytes()));
+    let mut addresses = (1..).map(|n| ip(&format!("192.0.2.{n}")));
+    let mut from = || addresses.next().expect("address");
+    let (ferit, right) = (name("ferit"), password("correct horse battery"));
+
+    // Only for a device on the list.
+    let (first, second) = (device()?, device()?);
+    let id = |keys: &Keys| keys.bundle().id().expect("id");
+    let owner = client.login(&mut db, &client.owner)?;
+    let bearer = |bearer: &Hash, from: String| format!("{}{from}", token(bearer));
+    web.get(&current, &bearer(&owner, from()), 404).await;
+    let head = bearer(&owner, from());
+    set_password(
+        &web,
+        &client,
+        &head,
+        (&ferit, &right),
+        (None, id(&first)),
+        409,
+    )
+    .await?;
+    let listed = |all: &[&Keys]| all.iter().map(|keys| keys.bundle()).collect::<Vec<_>>();
+    let add = client.epoch(Action::Add, listed(&[&client.owner, &first]))?;
+    client.advance(&mut db, &owner, &add)?;
+    let owner = client.login(&mut db, &client.owner)?;
+    let head = bearer(&owner, from());
+    set_password(
+        &web,
+        &client,
+        &head,
+        (&ferit, &right),
+        (None, id(&first)),
+        204,
+    )
+    .await?;
+    let known = web.get(&current, &bearer(&owner, from()), 200).await;
+    assert_eq!(
+        messages::decode_current(&known)?,
+        (ferit.clone(), id(&first))
+    );
+
+    // A wrong password and an unknown name get the same kind of answers.
+    let wrong = password("correct horse batterz");
+    assert!(sign_in(&web, &from(), &ferit, &wrong).await?.is_none());
+    let nobody = name("nobody");
+    assert!(sign_in(&web, &from(), &nobody, &right).await?.is_none());
+    let opened = sign_in(&web, &from(), &ferit, &right).await?;
+    let (place, locker) = opened.expect("signed in");
+    assert_eq!(place, endpoint);
+    assert_eq!(locker.device, id(&first));
+
+    // Another computer was faster, or did not know about the one before.
+    let add = client.epoch(Action::Add, listed(&[&client.owner, &first, &second]))?;
+    client.advance(&mut db, &owner, &add)?;
+    let owner = client.login(&mut db, &client.owner)?;
+    let new = password("another good password");
+    let head = bearer(&owner, from());
+    set_password(
+        &web,
+        &client,
+        &head,
+        (&ferit, &new),
+        (None, id(&second)),
+        409,
+    )
+    .await?;
+    let change = (Some(id(&first)), id(&second));
+    set_password(&web, &client, &head, (&ferit, &new), change, 204).await?;
+    assert!(sign_in(&web, &from(), &ferit, &right).await?.is_none());
+    assert!(sign_in(&web, &from(), &ferit, &new).await?.is_some());
+
+    // A login that has begun does not outlive a lock.
+    let (attempt, request) = Attempt::start(&ferit, &new)?;
+    let body = messages::encode_login(&ferit, &request)?;
+    let answer = web.sign_in("", &from(), &body, 200).await;
+    let (login, response) = messages::decode_login_answer(&answer)?;
+    let (_, proof) = attempt.finish(response)?;
+    db.disable(client.a)?;
+    let path = format!("/{}", hex(login));
+    web.sign_in(&path, &from(), &proof, 401).await;
+    assert!(sign_in(&web, &from(), &ferit, &new).await?.is_none());
+    db.enable(client.a)?;
+    assert!(sign_in(&web, &from(), &ferit, &new).await?.is_some());
+
+    // The one before leaves without a trace, and the current one takes the password along.
+    let owner = client.login(&mut db, &client.owner)?;
+    let remove = client.epoch(Action::Remove, listed(&[&client.owner, &second]))?;
+    client.advance(&mut db, &owner, &remove)?;
+    assert!(db.has_signins()?);
+    let owner = client.login(&mut db, &client.owner)?;
+    let remove = client.epoch(Action::Remove, listed(&[&client.owner]))?;
+    client.advance(&mut db, &owner, &remove)?;
+    assert!(!db.has_signins()?);
+    assert!(sign_in(&web, &from(), &ferit, &new).await?.is_none());
+    web.stop().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guesses_are_counted_when_they_begin() -> Test {
+    let (dir, mut db) = database();
+    Client::new(&mut db)?;
+    let web = Web::start(&dir, true).await;
+    let guess = |name: &UserName| -> Result<Vec<u8>> {
+        let (_, request) = Attempt::start(name, &password("correct horse battery"))?;
+        Ok(messages::encode_login(name, &request)?)
+    };
+    let nobody = name("nobody");
+    let body = guess(&nobody)?;
+    // Three that wait for their second request, then no more from there.
+    for status in [200, 200, 200, 429] {
+        web.sign_in("", &ip("192.0.2.1"), &body, status).await;
+    }
+    // Ten in a minute for each name, from wherever.
+    for n in 0..6 {
+        web.sign_in("", &ip(&format!("192.0.2.1{n}")), &body, 200)
+            .await;
+    }
+    web.sign_in("", &ip("192.0.2.20"), &body, 429).await;
+    let other = guess(&name("somebody"))?;
+    web.sign_in("", &ip("192.0.2.20"), &other, 200).await;
+    // Nine have begun so far. One hundred in a day.
+    let mut left = 100 - 9;
+    let mut n = 0;
+    while left > 0 {
+        web.now.fetch_add(61, Ordering::SeqCst);
+        for _ in 0..left.min(10) {
+            n += 1;
+            let from = ip(&format!("198.51.100.{}", n % 250));
+            web.sign_in("", &from, &body, 200).await;
+            left -= 1;
+        }
+    }
+    web.now.fetch_add(61, Ordering::SeqCst);
+    web.sign_in("", &ip("203.0.113.1"), &body, 429).await;
+    web.sign_in("", &ip("203.0.113.1"), &other, 200).await;
+    web.now.fetch_add(24 * 60 * 60, Ordering::SeqCst);
+    web.sign_in("", &ip("203.0.113.1"), &body, 200).await;
+
+    // Nonsense costs nothing but a place in the count of the address.
+    web.sign_in("", &ip("203.0.113.2"), &body[1..], 400).await;
+    web.sign_in(
+        &format!("/{}", "0".repeat(32)),
+        &ip("203.0.113.2"),
+        &[1; 63],
+        400,
+    )
+    .await;
+    web.sign_in(
+        &format!("/{}", "0".repeat(32)),
+        &ip("203.0.113.2"),
+        &[1; 64],
+        401,
+    )
+    .await;
+    web.stop().await;
     Ok(())
 }

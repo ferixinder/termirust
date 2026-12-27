@@ -5,7 +5,10 @@ use axum::{
     http::{HeaderMap, HeaderName, Method, StatusCode, header, request::Parts},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use termirust_sync_protocol::{Hash, Id, MAX_BATCH, MAX_HEADER, MAX_SNAPSHOT, Secret, Slot, relay};
+use termirust_sync_protocol::{
+    Hash, Id, MAX_BATCH, MAX_HEADER, MAX_SNAPSHOT, Secret, Slot, relay,
+    signin::{Setup, messages::LoginId},
+};
 use zeroize::Zeroizing;
 
 use super::{Options, Reply, limits};
@@ -82,6 +85,17 @@ pub(super) enum Operation {
     Reply(Slot),
     PostOpen(Slot),
     Opening(Slot),
+    Register,
+    SetSignIn,
+    SignIn,
+}
+
+pub(super) enum Route {
+    Enroll,
+    /// The first and the second request of a login with a password.
+    Login,
+    Proof(LoginId),
+    Account(Id, Operation),
 }
 
 fn hex<const N: usize>(value: &str) -> Result<[u8; N]> {
@@ -99,12 +113,18 @@ fn hex<const N: usize>(value: &str) -> Result<[u8; N]> {
     Ok(result)
 }
 
-// Enrollment is the only route without an account.
-pub(super) fn route(parts: &Parts) -> Result<Option<(Id, Operation)>> {
+pub(super) fn route(parts: &Parts) -> Result<Route> {
     use Operation::*;
     let path = parts.uri.path();
-    if path == "/v1/accounts" && parts.method == Method::POST {
-        return Ok(None);
+    if parts.method == Method::POST {
+        match path {
+            "/v1/accounts" => return Ok(Route::Enroll),
+            "/v1/signin" => return Ok(Route::Login),
+            _ => (),
+        }
+        if let Some(login) = path.strip_prefix("/v1/signin/") {
+            return Ok(Route::Proof(hex(login)?));
+        }
     }
     let (id, tail) = path
         .strip_prefix("/v1/accounts/")
@@ -126,15 +146,19 @@ pub(super) fn route(parts: &Parts) -> Result<Option<(Id, Operation)>> {
         ("GET", ["pairs", q, "reply"]) => Reply(hex(q)?),
         ("POST", ["pairs", q, "open"]) => PostOpen(hex(q)?),
         ("GET", ["pairs", q, "open"]) => Opening(hex(q)?),
+        ("POST", ["signin", "start"]) => Register,
+        ("POST", ["signin"]) => SetSignIn,
+        ("GET", ["signin"]) => SignIn,
         _ => return Err(Error::Missing),
     };
-    Ok(Some((Id::new(hex(id)?)?, op)))
+    Ok(Route::Account(Id::new(hex(id)?)?, op))
 }
 
 impl Operation {
     pub(super) fn execute(
         self,
         db: &mut Relay,
+        setup: Option<&Setup>,
         a: Id,
         token: &[u8],
         body: &[u8],
@@ -176,6 +200,15 @@ impl Operation {
                 return Ok((StatusCode::NO_CONTENT, vec![]));
             }
             Opening(q) => db.opening(a, q, now)?,
+            Register => {
+                let setup = setup.ok_or(Error::Missing)?;
+                db.signin_register(a, token, setup, body, now)?
+            }
+            SetSignIn => {
+                db.signin_set(a, token, body, now)?;
+                return Ok((StatusCode::NO_CONTENT, vec![]));
+            }
+            SignIn => db.signin_current(a, token, now)?,
         };
         Ok((StatusCode::OK, data))
     }

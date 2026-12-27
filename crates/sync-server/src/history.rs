@@ -7,7 +7,7 @@ use termirust_sync_protocol::{
 
 use crate::{
     Commit, Error, Relay, Result, auth::authorize, clear_auth, config, context, limit, pairs,
-    stored,
+    signin, stored,
 };
 
 const HISTORY: u32 = 128 * 1024 * 1024;
@@ -278,7 +278,11 @@ impl Relay {
         {
             return Err(Error::Forbidden);
         }
-        append(tx, &chain, upload, author, digest, action, now)
+        let commit = append(tx, &chain, upload, author, digest, action, now)?;
+        if epoch {
+            self.scrub();
+        }
+        Ok(commit)
     }
 }
 
@@ -383,6 +387,7 @@ fn append(
                 ],
             )?;
         }
+        signin::retire(&tx, account)?;
         if matches!(action, Action::Remove | Action::Recover) {
             let mut insert = tx.prepare("INSERT INTO retired VALUES(?,?)")?;
             for id in &roster.retired_ids {

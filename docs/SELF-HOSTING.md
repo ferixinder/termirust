@@ -154,6 +154,12 @@ docker compose up -d
 Keep that code with the recovery code. The recovery code still names the old address, so both are
 needed when all computers are lost. `endpoint` prints it again at any time.
 
+**The sign-in key.** `sign-in.key` belongs to the user names and passwords of the people who
+sign in with one. Whoever has it together with `relay.db` can try passwords as fast as their
+computers allow. So take it out of the copy and keep it elsewhere, for example in a password
+manager. If it is lost, the devices keep syncing, but every password has to be set again on a
+connected computer.
+
 **A stolen key.** If somebody else may have the key of the server or an old backup, run
 `endpoint --new-key` in the same way.
 

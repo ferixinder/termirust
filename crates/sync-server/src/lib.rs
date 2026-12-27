@@ -6,6 +6,7 @@ mod auth;
 mod history;
 pub mod http;
 mod pairs;
+mod signin;
 
 #[cfg(test)]
 mod tests;
@@ -184,7 +185,7 @@ impl Relay {
                     params![Id::generate()?.bytes(), endpoint.encode()?],
                 )?;
             }
-            1 | 2 => {
+            1..=3 => {
                 config(&tx)?;
             }
             _ => return Err(Error::Unavailable),
@@ -194,7 +195,19 @@ impl Relay {
                 "CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires);
                  ALTER TABLE config ADD COLUMN challenge_bit INTEGER NOT NULL DEFAULT 0;",
             )?;
-            tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            // The name stays free when the account goes or its password is turned off.
+            tx.execute_batch(
+                "CREATE TABLE signins (
+                     account BLOB PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+                     name TEXT NOT NULL UNIQUE,
+                     device BLOB NOT NULL,
+                     record BLOB NOT NULL,
+                     locker BLOB NOT NULL
+                 ) STRICT;",
+            )?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
@@ -293,6 +306,7 @@ impl Relay {
         {
             return Err(Error::Missing);
         }
+        self.scrub();
         Ok(())
     }
 }
