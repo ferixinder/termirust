@@ -79,6 +79,9 @@ impl Completion {
             self.reset();
             return None;
         }
+        if !self.line.is_typed() {
+            return None;
+        }
         let Some(left) = session.prompt_prefix() else {
             self.reset();
             return None;

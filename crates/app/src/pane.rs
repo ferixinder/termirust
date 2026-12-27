@@ -274,10 +274,13 @@ impl Pane {
             }
             let _ = this.update(cx, |this, _| {
                 this.silent = false;
-                this.lost = Some(match link.status().phase {
-                    termirust_mosh::Phase::Closed(termirust_mosh::End::NoReply) => Msg::MoshNoReply,
-                    _ => Msg::SshErrorDisconnected,
-                });
+                use termirust_mosh::{End, Phase};
+                this.lost = match link.status().phase {
+                    Phase::Closed(End::Remote) => None,
+                    Phase::Closed(End::NoReply) => Some(Msg::MoshNoReply),
+                    Phase::Closed(End::Protocol) => Some(Msg::SshErrorProtocol),
+                    _ => Some(Msg::SshErrorDisconnected),
+                };
             });
             exited(None);
         });

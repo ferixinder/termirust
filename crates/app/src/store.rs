@@ -241,8 +241,11 @@ impl Store {
             if let Some(previous) = previous {
                 let _ = previous.recv().await;
             }
+            let vault = vault?;
+            // Locked while waiting: drop the request with its passwords right away.
+            vault.check_open()?;
             // Release the next request only after the UI has the new snapshot.
-            Ok((work(&vault?)?, done))
+            Ok((work(&vault)?, done))
         })
     }
 

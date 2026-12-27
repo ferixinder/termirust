@@ -86,9 +86,9 @@ pub fn pick_file(cx: &App) -> Task<Result<Option<PathBuf>, ()>> {
 }
 
 pub fn start(source: Source, window: &mut Window, cx: &mut App) -> Task<Option<Report>> {
-    window.push_notification(Notification::info(t(Msg::ImportRunning, cx)), cx);
     let picked = matches!(source, Source::Csv).then(|| pick_file(cx));
     let store = store(cx);
+    let window = window.window_handle();
     cx.spawn(async move |cx| {
         let path = if let Some(picked) = picked {
             match picked.await {
@@ -98,6 +98,9 @@ pub fn start(source: Source, window: &mut Window, cx: &mut App) -> Task<Option<R
         } else {
             None
         };
+        let _ = window.update(cx, |_, window, cx| {
+            window.push_notification(Notification::info(t(Msg::ImportRunning, cx)), cx);
+        });
         let work = store.update(cx, |store, cx| {
             store.with_vault(cx, move |vault| save(vault, read(source, path)?))
         });

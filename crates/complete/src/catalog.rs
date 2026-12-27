@@ -269,7 +269,7 @@ fn group(words: &[&str]) -> &'static [Item] {
         ["ssh", ..] => &[
             ("-p", "Set port", "Bağlantı noktası belirt"),
             ("-i", "Choose identity file", "Kimlik dosyası seç"),
-            ("-J", "Use a jump host", "Ara sunucu kullan"),
+            ("-J", "Use a jump host", "Atlama sunucusu kullan"),
             (
                 "-L",
                 "Forward a local port",

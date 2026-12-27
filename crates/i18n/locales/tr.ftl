@@ -287,7 +287,7 @@ imported-forwards = Yeni port yönlendirmeleri: { $count }
 skipped-known = Atlanan bilinen sunucu anahtarları: { $count }
 skipped-protocols = Atlanan desteklenmeyen protokoller: { $count }
 skipped-match = Atlanan Match blokları: { $count }
-skipped-proxies = Vekil veya ara sunucu nedeniyle atlananlar: { $count }
+skipped-proxies = Vekil veya atlama sunucusu nedeniyle atlanan sunucular: { $count }
 
 backups = Şifreli yedekler
 backup-hint = Dosyayı seçip yedek parolasını gir. Geri yükleme yalnızca eksik kayıtları ekler. Oturum kayıt dosyaları bu bilgisayarda kalır.
@@ -305,8 +305,8 @@ backup-large = Yedek boyut sınırını aşıyor.
 backup-io = Dosya okunamadı veya yazılamadı. İzinleri, boş alanı ve dosya konumunu kontrol et.
 
 mosh = Mosh
-mosh-hint = Mosh SSH ile başlar, ardından UDP kullanır. Vekil ve ara sunucular desteklenmez.
-mosh-route = Mosh doğrudan UDP bağlantısı gerektirir. Burada veya bir üst grupta vekil ya da ara sunucu ayarlanmış.
+mosh-hint = Mosh SSH ile başlar, ardından UDP kullanır. Vekil ve atlama sunucuları desteklenmez.
+mosh-route = Mosh doğrudan UDP bağlantısı gerektirir. Burada veya bir üst grupta vekil ya da atlama sunucusu ayarlanmış.
 mosh-server = mosh-server başlatılamadı. Kurulu olduğunu ve UTF-8 yerel ayarının bulunduğunu kontrol et.
 mosh-socket = Mosh UDP bağlantısı başlatılamadı.
 mosh-silent = Mosh yanıt vermiyor. Bağlantının geri gelmesi bekleniyor…

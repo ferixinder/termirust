@@ -40,6 +40,12 @@ impl Line {
         self.pending.zeroize();
     }
 
+    /// Whether [`Self::confirmed`] could succeed. Cheap, so that a busy screen needs no
+    /// snapshot while nothing is being typed.
+    pub fn is_typed(&self) -> bool {
+        !self.unknown && !self.paste && self.pending.is_empty() && !self.text.is_empty()
+    }
+
     /// Returns the line and byte cursor only while the visible prefix matches.
     /// A mismatch can be transient on a remote connection. Never cache this result.
     pub fn confirmed(&mut self, left: &str, alternate: bool) -> Option<(&str, usize)> {
@@ -47,7 +53,7 @@ impl Line {
             self.invalidate();
             self.paste = false;
         }
-        if self.unknown || self.paste || !self.pending.is_empty() || self.text.is_empty() {
+        if !self.is_typed() {
             return None;
         }
         let prompt = left.strip_suffix(&self.text[..self.cursor])?;

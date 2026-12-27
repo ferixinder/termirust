@@ -80,6 +80,8 @@ impl World {
         let output = self.client.take_output(now);
         self.screen.show(&output);
         let datagrams = self.client.poll(now);
+        // The worker sleeps until then, so anything else would be a busy loop.
+        assert!(self.client.end().is_some() || self.client.deadline() > now);
         self.send(true, datagrams);
         let datagrams = self.server.poll(now);
         self.send(false, datagrams);

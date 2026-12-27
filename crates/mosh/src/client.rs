@@ -450,7 +450,7 @@ impl Client {
             self.end = Some(End::Local);
             return Ok(());
         }
-        self.confirm(ack, now);
+        self.confirm(ack);
         if self.remote_closed.is_some() {
             self.ack_at = Some(now);
             return Ok(());
@@ -487,7 +487,7 @@ impl Client {
     }
 
     /// The server has this state.
-    fn confirm(&mut self, state: u64, now: Instant) {
+    fn confirm(&mut self, state: u64) {
         let Some(index) = self.sent.iter().position(|sent| sent.state == state) else {
             return;
         };
@@ -501,7 +501,11 @@ impl Client {
             }
         }
         if events > 0 {
-            self.unanswered_since = (self.newest_sent().events > sent.events).then_some(now);
+            // Never later than the last send. Otherwise the repeat would be due while the
+            // events still count as on their way, and empty packets would follow nonstop.
+            self.unanswered_since = self
+                .last_events
+                .filter(|_| self.newest_sent().events > sent.events);
         }
         self.confirmed = sent;
     }
