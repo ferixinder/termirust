@@ -565,6 +565,36 @@ fn forward_pages_and_plaintext_canaries() -> Test {
 }
 
 #[test]
+fn malformed_blob_lengths_fail_before_commit_or_retry() -> Test {
+    let (_dir, mut db) = database();
+    let c = Client::pending(&mut db)?;
+    let (code, genesis) = Upload::decode_account(c.body.as_ref())?;
+    let empty = Upload {
+        blob: &[],
+        ..genesis
+    }
+    .encode_account(&code)?;
+    assert_eq!(db.enroll(empty.as_ref(), 0), Err(Error::Invalid));
+    db.enroll(c.body.as_ref(), 0)?;
+    let t = c.login(&mut db, &c.owner)?;
+    let batch = c.batch()?;
+    for len in [0, 40, 4135, 4137, 8231] {
+        let blob = &vec![0; len];
+        let y = Upload {
+            header: &batch.header,
+            blob,
+        }
+        .encode_batch()?;
+        let z = Upload { blob, ..genesis }.encode_epoch()?;
+        assert_eq!(db.batches(c.a, &t, &y, 2), Err(Error::Invalid));
+        assert_eq!(db.epochs(c.a, &t, &z, 2), Err(Error::Invalid));
+    }
+    assert_eq!(db.head(c.a, &t, 2)?, c.genesis);
+    assert_eq!(db.accounts()?[0].journal, 0);
+    Ok(())
+}
+
+#[test]
 fn bad_object_never_advances_head() -> Test {
     let (_dir, mut db) = database();
     let c = Client::new(&mut db)?;
