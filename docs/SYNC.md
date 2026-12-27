@@ -1,280 +1,350 @@
 # Phase 2 — optional vault sync
 
-Proposal for [phase 2](ROADMAP.md). Build the client protocol and relay from
-scratch in safe Rust. Ship one Apache-2.0 server binary and a Docker image.
-No account, network calls or background service until the user enables sync.
-No telemetry, hosted directory, mail, push provider or external identity service.
-Locking, disconnecting or losing the server must never block local work.
+## 2A. Personal sync
 
-## Trust and exposure
+One account per person, one synced vault per account. A team can use one server
+with independent quotas and no visibility into other accounts. Sharing comes in 2B.
+No traffic until enabled. No external services or telemetry. Local work continues offline.
+Publish the repository when 2A is complete.
 
-- Assume the operator, database, backups and reverse proxy can collude. They
-  can copy, reorder, hide, replay or destroy data and show different histories.
-  Authenticate everything on the client. Keep independent offline backups.
-- They see random account, vault and device IDs, public verification and wrapping
-  keys, roles, membership changes, epochs, authors, sequence numbers, hashes,
-  sizes, timing and IPs. Padding reduces size leakage. Traffic analysis remains.
-  No human names (including account, device and vault names), record IDs, kinds,
-  SSH addresses, contents, passwords, private keys or unwrapped data keys
-  appear in cleartext at the relay.
-  Public protocol keys are distinct from SSH keys, which stay inside ciphertext.
-- A network attacker can observe traffic patterns or interrupt service. Require
-  authenticated TLS even with end-to-end encryption. Never follow redirects.
-- A thief with an unlocked client can read, copy and act as that device. Without
-  a master password, OS account access may suffice. A copied password-protected
-  vault still permits offline guesses subject to its Argon2id cost.
-- Readers can export secrets. Writers can submit harmful settings. A removed
-  member retains old keys, copies and backups. Revocation cannot erase them.
-  Compromised clients, recovery secrets and malicious owners defeat their own
-  authority boundaries. There is no remote wipe or guarantee of availability.
+### What the user does
 
-## Account and device lifecycle
+1. The admin runs `termirust-sync enroll` per person. Transfer the setup code privately.
+   Paste it in the app and confirm the origin and key pin. The app creates the account,
+   shows a recovery code once and checks a readback. Store it offline.
+2. Start empty. Preview hosts, groups, identities, software keys, proxies, forwards,
+   snippets and dependencies. Ask once at setup whether to include passwords,
+   private keys and passphrases. The choice covers future edits and can change in
+   vault settings. Warn that notes and scripts can contain secrets either way.
+3. Choose **Add device** on a trusted unlocked computer. Transfer the invitation.
+   Approve matching codes on both screens in person. No recovery code needed.
+4. Show all devices with fingerprints and this device marked. Announce each addition
+   on every client when seen, even across missed epochs. A stolen unlocked computer
+   can read secrets, add another computer or remove yours. Review the whole list.
+5. Remove lost and unfamiliar devices together from a clean device. Wait for a
+   verified key change. Rotate exposed SSH credentials at their destinations.
+   The thief keeps old keys, files, backups, and access to writers on an old branch.
+6. Use the recovery code only after losing all devices. Without it or a separate
+   backup, losing the last device is final. If the code leaks, move verified data to
+   a new account and replace exposed credentials. A server reset cannot undo exposure.
 
-1. Configure the HTTPS origin and pin its instance ID. The operator issues a
-   single-use random 256-bit enrollment token via local CLI. Store its hash,
-   expire it in 15 minutes and consume atomically. Disable open registration.
-2. The client generates an offline account root (Ed25519) and a separate
-   recovery encryption pair (X25519). A root signature binds both public keys,
-   origin, instance and random account ID. Save the private keys in a printable
-   offline recovery kit with these identifiers and fingerprints. Verify a
-   readback before enabling sync. Never upload the kit, even password-wrapped.
-3. Each installation generates independent Ed25519 login and author keys and
-   an X25519 recipient pair. The root signs a numbered, hash-linked device list
-   with IDs, purposes and public keys. Prove possession of the login key.
-   For pairing, scan the new device's full key bundle directly or compare its
-   SHA-256 fingerprint on both devices. Sign the exact verified bundle using
-   the kit on a trusted client. Pin the latest list and transfer vault pins.
-   The relay alone cannot enroll a recipient. Each vault owner must also admit it.
-4. Login signs a domain-separated challenge containing origin, instance,
-   account, device, list version and 32 random server bytes. Consume once
-   within 60 seconds. Issue a random 15-minute session token, stored hashed
-   server-side and in RAM client-side. Recheck device status on every request.
-   Use distinct signing contexts for login, recovery, lists, manifests, invites,
-   journal entries and receipts. Clients construct messages from validated fields.
-   No sync password or password-derived network value exists. The local master
-   password only unlocks local storage. A stolen database offers no password test.
-5. Revoke with a new root-signed list. Invalidate sessions and streams immediately
-   on an honest relay. Notify every affected owner over a verified channel.
-   Clients that see revocation freeze affected vault sync until re-keyed.
-   A dishonest relay can hide the notice. Show rotation status per vault.
+Relay and proxy see opaque IDs, public sync keys, membership, authors, order, hashes,
+padded lengths, IPs and timing. SSH addresses, names, keys, row IDs and content stay
+encrypted. The relay can destroy data, hide revocation and maintain forks. Keep backups.
+OS access may suffice without a master password. Copied password vaults permit offline
+guesses. No remote wipe or forward secrecy.
 
-Keep root and recovery secrets offline between ceremonies. Protect resident
-device secrets with the local vault key, clear them and close streams on lock.
-Keep a separate offline list of vault IDs, owner pins and recent signed heads.
-With the kit, prove root possession against a fresh recovery challenge bound
-to the replacement list. Allow recovery access to that account's current
-manifests, snapshots, journal and recovery envelopes. Verify pins before decrypting.
-Owners approve replacement devices before normal sync resumes. Rotate after loss.
-If the kit leaks, move to a fresh account, verify pins again and re-key all
-vaults. If the kit is lost, export from a surviving authorized client and
-recreate owned vaults while access lasts. Other owners can invite a new account.
-Without keys or an independent backup, an operator reset cannot restore data.
+### Wire conventions (v1)
 
-## Vault authority and keys
+- Layouts concatenate left to right. Decimal suffixes after a colon are byte lengths.
+  `u8/u16/u32/u64` are unsigned big endian. Counters use u64, maximum 2^63−1.
+  `B(x)` = u32 byte length then x. `L(x)` = u32 count then consecutive x items.
+  Sets sort by raw ID ascending. Reject duplicates, trailing bytes, overflow, invalid
+  lengths, wrong contexts and unsupported versions. Check limits before allocation.
+- IDs are random nonzero 16 bytes, including instance I (fixed at server init),
+  account A, vault V and device D. Zero device means recovery. Keys, hashes, seeds,
+  tokens and challenges are 32 bytes. Use OS randomness independently for each draw.
+  Codes are unpadded canonical base64url. O is an ASCII HTTPS origin, lowercase DNS
+  A-labels or canonical IP (bracket IPv6), omit port 443, no path, credentials or query.
+  Limit O to 300 bytes. Endpoint E = B(O) || fingerprint:32 (zero for normal PKI).
+  Pin `P = "termirust-sync" || u16(1) || I || A || V`. E may move independently.
+- Quoted literals are ASCII without terminators. `C(t) = P || B(t)`.
+  `H` = SHA-256. `Sign(t,x)` = 64-byte Ed25519 signature on `C(t) || x`.
+  Construct every signed input locally. For **every** signature, client and relay use
+  [verify_strict](https://docs.rs/ed25519-dalek/2.2.0/ed25519_dalek/struct.VerifyingKey.html#method.verify_strict),
+  reject weak keys at registration and never use permissive or batch verification.
+- `K(s,t,x)` = [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869), IKM s,
+  salt H(P), info C(t) || x, output 32 bytes. All protocol derivations and signatures
+  bind version and instance. Keep existing local password derivation independent.
+- Device bundle `D || Ed25519 public || X25519 public`. One signing seed per device,
+  one independent wrapping secret. Never use SSH keys. Recovery bundle R uses zero D
+  and keys from `K(seed,"recover-sign",empty)` as Ed25519 seed and
+  `K(seed,"recover-box",empty)` as X25519 private input. Reject noncanonical
+  curve encodings and all-zero DH results. Never upload seed or private keys.
 
-One owner account per vault in v1. Its offline root signs genesis and every
-membership change. Owner devices can edit. Editors can write records. Readers
-can only read and acknowledge. All members can read **every** included secret.
-Use separate vaults for different audiences. Check roles on relay and client.
+### Epochs, snapshots and batches
 
-- The signed manifest binds instance, random vault ID, owner pin, epoch,
-  previous manifest hash, prior journal head, snapshot digest, roles, explicit
-  device keys, root-certified account bundles and recovery recipients. Sign
-  the envelope set too. Reject duplicate IDs, key substitution and stale lists.
-- Invite by exchanging a short-lived single-use random invitation. Both sides
-  compare account fingerprints, vault ID and owner fingerprint by QR or a
-  separate trusted channel. The invitee signs acceptance over invite ID, vault,
-  owner, role and device bundle. Owner checks it and confirms the current
-  device list directly with the invitee. A link alone grants no key or trust.
-- Generate a fresh random 32-byte vault key per epoch. Seal it independently to
-  each admitted device and each current account's recovery key using
-  [HPKE base mode](https://www.rfc-editor.org/rfc/rfc9180) with DHKEM(X25519,
-  HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305. Bind protocol, instance,
-  vault, epoch, roster digest, recipient ID and key fingerprint in info/AAD.
-  The owner signature authenticates the sender. Never derive new epochs from old.
-- On admission, removal, role or device change, the owner checks the head,
-  generates a new epoch and re-encrypts the accepted state. Keep unsubmitted
-  edits and conflicts local for review. Stage bounded chunks. Commit the
-  manifest, envelopes and snapshot together only if the head is unchanged.
-  Retry on races. Treat every distributed envelope as disclosed, even on abort.
-  Exclude revoked devices and all removed accounts' recipients. New members
-  get current state only. Reject old-epoch pushes. Verify before switching,
-  then erase obsolete keys where possible. Continuing devices verify the old
-  chain to the cut and compare snapshot state before acknowledging. Keep old
-  verification history until they do. Recovery keys can open archived
-  envelopes for their epochs. There is no forward secrecy for retained copies.
-- A split-off client can still write under a stale key. Protection starts when
-  a writer accepts the new epoch. Rotate exposed SSH credentials, certificates
-  and passwords at their destinations as well. Re-encryption cannot revoke SSH access.
+A pin is `epoch || manifestHash || sequence || head` (80 bytes). Start at epoch 1
+with a zero prior pin. Increment by one and require the exact previous pin at each cut.
 
-## Records and authenticated history
+1. Form prefix `F = P || epoch || priorPin || action:u8 || signerD || R || L(deviceBundle)`.
+   Keep P and R immutable. Require 1–16 devices with unique nonzero IDs and distinct keys
+   across recipients. Preserve surviving bundles byte for byte. Never reinstate retired
+   IDs or keys. Check each action against the preceding authenticated roster.
+   - 0 create, sole initial device signs. 1 add exactly one, existing device signs.
+   - 2 remove one or more, surviving device signs. 3 compact, unchanged list,
+     any current device signs. 4 recover, R signs, replace all with one fresh device.
+   - 5 change secret preference, unchanged list, any current device signs.
+2. Draw a fresh 32-byte epoch secret S for **every** proposal. For R then each listed
+   device, [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180) seal S separately
+   (X25519/HKDF-SHA256 0x0020, HKDF-SHA256 0x0001, ChaCha20Poly1305 0x0003).
+   Use fresh encapsulation, info `C("wrap") || H(F) || bundle`, AAD F.
+   Each envelope is `D || enc:32 || ciphertext:48`. Require this exact order and coverage.
+3. `U = F || L(envelope)`. Snapshot blob `Z = Seal("snapshot",U,state)`.
+   `M = U || H(Z) || Sign("manifest", U || H(Z))`. Manifest ID m = H(M).
+   The snapshot needs only U. The signature commits to all envelopes and the blob.
+   Initial pin for this epoch is `epoch || m || 0 || m`.
+4. Batch header `J = P || epoch || m || sequence || previousHead || authorD`.
+   Sequence starts at 1 and advances by one. Author must be current.
+   `Y = Seal("batch",J,changes)`. Signed batch `T = J || H(Y) || Sign("batch",J || H(Y))`.
+   Send T with detached Y. Batch ID and new head are H(T), committing to H(Y).
+5. `Seal(t,a,p)` returns `nonce:24 || ciphertext || tag:16` using XChaCha20-Poly1305,
+   fresh random nonce, key `K(S,t,epoch)`, AAD `C(t) || a`. Plaintext is B(p) followed
+   by the minimum zero bytes to reach a multiple of 4096. Verify exact padding.
+   Check signatures, chain and blob hashes before opening. Verify tags before parsing.
 
-Keep [local storage](../crates/vault/src/store.rs) and its password rotation
-independent. Add encrypted sync tables for vault mappings, pins, accepted bases,
-pending edits and conflicts. Namespace remote UUIDs by vault and map references
-consistently. Never let a remote UUID overwrite an unrelated local row.
-Local revisions count local writes. Keep a separate wire revision per UUID.
-`updated_at` is for display only. [Backups](../crates/vault/src/backup.rs)
-remain local imports. Never clone session tokens, device identities or counters
-through backup. Imported rows require explicit selection as new changes.
+### Enrollment, pairing and recovery
 
-Use one bounded binary format with fixed-width big-endian integers, length
-prefixes, sorted unique sets and domain tags. Sign exact bytes. Reject trailing
-bytes, noncanonical values, overflow and unsupported versions before applying.
-Publish byte vectors before implementing either side.
+- The CLI issues `u16(1) || E || I || token`, valid 15 minutes. Store H(token)
+  only. No open registration. Generate A, V, seed and the first device locally.
+  Build an empty genesis. The recovery code is `P || E || H(M_genesis) || seed`.
+  Check readback before upload. Persist the pending genesis and device secrets under
+  local encryption. Erase seed and derived secrets. Consume token and insert genesis
+  atomically. On a lost reply log in and verify the saved genesis before retrying.
+- A pairing mailbox lasts five minutes. The trusted device first syncs. It chooses
+  random slot q:16 and secret nonce n:32. Freeze `X = q || E || genesisHash || pin ||
+  trustedBundle || n`. Post commitment `c = H(C("commit") || X)`. Transfer
+  `P || E || q` as text or QR. Check the origin on the new device.
+- The new device fixes one c **before** sending `W = q || c || newBundle || random:32`,
+  `B2 = W || Sign("join",W)` under its new key. The trusted device accepts exactly
+  one valid B2 for q,c **before** revealing `X || Sign("open",X || B2)`.
+  The newcomer checks q, E, c, both bundles and the opening signature. Both display the
+  first three bytes of `H(C("compare") || X || B2)` as six hex digits with leading zeros.
+  Lock one transcript per side. The hidden nonce prevents adaptive key selection.
+- Require an explicit match on both screens. The trusted user confirms seeing the
+  digits on the intended computer before any envelope is sent. On mismatch, timeout,
+  lock, restart or changed cut, discard the attempt. Never retry automatically.
+  Limit each client to three starts per ten minutes. One guess has chance 1 in 2^24.
+  The trusted device signs action 1 at that pin. New device polls login, verifies
+  history from the compared genesis through the exact pin and trusted bundle, then
+  requires that signer's immediate add of its exact bundle. Persist this anchor.
+- For total loss, reconstruct R, authenticate as zero D and verify genesis hash, R
+  and all successors. Require any saved pin on that path. Without a
+  recent pin, allow recovery after confirming **“The server could be showing an old
+  vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
+  verify inclusion with the replacement device and wipe recovery material on exit.
+  A new computer cannot establish freshness beyond its independent anchor.
 
-1. A public batch header holds version, instance, vault, epoch, manifest hash,
-   sequence, previous entry hash, author device, random operation ID and count.
-   Derive separate metadata, record and snapshot keys with
-   [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869) from the epoch key,
-   using the vault and epoch as salt context and distinct versioned labels.
-2. Encrypt a private index of UUID, immutable kind, base revision and digest,
-   next revision, timestamp and put/delete flag per slot. Use the header as
-   associated data. Encrypt each record or tombstone with the header, slot
-   number and its exact index entry as associated data. Use XChaCha20-Poly1305
-   with an independent random 24-byte nonce per encryption. Pad inside AEAD.
-   Check decoded IDs and kinds. Snapshots bind the same fields plus checkpoint
-   ID and chunk position. Commit to the ordered chunk hashes and total count.
-3. Sign header, nonces and ciphertexts with the author's
-   [Ed25519](https://www.rfc-editor.org/rfc/rfc8032) key. SHA-256 of the
-   complete signed entry is its head hash. Verify strict signatures, membership
-   at that position, sequence, predecessor and all tags before applying a batch.
-   Start each epoch at the signed manifest hash. Pin epoch, sequence, manifest
-   and head atomically with local state. Devices sign receipts for committed
-   pins only. Store and exchange them. Competing proposals alone prove no fork.
-4. Check contiguous history from the last pin. Missing interior entries,
-   reordered pages, older heads and incompatible successors halt sync. Keep
-   evidence and local edits. Never reset pins automatically. Compare signed
-   heads by QR or a separate channel on pairing, recovery and periodically.
-   For unequal heights, request the intervening chain. Two incompatible paths
-   reveal a fork. A timeout alone proves nothing. Reconcile by owner review
-   and a fresh vault with verified imports, never by silently choosing a branch.
+### Records and local storage
 
-This linear journal trades write contention for simple verification in small
-groups. A server can suppress a tail, isolate peers forever or drop an unobserved
-upload. A fresh install, rolled-back local database or old kit without a recent
-independent pin cannot prove freshness. A signed snapshot asserts owner trust
-in its contents. It cannot prove omitted history to a new member.
+- `state = secrets:u8 || L(row)`, `changes = L(edit)`, sorted by UUID, one item per UUID.
+  `row = uuid:16 || kind:u8 || revision:u64 || op:u8 || B(value)`.
+  `edit = baseRevision:u64 || baseHash || row`. Absent base has revision 0 and
+  zero hash, otherwise require current revision and H(exact prior row). Start at 1,
+  increment exactly once, keep kind fixed. Op 1 puts a record. Op 2 deletes a live
+  row with zero-length value. Keep the resulting tombstone in every snapshot.
+  No edits to tombstones. Restoring a deletion creates a new UUID and remaps references.
+- Set secrets to 1 for inclusion or 0 for omission at genesis. Only action 5 flips it.
+  Turning off creates a rotated snapshot with Identity.password, Proxy.password,
+  SshKey.private and passphrase set to JSON null everywhere (wire exception for
+  private). Increment affected revisions once. Require these nulls while off.
+  Preserve local secrets separately, quarantine pending secret edits and mark missing
+  credentials unavailable. Never attach a private key to changed public material.
+  Old copies, offline clients and backups may retain secrets. Rotate if exposed.
+  Turning on preserves rows then offers local secrets as ordinary edits from the
+  initiating device. Other devices never auto-publish previously excluded values.
+- Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
+  Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
+  row, no duplicate names, floats, BOM or trailing data. Hash original bytes.
+  Kinds 1–8 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward and Snippet.
+  Exclude Serial hosts and require settings.log_sessions = null (local overlay).
+  Never sync session logs or their keys, command history, device settings, serial
+  ports or hardware handles by default. No v1 wire kind for local-only data.
+- Inspect raw keys recursively before typed decoding. Unknown fields, kinds, enum
+  variants or versions pause sync before that object. Preserve received bytes within
+  limits, the old pin and pending work. Require upgrade before rewriting or compacting.
+  Do not rely on Serde ignoring fields. Except for action 5, copy accepted rows byte for byte.
+- Map (I,A,V,UUID) to local IDs and translate references both ways. No implicit link to
+  a private row. In [store.rs](../crates/vault/src/store.rs) add encrypted sync state
+  for mappings, credentials, pins, accepted wire rows, overlays, conflicts and outbox.
+  Use [vault AEAD](../crates/vault/src/crypto.rs) with distinct AAD (C("local"),
+  local vault ID, table tag, row ID and local revision). Rewrap on set_password in
+  the same transaction. Local revision and updated_at never decide wire order.
+  Exclude device identities, pins and queues from portable backups. Import as local
+  data requiring explicit export. On lock cancel I/O and clear sessions and plaintext.
+- Apply verified personal edits without approval. Never run commands, connect or
+  start a listener on arrival. Keep KnownHost claims separate from local trust.
+  Compare normalized endpoint and port, parsed algorithm and key bytes. Coalesce
+  identical claims. New or differing keys including another algorithm require local
+  fingerprint verification before trust. Never replace or delete a local pin remotely.
+  Stop an actual host-key mismatch even if another computer accepted it.
 
-## Sync loop
+### Sync loop and compaction
 
-- On local mutation, save the encrypted outbox delta and original base in the
-  same SQLite transaction as the local write. Remote apply must not echo.
-  Coalesce unsent edits per record. Keep submitted bytes immutable until settled.
-  Run I/O, parsing and crypto off the UI thread. Bound queues and disk use.
-- Pull manifest changes first, then pages after the pinned head. Verify, stage
-  and apply in order, preserving pending overlays. Advance only on durable commit.
-  Server-sent events carry wakeups only. Poll on reconnect and periodically
-  with jitter, exponential backoff and a cap. Resume from the local pin.
-- Push signed batches by compare-and-swap on epoch and exact head. In one
-  transaction check role, signature, limits and predecessor, append and advance.
-  Deduplicate by vault, device and operation ID. Same bytes return the original
-  result, different bytes fail. After timeout retry identically or pull proof
-  of inclusion. Clear pending state only after verifying the entry in history.
-  On contention pull and rebase with a new operation ID and fresh nonces.
-- Clients require a matching base and revision +1, starting at 1. A stale
-  offline edit becomes a local conflict with both versions, including delete
-  versus edit. Auto-merge only independent records or identical results.
-  Resolve explicitly by a new edit against the current base, or copy to a new
-  UUID. Never use wall-clock wins. Quarantine invalid writer batches, stop at
-  the last good head and let the owner rebuild from verified state.
-- Deletion is a signed encrypted tombstone. Compact only at an owner-signed
-  snapshot after every active device acknowledges the covered head with a
-  signature. Retain a compact encrypted retired-ID set. Never reuse IDs.
-  Keep the bridge from each outstanding pin until acknowledged. For a lost
-  device revoke and rotate first. A client behind the retained floor needs a
-  verified fresh snapshot and manual review of old edits before resubmission.
-  Start a new epoch at compaction so an old batch cannot cross the boundary.
-  No age-only purge. Old backups may still contain deleted data.
-- Initial caps per vault are 64 devices, 256 MiB snapshot and 1 GiB journal.
-  Limit a record to 1 MiB, a batch or page to 128 records and 4 MiB, a snapshot
-  chunk to 4 MiB. Include framing and padding in wire limits. Disable compression.
-  Bound nesting, strings and counts before allocation. Reserve rotation space.
-  On quota exhaustion keep local changes and show what needs attention.
+1. While unlocked pull on unlock, change, focus, reconnect and every 60 s ±10 s.
+   Coalesce wakeups. Use one worker off the UI thread, no event stream. Back off
+   with jitter from 1 s to 5 min on transport errors. Respect Retry-After.
+2. Save local edits and their original bases atomically with local writes. Separate
+   unsent changes from immutable requests in flight. Never echo a remote apply.
+   Fetch a target pin. Walk signed M and T from the durable pin to that target,
+   checking every link, action, author and sequence. Never trust a bare server pin.
+   Fetch current epoch blobs, open the matching envelope and snapshot on epoch change,
+   then replay batches in order. Stage verification before publishing state.
+3. Validate every resulting graph after each atomic batch, snapshot, local merge and
+   resolution. Check existence, type and same vault for group parents, host groups,
+   inherited identities, keys, proxies, jump hosts, forwards' hosts and startup
+   snippets. Reject group and effective jump cycles including indirect self jumps.
+   For a broken overlay keep its edits in conflicts and use the last valid graph.
+4. Rebase unsent changes only on unchanged bases. Coalesce identical outcomes.
+   Otherwise preserve both versions, including delete versus edit. Let the user
+   choose, edit or save a copy. Recheck against the latest base before submission.
+   Never discard newer local work when clearing an earlier submission. Commit
+   accepted state, pin, conflicts and outbox together. For invalid remote data,
+   missing links or rollback, stop at the last good pin and keep evidence and edits.
+5. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
+   after verifying the signed ID in history. On 409 pull, check inclusion, reconcile
+   and rebuild with new randomness. Treat proposed envelopes as disclosed even if
+   the response was lost. Never reuse proposal keys or silently repeat an admission.
+6. Compact at 8 MiB of batch blobs or 256 batches, or before the next append would
+   exceed quota. Any device may checkpoint its verified accepted rows without local
+   overlays. All epoch changes atomically install M and Z at the exact cut, invalidate
+   sessions and retire earlier blobs. Keep every M and T indexed for proofs and retry.
+   No device acknowledgments. Offline clients verify the signed path and resume from
+   the latest snapshot. Compare rows at a fully known cut. Across pruned data clients
+   trust the authorized checkpoint signer for contents. Review pending work normally.
+7. Offer independent pin export and comparison. For unequal heights verify ancestry.
+   Conflicting accepted paths require manual comparison and import into a new vault.
+   Two racing proposals alone prove nothing. A withheld tail or isolated fork can
+   remain undetected forever. A rolled-back local database also loses pin protection.
 
-## What crosses the boundary
+### Relay API
 
-Start empty. Preview selected hosts, groups, inherited settings, identities,
-software keys, proxies, forwards and snippets with their dependencies. Require
-explicit approval for passwords and private keys. Block unresolved references.
-Keep session logs and their keys, command history, device preferences, serial
-paths, hardware key handles and unknown kinds local by default. Disable synced
-startup commands, agent forwarding, listeners and weaker algorithms pending
-local review. Require approval before changed routes or destinations can use
-credentials. Never resolve shared references into private vaults or execute
-a change on arrival.
+HTTPS under `/v1`, application/octet-stream. No compression, cache, redirects or queries.
+Empty request and 200 unless shown. `a` means `/accounts/{A}`. Lowercase hex in paths.
+Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of URLs.
 
-Treat [KnownHost](../crates/vault/src/model.rs) entries as optional evidence.
-Compare normalized address and port plus parsed SSH algorithm and key bytes.
-Deduplicate exact matches. Keep local trust separate. New or differing keys,
-including extra algorithms, require local fingerprint verification. Flag
-conflicting claims and block affected connections until resolved. A remote
-delete cannot remove a local pin. Never downgrade to first-use acceptance.
+| Method and path | Request → response |
+| --- | --- |
+| POST /accounts | token \|\| B(M) \|\| B(Z) → 201 pin |
+| POST a/challenge | D → random challenge h |
+| POST a/session | D \|\| h \|\| Sign("login",E \|\| D \|\| h) → session token |
+| GET a/head | → pin |
+| GET a/after/{head}/{targetHead} | → L(type:u8 \|\| B(object)), 1 M or 2 T, after head through target, at most 64, zero head starts at genesis |
+| GET a/blob/{digest} | → raw Z or Y by H(blob), current epoch only |
+| POST a/batches | B(T) \|\| B(Y) → 201 resulting pin, 200 original pin on retry |
+| POST a/epochs | B(M) \|\| B(Z) → 201 resulting pin, 200 original pin on retry |
+| POST a/pairs | q \|\| c → 201 empty, owner is session D |
+| GET a/pairs/{q} | → c |
+| POST a/pairs/{q}/reply | B2 → 204 |
+| GET a/pairs/{q}/reply | → B2 |
+| POST a/pairs/{q}/open | X \|\| Sign("open",X \|\| B2) → 204 |
+| GET a/pairs/{q}/open | → signed opening as posted |
 
-## Relay and operations
+- Public exceptions are enrollment, challenge, session, GET commitment, POST reply
+  and GET opening. Require mailbox owner for other pair operations. One write per
+  slot, validate fields, keys and signatures. Expire on epoch change or timeout.
+  Poll at 5 s. Retry pending join login until expiry despite 401.
+- Bind h to P, configured E, D and current m, consume once within 60 s even on failure. At login
+  check against current roster or R. Issue random 15-minute bearer, store H(token)
+  with account, D, m and expiry, client RAM only. Reauthorize on every request and
+  inside write transactions. Recovery may read history and blobs and submit action 4
+  only. Require session signer = object author. No password verifier on server.
+- Inside one SQLite immediate transaction check authentication, framing and blob hash.
+  Look up (A,H(T)) or (A,H(M)) **before comparing heads**. For identical previously
+  verified signed bytes return the stored pin, even after compaction, to an authorized
+  signer. Otherwise verify current signer, signature, predecessor, action and quotas,
+  insert and advance atomically. Server cannot validate encrypted rows. Page strictly
+  forward. A retired blob during a read requires fetching a fresh target from the pin.
+- Empty errors: 400 invalid framing/version, 401 invalid credentials or challenge,
+  403 forbidden role, 404 absent or pending, 409 stale cut, occupied slot or unknown
+  ancestry, 410 retired blob, 413 too large, 422 invalid signed object, 429 throttled
+  (Retry-After seconds), 507 quota, 503 transient. Hide account existence before
+  authentication. Outside pairing, on 401 reauthenticate once, then pause and show possible removal.
 
-- Version routes under `/v1`. Provide enrollment, challenge/session, account
-  lists and recovery, invites, manifests/envelopes, snapshot staging, journal
-  GET/POST, acknowledgments and events. Authorize every object and stream.
-  Use 409 for stale heads, 413 for size, 429 with Retry-After for throttling.
-  Reject unknown mandatory features. Require explicit upgrades, no downgrade.
-- SQLite on local disk with WAL, durable commits, indexed vault/sequence and
-  operation IDs. Store public control state and opaque blobs only. Expire
-  abandoned uploads. Limit concurrent requests, streams, storage and timeouts.
-  Start at 10 login attempts/minute per IP and account, 60 pushes/minute per
-  device. Rate-limit before expensive checks. Return generic authentication
-  errors. Log only coarse counters and error codes locally, never payloads,
-  headers, URLs or tokens.
-- Use [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) without early data.
-  Validate hostname and chain, support explicit private CAs. Behind a proxy
-  bind only to loopback or a private socket. Trust forwarded headers only from
-  configured proxies. Disable request logging and event buffering there.
-- Run non-root, read-only image, writable data volume only, no capabilities,
-  no privileged mode or Docker socket. Keep seccomp, restrict egress, set
-  CPU, memory and process limits. Mount TLS secrets separately. Pin image digest.
-- Encrypt and rotate offline [SQLite snapshots](https://www.sqlite.org/backup.html)
-  and configuration. Test restores in isolation, invalidate sessions and check
-  against client pins before resuming. Never force clients back to an old head.
-  Verify signed releases, back up before transactional migrations and document
-  compatible versions. Roll back binary and database together only if pins agree.
+### Bounds and deployment
 
-## Dependencies and delivery
+- Clients allow 32,768 rows including tombstones, 1–128 edits per batch, 1 MiB per
+  value, JSON depth 16 and 65,536 nodes per value. Cap M and T at 8 KiB each,
+  Y at 2 MiB, Z at 16 MiB including nonce, padding and tag. Require the resulting
+  state to fit Z before sending or accepting a batch. No chunking. Keep unsynced
+  work on overflow and show the limit. Limit control bodies to 2 KiB except object
+  uploads (sum of component caps plus framing). Stream with byte and time limits.
+- Local-disk SQLite, WAL, synchronous FULL. Index (account,epoch,sequence), signed
+  ID and blob digest. Store only public headers, opaque blobs, token hashes and
+  temporary auth/pair state. Per account allow 32 MiB journal blobs, 128 MiB signed
+  history, 16 MiB snapshot and reserve another 16 MiB plus one M for rotation.
+  At history capacity migrate verified rows to a new account. Bound total accounts
+  by CLI (default 8). Reserve WAL space and fail closed on disk errors.
+- Per rolling minute limit challenge and login separately to 20 each per IP and
+  account, enrollment to 5 per IP, pairing writes to 10 per IP and account,
+  authenticated writes to 60 per device and reads to 120 per IP and session.
+  Limit anonymous reads to 60/min/IP, 3 active slots/account, 16 concurrent requests,
+  2 concurrent uploads and 60 s/request. Throttle before expensive crypto.
+- Admin CLI lists opaque account IDs, usage and status. Disable blocks all access
+  and clears sessions, challenges and slots. Confirm deletion by ID, then purge live
+  account data. Backups expire separately. No admin decrypt or impersonation feature.
+- Ship one Apache-2.0 Rust binary per target and one multi-arch Docker image for
+  x86_64 and arm64. Configure data directory, advertised origin, bind (loopback
+  by default) and TLS mode. Support VPS, home computer, NAS, LAN and VPN.
+  Require [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446), no early data.
+  1. Existing reverse proxy handles certificates including ACME. Allow plain HTTP
+     only on its loopback or private socket hop. Trust only configured proxy headers.
+  2. Serve supplied certificate chain and key with rustls. In both modes verify
+     hostname and chain against WebPKI roots or an explicit private CA.
+  3. Without a domain (default), generate a self-signed P-256 certificate for the
+     advertised DNS/IP SAN. Pin H(leaf DER SubjectPublicKeyInfo) from the setup code.
+     Require that pin, use the matched leaf as scoped trust anchor and check SAN,
+     validity and TLS signature. No fallback. Renew before expiry with the same key.
+- On address change reissue for the new SAN. Import fresh `u16(1) || I || E` from
+  the admin CLI over a trusted channel on each device, also for key replacement or
+  stale recovery codes. Confirm changes independently. Keep I, P and history pins.
+  Never follow server redirects or silently learn a pin. Log coarse counters only
+  at both layers. Never log URLs, credentials or bodies.
+- Run Docker as non-root with read-only root, writable data volume, separate read-only
+  TLS secrets, dropped capabilities, seccomp, CPU/RAM/PID caps and no Docker socket.
+  Pin image digest. Encrypt offline [SQLite backups](https://www.sqlite.org/backup.html)
+  and configuration including I. Test restores isolated, clear transient auth and
+  enrollment state and compare pins before reopening. Never reset client pins.
 
-Add direct dependencies as needed, reusing workspace versions.
-[axum](https://github.com/tokio-rs/axum), [tokio](https://github.com/tokio-rs/tokio)
-and [rusqlite](https://github.com/rusqlite/rusqlite) are MIT.
-[rustls](https://github.com/rustls/rustls) is Apache-2.0, ISC or MIT.
-[ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek)
-is BSD-3-Clause. [hpke](https://github.com/rozbb/rust-hpke),
-[hkdf](https://docs.rs/hkdf), [sha2](https://docs.rs/sha2),
-[reqwest](https://github.com/seanmonstar/reqwest) and
-[chacha20poly1305](https://docs.rs/chacha20poly1305) are MIT or Apache-2.0.
-Reuse vault randomness and zeroization. Prefer these standard implementations
-over custom crypto. RustCrypto documents an NCC Group audit of its AEAD crate.
-Do not assume coverage of current versions, HPKE or this protocol. Gate release
-on independent review, test vectors, locked minimal features, advisory checks
-and permissive license checks for the full dependency tree and image.
+### Rust dependencies and delivery
 
-### Small work packages and acceptance tests
+Lock patched releases without defaults. Check providers, advisories and licenses.
 
-1. Freeze wire types, limits and vectors. Fuzz decoders and test RFC vectors.
-2. Build client crypto and kit flows. Test swapped fields, wrong recipients,
-   challenge reuse, stolen sessions, lost devices and recovery from scratch.
-3. Build SQLite relay and HTTP handlers against fixtures. Race two writers,
-   interrupt rotation, exhaust quotas and retry after lost responses.
-4. Add local mappings and outbox. Crash at each commit boundary. Test offline
-   delete/edit, clock skew, stale backups, compaction and lock during sync.
-5. Build hostile relay harness. Drop, replay, reorder, truncate, substitute keys,
-   split views and hide revocation. Check detection after head exchange and
-   document undetectable isolation. Scan DB, proxy logs and dumps for canaries.
-6. Build sharing and conflict UI. Test reader forgery, removed member access,
-   host-key conflicts and startup safety. Verify offline-only mode sends nothing.
-7. Package binary and image. Exercise TLS, proxy streaming, upgrades and restore.
-   Measure cold sync, incremental bytes, memory and UI latency at the caps.
+- MIT: axum 0.8 (http1, tokio), tokio 1 (rt-multi-thread, net, time, sync, macros),
+  rusqlite (bundled SQLite, public domain). [tokio-rustls](https://docs.rs/crate/tokio-rustls/latest/features) 0.26 (MIT OR Apache-2.0, ring).
+- [rustls](https://docs.rs/crate/rustls/0.23.35/features) 0.23 (Apache-2.0 OR ISC OR MIT,
+  std, ring). Install ring explicitly (0.17, ISC-style and bundled notices).
+  [reqwest](https://docs.rs/crate/reqwest/0.12.24/features) 0.12 (MIT OR Apache-2.0,
+  `default-features = false`, rustls-tls-webpki-roots-no-provider, stream).
+- [rustls-webpki](https://docs.rs/crate/rustls-webpki/latest/features) 0.103 (ISC, std, ring).
+  ed25519-dalek 2.2 (BSD-3-Clause, std, zeroize). MIT OR Apache-2.0 for
+  [rcgen](https://docs.rs/crate/rcgen/latest/features) 0.14 (ring, crypto),
+  [hpke](https://docs.rs/crate/hpke/0.13.0/features) 0.13 (alloc, x25519),
+  hkdf 0.12 and sha2 0.10 (no features), base64 0.22 (alloc), serde_json 1 (std).
+  Reuse vault getrandom, zeroize and chacha20poly1305 (alloc, zeroize). Supply an
+  OS-seeded rand_core 0.9 CryptoRng (MIT OR Apache-2.0, os_rng) to HPKE. Require independent review.
 
-## Open decisions
+### Parallel work packages
 
-- Is an offline kit required for each device admission and membership change
-  acceptable? Recommend yes for v1 to keep everyday devices from granting access.
-- Should shared vaults survive permanent loss of the sole owner's kit without
-  migration? Recommend one owner and documented export/recreation for v1.
+1. Freeze wire fixtures first for all teams. Cover genesis, pairing, edits and rotation.
+   Fuzz lengths and JSON. Reject weak signatures, wrong domains, envelope swaps and bad tags.
+2. Device controller. Test substituted keys, changed openings, replay, concurrent slots,
+   stolen sessions, lost replies and total-loss recovery with and without a newer pin.
+3. Relay and migrations. Race writes and rotations. Retry after later commits and
+   compaction. Test cross-account denial, disable, deletion, crashes and full disk.
+4. Vault adapter. Test password changes, lock mid-sync, crash recovery, unknown fields,
+   offline delete/edit, dangling references, inherited cycles and snapshot overflow.
+5. Client worker and hostile relay. Drop, reorder, splice, replay and fork pages.
+   Hide removals, compare pins, rejoin after pruning and verify stale writers stay isolated.
+6. UI. Verify no traffic while disabled, device alerts, both conflict choices,
+   secret opt-out with offline edits, host-key mismatch and no execution on arrival.
+7. Packaging. Test all TLS modes, renewal, moved IP, wrong pin, Docker, restore and upgrades.
+   Scan proxy logs, DB and dumps for plaintext canaries. Measure memory at caps.
+
+## 2B. Shared vaults — outline only
+
+Reuse V-scoped keys, pins, record mappings, manifests, recipients and epochs for
+multiple vaults. Version sharing separately so v1 fails closed. Device admission
+alone cannot grant access to someone else's vault.
+
+- Add authenticated invitations, independent owner fingerprint comparison, explicit
+  acceptance, account membership and owner/editor/reader permissions. Check authority
+  on server and client at each position. Only owners change access or checkpoint.
+  Rotate and snapshot on membership changes. Readers can copy every included secret.
+  Define recovery and owner succession before enabling sharing.
+- Track authors through inheritance and merges. Require local approval for others'
+  proxy commands, environment, startup commands, Telnet switches, listeners, agent
+  forwarding and weaker algorithms. Recheck resolved settings and destination on
+  change. Never implicitly use private credentials or cross-vault references.
+- Isolate host-key claims by vault. They cannot establish trust, change private pins
+  or block private connections. Enforce real key mismatches on the connection in use.
