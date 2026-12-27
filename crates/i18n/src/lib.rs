@@ -203,6 +203,7 @@ messages! {
     SyncErrorPassword => "sync-error-password",
     SyncErrorTaken => "sync-error-taken",
     SyncErrorRoom => "sync-error-room",
+    SyncErrorLocked => "sync-error-locked",
     SyncErrorOldServer => "sync-error-old-server",
     SyncErrorAnswer => "sync-error-answer",
     SignIn => "sign-in",

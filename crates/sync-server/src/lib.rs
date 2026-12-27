@@ -6,6 +6,7 @@ mod auth;
 mod history;
 pub mod http;
 mod pairs;
+mod panel;
 mod signin;
 
 #[cfg(test)]
@@ -89,6 +90,10 @@ pub struct Account {
     pub history: u32,
     pub snapshot: u32,
     pub journal: u32,
+    /// May manage the others on the page of the server.
+    pub is_admin: bool,
+    /// The user name, if there is a password.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,6 +141,24 @@ fn clear_auth(db: &Connection, account: Id) -> Result<()> {
     db.execute("DELETE FROM sessions WHERE account=?", [account.bytes()])?;
     db.execute("DELETE FROM challenges WHERE account=?", [account.bytes()])?;
     Ok(())
+}
+
+fn disable(db: &Connection, account: Id) -> Result<()> {
+    let sql = "UPDATE accounts SET disabled=1, logins=logins+1 WHERE id=?";
+    if db.execute(sql, [account.bytes()])? == 0 {
+        return Err(Error::Missing);
+    }
+    clear_auth(db, account)?;
+    db.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+    Ok(())
+}
+
+fn enable(db: &Connection, account: Id) -> Result<()> {
+    let sql = "UPDATE accounts SET disabled=0 WHERE id=?";
+    match db.execute(sql, [account.bytes()])? {
+        0 => Err(Error::Missing),
+        _ => Ok(()),
+    }
 }
 
 /// How long to wait for another connection.
@@ -190,7 +213,7 @@ impl Relay {
                     params![Id::generate()?.bytes(), endpoint.encode()?],
                 )?;
             }
-            1..=3 => {
+            1..=4 => {
                 config(&tx)?;
             }
             _ => return Err(Error::Unavailable),
@@ -212,7 +235,24 @@ impl Relay {
                      locker BLOB NOT NULL
                  ) STRICT;",
             )?;
-            tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            // The accounts do not tell who runs the server, not even a single one: the first may
+            // be deleted. So that has to be said. Every step of `logins` ends the sessions of
+            // the page.
+            tx.execute_batch(
+                "ALTER TABLE accounts ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE accounts ADD COLUMN logins INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE computers (
+                     account BLOB REFERENCES accounts ON DELETE CASCADE,
+                     device BLOB,
+                     name TEXT NOT NULL DEFAULT '',
+                     seen INTEGER,
+                     locked INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY(account, device)
+                 ) STRICT;",
+            )?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
@@ -246,9 +286,10 @@ impl Relay {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id,disabled,history,snapshot,journal FROM accounts ORDER BY id")?;
+        let mut stmt = self.db.prepare(
+            "SELECT id,disabled,history,snapshot,journal,admin,name FROM accounts
+             LEFT JOIN signins ON account=id ORDER BY id",
+        )?;
         let mut rows = stmt.query([])?;
         let mut accounts = Vec::new();
         while let Some(row) = rows.next()? {
@@ -258,6 +299,8 @@ impl Relay {
                 history: row.get(2)?,
                 snapshot: row.get(3)?,
                 journal: row.get(4)?,
+                is_admin: row.get(5)?,
+                name: row.get(6)?,
             });
         }
         Ok(accounts)
@@ -280,28 +323,22 @@ impl Relay {
 
     pub fn disable(&mut self, account: Id) -> Result<()> {
         let tx = self.write()?;
-        if tx.execute(
-            "UPDATE accounts SET disabled=1 WHERE id=?",
-            [account.bytes()],
-        )? == 0
-        {
-            return Err(Error::Missing);
-        }
-        clear_auth(&tx, account)?;
-        tx.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+        disable(&tx, account)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn enable(&mut self, account: Id) -> Result<()> {
-        if self.db.execute(
-            "UPDATE accounts SET disabled=0 WHERE id=?",
-            [account.bytes()],
-        )? == 0
-        {
-            return Err(Error::Missing);
+        enable(&self.db, account)
+    }
+
+    /// Whether an account may manage the others on the page of the server.
+    pub fn set_admin(&mut self, account: Id, is_admin: bool) -> Result<()> {
+        let sql = "UPDATE accounts SET admin=? WHERE id=?";
+        match self.db.execute(sql, params![is_admin, account.bytes()])? {
+            0 => Err(Error::Missing),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     pub fn delete(&mut self, account: Id) -> Result<()> {

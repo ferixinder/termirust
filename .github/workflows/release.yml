@@ -56,6 +56,8 @@ jobs:
           mkdir app sync
           cargo about generate --locked --fail -m crates/app/Cargo.toml .github/licenses.hbs -o app/THIRD-PARTY-LICENSES.md
           cargo about generate --locked --fail -m crates/sync-server/Cargo.toml .github/licenses.hbs -o sync/THIRD-PARTY-LICENSES.md
+          # What the page of the server runs in the browser.
+          cargo about generate --locked --fail -m crates/web-signin/Cargo.toml .github/licenses.hbs -o sync/THIRD-PARTY-LICENSES-PAGE.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licenses
@@ -220,7 +222,7 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
-          cp licenses/sync/THIRD-PARTY-LICENSES.md .
+          cp licenses/sync/THIRD-PARTY-LICENSES*.md .
           image="ghcr.io/$GITHUB_REPOSITORY_OWNER/termirust-sync"
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use --driver-opt "image=$BUILDKIT"

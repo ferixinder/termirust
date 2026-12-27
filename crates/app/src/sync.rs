@@ -205,6 +205,7 @@ pub fn error_text(err: &Error, cx: &App) -> SharedString {
         Error::WrongPassword => Msg::SyncErrorPassword,
         Error::NameTaken => Msg::SyncErrorTaken,
         Error::NoRoom => Msg::SyncErrorRoom,
+        Error::Locked => Msg::SyncErrorLocked,
         Error::OldServer => Msg::SyncErrorOldServer,
         Error::Off | Error::Protocol(_) => Msg::SyncErrorAnswer,
     };

@@ -351,8 +351,13 @@ fn two_computers_share_a_vault_from_setup_to_recovery() {
     assert_eq!(first.labels(), ["alpha from laptop", "beta", "gamma"]);
     assert_eq!(first.labels(), second.labels());
 
-    // Nothing of it can be read on the server.
-    for text in ["correct horse battery", "alpha", "example.org", "laptop"] {
+    // Nothing of it can be read on the server. The computers have told it only their names.
+    for text in [
+        "correct horse battery",
+        "alpha",
+        "example.org",
+        "from laptop",
+    ] {
         assert!(!contains(&server.data(), text.as_bytes()), "{text}");
     }
 

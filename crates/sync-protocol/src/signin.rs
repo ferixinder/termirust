@@ -327,10 +327,10 @@ impl<'a> Registration<'a> {
 }
 
 /// Signs in.
-pub struct Attempt<'a> {
+pub struct Attempt {
     state: ClientLogin<Suite>,
-    name: &'a UserName,
-    password: &'a str,
+    name: UserName,
+    password: Zeroizing<String>,
 }
 
 /// The password was right. The answer to the proof is still missing.
@@ -340,9 +340,9 @@ pub struct Proven {
     export: Zeroizing<Vec<u8>>,
 }
 
-impl<'a> Attempt<'a> {
-    pub fn start(name: &'a UserName, password: &'a Password) -> Result<(Self, Vec<u8>)> {
-        let password = password.as_str();
+impl Attempt {
+    pub fn start(name: &UserName, password: &Password) -> Result<(Self, Vec<u8>)> {
+        let password = password.0.clone();
         let mut random = Random::default();
         let started =
             ClientLogin::start(&mut random, password.as_bytes()).map_err(|_| Error::Framing)?;
@@ -351,7 +351,7 @@ impl<'a> Attempt<'a> {
         random.check((
             Self {
                 state,
-                name,
+                name: name.clone(),
                 password,
             },
             request,
@@ -374,7 +374,7 @@ impl<'a> Attempt<'a> {
             _ => Error::Unusable,
         })?;
         let proven = Proven {
-            name: self.name.clone(),
+            name: self.name,
             session: take(&mut done.session_key),
             export: take(&mut done.export_key),
         };

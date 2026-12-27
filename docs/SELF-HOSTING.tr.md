@@ -7,8 +7,8 @@ programdır. VPS'te, evdeki bir bilgisayarda veya NAS'ta, alan adıyla ya da ala
 çalışır.
 
 Her şey gönderilmeden önce kendi bilgisayarında şifrelenir. Sunucu; sunucu adlarını, parolaları
-ve anahtarları okuyamaz. Kaç cihazın olduğunu, IP adreslerini, ne zaman ve ne kadar veri
-eşitlendiğini ise görür. Ayrıntılar [SYNC.md](SYNC.md) dosyasında (İngilizce).
+ve anahtarları okuyamaz. Kaç bilgisayarın olduğunu, bunların adlarını ve IP adreslerini, ne zaman
+ve ne kadar veri eşitlendiğini ise görür. Ayrıntılar [SYNC.md](SYNC.md) dosyasında (İngilizce).
 
 Kaç bilgisayarı olursa olsun bir kişiye bir hesap yeter. Ekiplerde herkesin kendi hesabı olur.
 
@@ -154,12 +154,30 @@ yüzden parolayı termirust'a önerttir ve bir parola yöneticisinde sakla.
 Parola olmadan da **Kodla bağlan** ile bilgisayar ekleyebilirsin. Kodu bağlı bir bilgisayardaki
 **Bilgisayar ekle** verir. İki ekrandaki kısa kodu karşılaştır.
 
+## Sunucunun sayfası
+
+Sunucunun adresini (örneğin `https://sync.example.org:8443`) tarayıcıda aç ve termirust'takiyle aynı
+kullanıcı adı ve parolayla giriş yap. Orada bilgisayarlarını, en son ne zaman bağlandıklarını ve ne
+kadar yer kullandığını görürsün, bir bilgisayarı da kilitleyebilirsin. Kilitlenen bilgisayar artık
+eşitlenemez, ama daha önce aldıkları onda kalır. Hostların oradan da silinsin istersen onu
+termirust'ın eşitleme ayarlarından çıkar.
+
+Sunucudaki ilk hesap yöneticidir. Diğer hesapları da görür, kilitler ve kurulum kodu oluşturur.
+`termirust-sync admin HESAP` başka bir hesabı da yönetici yapar, `--off` bunu geri alır. Bu sürümden önce
+hesabı olan bir sunucuda, sen bu komutu çalıştırana kadar yönetici yoktur; hesabın kimliğini
+`termirust-sync accounts` gösterir. Orada kimse hostları veya parolaları göremez.
+
+Parolan tarayıcıdan çıkmaz. Ama sayfanın kendisi sunucudan gelir: sunucu başkasının elindeyse
+parolanı orada girme. Alan adı yoksa tarayıcı uyarır, çünkü sunucunun anahtarını tanımaz. Parolası
+olmayan bir hesap sayfayı kullanamaz.
+
 ## Bakım
 
 | Komut | Ne yapar |
 | --- | --- |
-| `accounts` | Hesapları ve kapladıkları yeri listeler |
+| `accounts` | Hesapları, kullanıcı adlarını ve kapladıkları yeri listeler |
 | `disable HESAP` | Hesabı kilitler, verisini saklar; `enable` yeniden açar |
+| `admin HESAP` | Hesabın sayfada diğerlerini yönetmesini sağlar; `--off` bunu geri alır |
 | `delete HESAP --yes` | Hesabı ve verisini kalıcı olarak siler |
 | `backup KLASÖR` | Sunucu çalışırken yeni bir klasöre kopya yazar. `--replace` eski kopyanın yerine yazar |
 | `health` | Sunucu bağlantı kabul ediyorsa başarılı olur |

@@ -843,3 +843,24 @@ fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
 }
 
 mod transport;
+
+#[test]
+fn an_older_database_has_no_admin_until_one_is_named() -> Test {
+    let (dir, mut db) = database();
+    let owner = Client::new(&mut db)?;
+    let other = Client::new(&mut db)?;
+    assert!(db.accounts()?.iter().any(|account| account.is_admin));
+    // The one who is left need not be the one who runs the server.
+    db.delete(owner.a)?;
+    db.db.execute_batch(
+        "DROP TABLE computers; ALTER TABLE accounts DROP COLUMN admin;
+         ALTER TABLE accounts DROP COLUMN logins; PRAGMA user_version=3;",
+    )?;
+    drop(db);
+    let mut db = Relay::reopen(dir.path().join("sync.db"))?;
+    assert!(!db.accounts()?[0].is_admin);
+    other.login(&mut db, &other.owner)?;
+    db.set_admin(other.a, true)?;
+    assert!(db.accounts()?[0].is_admin);
+    Ok(())
+}

@@ -6,8 +6,8 @@
 one data directory. It runs on a VPS, a computer at home or a NAS, with or without a domain.
 
 Everything is encrypted on your computers before it is sent. The server cannot read host
-names, passwords or keys. It does see how many devices you have, their IP addresses, and when
-and how much they sync. The details are in [SYNC.md](SYNC.md).
+names, passwords or keys. It does see how many computers you have, what they are called, their IP
+addresses, and when and how much they sync. The details are in [SYNC.md](SYNC.md).
 
 One person needs one account, however many computers there are. In a team, everybody gets an
 account of their own.
@@ -153,12 +153,29 @@ let termirust suggest one, and keep it in a password manager.
 Without a password, a computer can also be added with **Connect with a code**. The code comes
 from **Add a computer** on a connected one. Compare the short code on both screens.
 
+## The page of the server
+
+Open the address of the server in a browser, such as `https://sync.example.org:8443`, and sign in
+with the same user name and password as in termirust. There you see your computers, when they last
+connected and how much space you use, and you can lock a computer. It then can no longer sync, but
+keeps what it has. To delete your hosts there too, remove it in the sync settings of termirust.
+
+The first account of the server is its admin. It also sees the other accounts, locks them and
+creates setup codes. `termirust-sync admin ACCOUNT` makes another account an admin, and `--off`
+takes that back. A server that already had accounts before this version has no admin until you run
+it; `termirust-sync accounts` shows the ID. Nobody can see hosts or passwords there.
+
+The password stays in the browser. But the page itself comes from the server: if somebody else
+controls it, do not enter your password there. Without a domain the browser warns, because it does
+not know the key of your server. An account without a password cannot use the page.
+
 ## Look after it
 
 | Command | What it does |
 | --- | --- |
-| `accounts` | Lists the accounts and how much space they take |
+| `accounts` | Lists the accounts, their user names and how much space they take |
 | `disable ACCOUNT` | Locks an account out and keeps its data; `enable` lets it in again |
+| `admin ACCOUNT` | Lets an account manage the others on the page; `--off` takes that back |
 | `delete ACCOUNT --yes` | Deletes an account and its data for good |
 | `backup DIRECTORY` | Writes a copy into a new directory while the server runs. `--replace` replaces an older one |
 | `health` | Succeeds if the server accepts connections |
