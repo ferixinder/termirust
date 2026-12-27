@@ -8,6 +8,7 @@ mod login;
 pub mod pairing;
 pub mod records;
 pub mod relay;
+pub mod signin;
 mod wire;
 
 #[cfg(test)]
@@ -26,7 +27,7 @@ pub const MAX_HEADER: usize = 8 * 1024;
 pub const MAX_BATCH: usize = 2 * 1024 * 1024;
 pub const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
 pub type Hash = [u8; 32];
-pub type Result<T> = std::result::Result<T, Error>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
