@@ -156,6 +156,9 @@ impl Relay {
             return Err(Error::Unavailable);
         }
         db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update_and_check(None, "journal_size_limit", 4 * 1024 * 1024, |r| {
+            r.get::<_, i64>(0)
+        })?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
             0 => {
