@@ -378,6 +378,11 @@ impl Session {
         }
     }
 
+    /// Whether a full-screen program such as an editor is open.
+    pub fn is_alternate(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    }
+
     /// The visible logical line up to the cursor, only when safe to check echo.
     pub fn prompt_prefix(&self) -> Option<String> {
         use alacritty_terminal::term::cell::Flags;

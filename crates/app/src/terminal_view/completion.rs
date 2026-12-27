@@ -62,12 +62,11 @@ impl Completion {
             self.reset();
             return;
         }
-        let Some(left) = session.prompt_prefix() else {
-            self.reset();
-            return;
-        };
+        // Shells hide the cursor for a moment while they draw the line, so a missing prefix is
+        // normal while typing fast. An empty one confirms nothing.
+        let left = session.prompt_prefix().unwrap_or_default();
         self.tracking = !matches!(bytes, b"\r" | b"\n" | b"\r\n");
-        if let Some(submitted) = self.line.input(bytes, &left, false) {
+        if let Some(submitted) = self.line.input(bytes, &left, session.is_alternate()) {
             store(cx)
                 .update(cx, |s, cx| s.history(Some((submitted, host)), cx))
                 .detach();
@@ -82,10 +81,12 @@ impl Completion {
         if !self.line.is_typed() {
             return None;
         }
-        let Some(left) = session.prompt_prefix() else {
+        if session.is_alternate() {
             self.reset();
             return None;
-        };
+        }
+        // The next redraw asks again.
+        let left = session.prompt_prefix()?;
         let (text, cursor) = self.line.confirmed(&left, false)?;
         (cursor == text.len()).then_some(text)
     }

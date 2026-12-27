@@ -22,10 +22,10 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
-        Self::configured(0, true)
+        Self::configured(0, Echo::On)
     }
 
-    pub fn configured(mosh_port: u16, echo: bool) -> Self {
+    pub fn configured(mosh_port: u16, echo: Echo) -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let public = key.public_key().to_openssh().expect("public key");
@@ -70,8 +70,16 @@ impl Server {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    On,
+    Off,
+    /// Hides the cursor from the first key until `stat` was typed, as shells do while drawing.
+    CursorHidden,
+}
+
 struct Handler {
-    echo: bool,
+    echo: Echo,
     mosh_port: u16,
     typed: Arc<Mutex<Vec<u8>>>,
     /// The same for this connection only.
@@ -164,11 +172,18 @@ impl server::Handler for Handler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if self.echo {
-            session.data(id, data.to_vec())?;
-        }
         self.typed.lock().expect("lock").extend(data);
         self.line.extend(data);
+        match self.echo {
+            Echo::On => session.data(id, data.to_vec())?,
+            Echo::Off => {}
+            Echo::CursorHidden => {
+                session.data(id, [b"\x1b[?25l", data].concat())?;
+                if self.line.ends_with(b"stat") {
+                    session.data(id, b"\x1b[?25h".to_vec())?;
+                }
+            }
+        }
         if self.line.ends_with(b"exit\r") {
             session.exit_status_request(id, 0)?;
             session.close(id)?;

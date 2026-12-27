@@ -23,7 +23,7 @@ use crate::editor::Item;
 use crate::files_view::FilesView;
 use crate::pane::Source;
 use crate::store::{State, data, store};
-use crate::tests::server::Server;
+use crate::tests::server::{Echo, Server};
 use crate::workspace::Workspace;
 use crate::{i18n, settings, shortcuts, store, theme, tunnels, workspace};
 
@@ -664,7 +664,7 @@ fn mosh_retries_the_locale_then_uses_udp(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("UDP");
     socket.set_nonblocking(true).expect("nonblocking");
-    let server = Server::configured(socket.local_addr().expect("port").port(), true);
+    let server = Server::configured(socket.local_addr().expect("port").port(), Echo::On);
     let window = open(cx);
     let id = known_host(&server, cx, |_| {});
     let mut host = cx.read(|cx| data(cx).host(id).expect("host").clone());
@@ -732,9 +732,24 @@ fn completion_inserts_without_submitting(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_briefly_hidden_cursor_does_not_stop_suggestions(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::CursorHidden);
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    for (index, key) in "git stat".char_indices() {
+        window.input(&key.to_string(), cx);
+        window.wait("echo", cx, |_| server.typed().len() > index);
+    }
+    window.wait_for("completion-menu", cx);
+}
+
+#[gpui_kit::test]
 fn unconfirmed_input_stays_out_of_suggestions_and_history(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let server = Server::configured(0, false);
+    let server = Server::configured(0, Echo::Off);
     let window = open(cx);
     let id = known_host(&server, cx, |_| {});
     window.connect(id, cx);
