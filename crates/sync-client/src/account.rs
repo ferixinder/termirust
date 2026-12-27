@@ -430,7 +430,7 @@ pub(crate) struct SignIns {
     /// The sign-in device that this computer made.
     pub mine: Option<Uuid>,
     /// The one of a password that is being set. It may be listed already.
-    pub draft: Option<StoredKeys>,
+    pub draft: Option<Uuid>,
 }
 
 impl SignIns {

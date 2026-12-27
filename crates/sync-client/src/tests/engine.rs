@@ -1,6 +1,7 @@
 //! Whole devices against the real relay over loopback.
 mod signin;
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,7 +123,11 @@ struct Trouble {
     /// How many reads the server allows until it wants a pause.
     reads: Option<usize>,
     pauses: u64,
+    /// What happens just before the next request whose path ends like this, one by one.
+    events: VecDeque<(&'static str, Event)>,
 }
+
+type Event = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
 struct Wire {
@@ -150,6 +155,13 @@ impl Transport for Wire {
     }
 
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
+        let event = {
+            let events = &mut self.trouble.lock().expect("lock").events;
+            events.pop_front_if(|(end, _)| is_at(&ask, end))
+        };
+        if let Some((_, event)) = event {
+            event();
+        }
         let mut trouble = self.trouble.lock().expect("lock");
         if trouble.block.is_some_and(|end| is_at(&ask, end)) {
             trouble.block = None;

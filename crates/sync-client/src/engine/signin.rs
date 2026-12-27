@@ -10,7 +10,7 @@ use termirust_vault::Writer;
 use uuid::Uuid;
 
 use super::{Change, Engine, Report, Run};
-use crate::account::{Account, SignIns, StoredKeys, Wishes};
+use crate::account::{Account, SignIns, Wishes};
 use crate::join::NewDeviceKeys;
 use crate::merge::outer;
 use crate::remote::Transport;
@@ -21,7 +21,7 @@ use crate::{Error, Result};
 /// set a password of its own.
 pub(super) fn foreign(writer: &Writer<'_>, account: &Account) -> Result<BTreeSet<Uuid>> {
     let signins = SignIns::load(writer)?;
-    let draft = signins.draft.map(|draft| draft.id());
+    let draft = signins.draft;
     let mut found: BTreeSet<Uuid> = account.signins().map(outer).collect();
     found.retain(|id| Some(*id) != signins.mine && Some(*id) != draft);
     Ok(found)
@@ -82,7 +82,7 @@ impl Run<'_> {
     pub(super) fn name_signin(&mut self) -> Result<()> {
         let signins = self.write(SignIns::load)?;
         let known = signins.current.map(|(_, id)| id);
-        let draft = signins.draft.map(|draft| draft.id());
+        let draft = signins.draft;
         let is_new = |id: Uuid| Some(id) != known && Some(id) != draft;
         let has_new = self.account.signins().map(outer).any(is_new);
         if has_new {
@@ -95,25 +95,28 @@ impl Run<'_> {
         self.account.signins().any(|signin| signin == id)
     }
 
-    /// Keeps the keys of the new sign-in device before the server hears of them.
-    fn draft_signin(&mut self, current: Option<Id>) -> Result<NewDeviceKeys> {
-        self.write(|w| {
-            let mut signins = SignIns::load(w)?;
-            let draft = signins.draft.take().map(|draft| draft.read()).transpose()?;
-            let roster = self.account.chain.roster().ok_or(Error::Off)?;
-            // The one that the server has belongs to a password that may have been another, and
-            // one that had to go never comes back.
-            let usable = draft.filter(|draft| {
-                Some(draft.id) != current && !roster.retired_ids.contains(&draft.id)
-            });
-            let device = match usable {
-                Some(device) => device,
-                None => NewDeviceKeys::signin()?,
+    /// Removes what an earlier try has left. Its password may have reached the server even when
+    /// that says otherwise, so its keys are never used again. The one that the server has stays
+    /// until the new password works.
+    fn drop_draft(&mut self, current: Option<Id>) -> Result<()> {
+        let is_left = self.write(|w| {
+            let draft = SignIns::load(w)?.draft;
+            let listed = self.account.signins().filter(|id| Some(*id) != current);
+            let Some(id) = listed.map(outer).find(|id| Some(*id) == draft) else {
+                return Ok(false);
             };
-            signins.draft = Some(StoredKeys::new(&device));
-            signins.save(w)?;
-            Ok(device)
-        })
+            let mut wishes = Wishes::load(w)?;
+            wishes.remove.insert(id);
+            wishes.save(w)?;
+            Ok(true)
+        })?;
+        if is_left {
+            self.sync()?;
+            if self.broken.is_some() {
+                return Err(Error::Paused);
+            }
+        }
+        Ok(())
     }
 
     fn set_password(&mut self, name: &UserName, password: &Password) -> Result<()> {
@@ -121,8 +124,15 @@ impl Run<'_> {
         if self.broken.is_some() {
             return Err(Error::Paused);
         }
+        // Before the new device is listed. See `keep_only`.
         let before = self.ask_signin()?.map(|(_, id)| id);
-        let device = self.draft_signin(before)?;
+        self.drop_draft(before)?;
+        let device = NewDeviceKeys::signin()?;
+        self.write(|w| {
+            let mut signins = SignIns::load(w)?;
+            signins.draft = Some(outer(device.id));
+            signins.save(w)
+        })?;
         let (id, bundle) = (device.id, device.keys()?.bundle());
         for _ in 0..3 {
             if self.lists(id) {
@@ -166,6 +176,7 @@ impl Run<'_> {
             record,
             locker: sealed,
         };
+        let old: Vec<Id> = self.account.signins().filter(|old| *old != id).collect();
         match self.remote.signin_set(&self.keys, &entry.encode()?) {
             Err(Error::Refused(409)) => {
                 self.pull_all()?;
@@ -180,47 +191,45 @@ impl Run<'_> {
         }
 
         // The server could have stored anything, so it has to work before the old one goes.
-        let (_, opened) = self.prove(name, password)?;
+        let (_, opened) = match self.prove(name, password) {
+            // Another computer has replaced it already.
+            Err(Error::WrongPassword) => return Err(Error::Busy { wait: 1 }),
+            result => result?,
+        };
         if opened.device != id || opened.genesis != self.account.genesis {
             return Err(Error::Rollback);
         }
-        self.keep_only(id)?;
-        // Another computer can have set a password in the meantime. Both may have removed what
-        // the other one did, so success is only what is still there now.
+        self.keep_only(id, &old)?;
+        // Another computer can have set a password in the meantime. Success is only what is
+        // still there now, alone.
         let now = self.ask_signin()?.map(|(_, id)| id);
-        if now != Some(id) || !self.lists(id) {
+        if now != Some(id) || self.account.signins().ne([id]) {
             return Err(Error::Busy { wait: 1 });
         }
         Ok(())
     }
 
-    /// The new password works, so every other one has to go. It is what the signed history
-    /// lists that counts, not what the server says.
-    fn keep_only(&mut self, id: Id) -> Result<()> {
-        for _ in 0..3 {
-            self.pull_all()?;
-            if !self.lists(id) {
-                return Err(Error::Busy { wait: 1 });
-            }
-            self.write(|w| {
-                let mut wishes = Wishes::load(w)?;
-                let others = self.account.signins().filter(|other| *other != id);
-                wishes.remove.extend(others.map(outer));
-                wishes.save(w)?;
-                let mut signins = SignIns::load(w)?;
-                signins.mine = Some(outer(id));
-                signins.draft = None;
-                signins.save(w)
-            })?;
-            self.sync()?;
-            if self.broken.is_some() {
-                return Err(Error::Paused);
-            }
-            if self.account.signins().all(|other| other == id) {
-                return Ok(());
-            }
+    /// The new password works, so the `old` ones have to go. It is what the signed history
+    /// listed before the server got the new one that counts, not what the server says.
+    ///
+    /// One that was listed later may be of another computer that is just replacing this
+    /// password. Without it, neither of the two would work. Those in `old` cannot be: whoever
+    /// made them asked for the entry before they were listed, and it is another one now.
+    fn keep_only(&mut self, id: Id, old: &[Id]) -> Result<()> {
+        self.write(|w| {
+            let mut wishes = Wishes::load(w)?;
+            wishes.remove.extend(old.iter().copied().map(outer));
+            wishes.save(w)?;
+            let mut signins = SignIns::load(w)?;
+            signins.mine = Some(outer(id));
+            signins.draft = None;
+            signins.save(w)
+        })?;
+        self.sync()?;
+        match self.broken.is_some() {
+            true => Err(Error::Paused),
+            false => Ok(()),
         }
-        Err(Error::Busy { wait: 5 })
     }
 
     fn prove(
