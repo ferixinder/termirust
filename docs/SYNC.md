@@ -232,7 +232,8 @@ devices do not learn of it.
   user can still share such a record.
 - Keeping a synced host here deletes it, its forwards and the hosts that connect through it from
   the account like any other deletion. What they used stays there, because the user did not
-  delete it. A change that others made at the same time is a conflict. If they started to use
+  delete it. Only a login that was entered directly on a kept host, which has no name and no other
+  user, goes with it. A change that others made at the same time is a conflict. If they started to use
   the record at the same time, it stays in the account, because they need it. If it was changed
   or deleted here since, that is a conflict, except for deleted groups. So nothing private goes
   out with it. Its forwards stay here, because nobody else needs them.

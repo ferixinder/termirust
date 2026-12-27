@@ -250,6 +250,16 @@ impl Links {
         for id in forwards.chain(kept.iter().copied()) {
             self.detach(id);
         }
+        // A login that was entered directly on a host belongs to it. Nobody would find it in
+        // the account, and this computer would lose it together with the account.
+        let others = locals.iter().filter(|(id, _)| !kept.contains(id));
+        let used: BTreeSet<Uuid> = others.flat_map(|(_, local)| local.uses()).collect();
+        let own = kept.iter().flat_map(|id| locals[id].uses());
+        for id in own.filter(|id| !used.contains(id)) {
+            if matches!(&locals.get(&id), Some(Local::Identity(it)) if it.label.is_empty()) {
+                self.detach(id);
+            }
+        }
         Ok(())
     }
 

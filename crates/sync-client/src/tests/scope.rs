@@ -535,3 +535,52 @@ fn a_private_forward_stays_when_its_host_comes_back() {
     b.sync(&mut account);
     assert_eq!(b.all::<Forward>().len(), 1);
 }
+
+#[test]
+fn a_login_entered_on_a_kept_host_stays_with_it() {
+    let mut account = Account::new(true);
+    let (mut a, mut b) = (Device::new(), Device::new());
+    let (own, both, listed) = (identity(""), identity(""), identity("listed"));
+    let with = |label: &str, login: &Identity| {
+        let mut host = host(label);
+        host.settings.identity = Some(login.id);
+        host
+    };
+    let only = with("only", &own);
+    let hosts = [&only, &with("one", &both), &with("two", &both)];
+    let listed_host = with("listed", &listed);
+    for login in [&own, &both, &listed] {
+        a.put(login);
+    }
+    for host in hosts.into_iter().chain([&listed_host]) {
+        a.put(host);
+    }
+    a.sync(&mut account);
+    b.sync(&mut account);
+    let kept = [&only, hosts[1], &listed_host].map(|host| host.id.uuid());
+    a.keep(&kept);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.labels(), ["two"]);
+    // The one of the host that is still synced, and the one that the user sees in a list.
+    let mut logins: Vec<_> = b.all::<Identity>().into_iter().map(|i| i.label).collect();
+    logins.sort();
+    assert_eq!(logins, ["", "listed"]);
+    // Here nothing changes, also when the account goes.
+    assert_eq!(a.all::<Identity>().len(), 3);
+    assert!(!a.links.ids.contains_key(&own.id.uuid()));
+
+    a.share(&[only.id.uuid()]);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.labels(), ["only", "two"]);
+    let hosts = b.all::<Host>();
+    let back = hosts.iter().find(|host| host.label == "only");
+    let login = back.and_then(|host| host.settings.identity);
+    let there = b.all::<Identity>();
+    assert!(
+        there
+            .iter()
+            .any(|it| Some(it.id) == login && it.password.is_some())
+    );
+}

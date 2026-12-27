@@ -370,7 +370,10 @@ impl SyncPage {
                 .disabled(state.busy || state.problem.is_some())
                 .on_click(move |_, _, cx| send(Command::Secrets(on), cx))
         });
+        // The password has its own place above, and is no computer.
+        let password = status.signin.as_ref().map(|signin| signin.device);
         let devices = status.devices.iter().enumerate();
+        let devices = devices.filter(|(_, device)| Some(device.id) != password);
         let devices = devices.map(|(index, device)| self.render_device(index, device, state, cx));
         let devices: Vec<_> = devices.collect();
         let conflicts = status.conflicts.iter().enumerate();
