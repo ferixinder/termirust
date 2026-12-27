@@ -289,13 +289,18 @@ password, and gets everything without another computer. The relay still cannot r
   3DH and Argon2id (64 MiB, 3 passes, 4 lanes) as fixed parameters. The relay cannot choose
   weaker ones. The password and anything that allows cheap guesses never leave the client.
   Context is `"termirust-sync sign-in" || u16(1)`, client identity the user name.
-- A user name is 3 to 32 characters of `a-z 0-9 . _ -`, folded to lower case before use,
-  unique on the relay. Normalize a password to NFC, 12 to 256 characters. Refuse the user name,
-  few different characters and a short list of common ones. The relay cannot check any of
-  this.
+- A user name is 3 to 32 bytes of `a-z 0-9 . _ -`. Fold ASCII capitals and refuse anything
+  else, on both sides. It is unique on the relay. A password is taken as typed, then NFC, then
+  UTF-8. Count Unicode scalar values after NFC: 12 to 256. Refuse it when, ignoring case, it
+  contains the user name, has fewer than five different characters, or is on the list that
+  ships with the client. Only the client can check any of this, and only when it is set.
 - The **sign-in device** S is a normal member of the roster that no computer is. Its two
-  secrets exist only in the locker. So the history rules, signatures and envelopes stay the
-  same, and 0.2 clients keep working. It takes one of the 16 places.
+  secrets exist only in the locker, and while it is made or used. So the history rules,
+  signatures and envelopes stay the same, and 0.2 clients keep working. It takes one of the 16
+  places.
+  It has no name record. 0.2 clients show its short ID, and removing it there turns the sign-in
+  off. Newer ones ask the relay which device it is, but still list, count and announce it like
+  any other: the relay could be lying about a stranger.
 - Locker `N || Seal'`, where the plaintext is `u16(1) || P || genesisHash || pin || D_S ||
   signing:32 || wrapping:32`, the pin is one that lists S, and the key is
   `HKDF(export_key, "termirust-sync locker" || u16(1) || B(name))`, XChaCha20-Poly1305 with a
@@ -304,16 +309,25 @@ password, and gets everything without another computer. The relay still cannot r
 **Setting it.** Any device in the roster can, because it could add a computer anyway. Say so
 in the app. On the first computer it follows the setup code.
 
-1. Generate S. Save its secrets with the pending request under local encryption. Add S with
-   action 1. Wait until the verified history lists it.
-2. Register with OPAQUE over the pinned, logged in connection, then upload name, D_S, the
-   record and the locker in one request. The relay requires D_S in the current roster and
-   replaces the entry of the account atomically. 409 when another account has the name.
-3. Sign in once with the typed password to prove that it works. Only then erase the
-   secrets of S here and remove the sign-in device from before with action 2.
+1. Sync. Require a free place in the roster and room for two epochs, or stop and keep what is
+   there. Save as pending under local encryption: the secrets of S, the entry's D_S from before
+   (zero when there is none), the name and the exact signed request. Then add S with action 1.
+2. Register with OPAQUE over the pinned, logged in connection. Upload the name, the D_S from
+   before, the new D_S, the record and the locker in one request. In one transaction the relay
+   requires the new D_S in the current roster, the entry to be the one from before and the name
+   to be free, and replaces the entry. Otherwise 409.
+3. Sign in once with the typed password, up to opening the locker, to prove that it works.
+4. Remove the S from before with action 2. Only when the verified history shows that, report
+   success and erase the pending state. Until then say that the old password may still work.
 
-After a failure go on with the saved S, or remove it. Changing the password always means
-a new S. Somebody who knew the old one and kept the locker cannot use it any more.
+The password itself is never saved. After a restart, an error or a lost answer look at the
+verified history and at the entry first. S not listed: send the same request if its pin is
+still the head, or else drop S and begin again. S listed, but not the entry: ask for the
+password again and go on at 2, or remove S. S is the entry: go on at 4. Another S is the entry:
+somebody else was faster, so remove only our own and say so. Never add an S again that has left.
+
+Changing the password always means a new S, so the old password and an old locker are worth
+nothing once the change is complete. Turning it off is action 2 for S and nothing else.
 
 **Signing in.**
 
@@ -327,40 +341,54 @@ a new S. Somebody who knew the old one and kept the locker cannot use it any mor
    guess offline, and no locker that opens.
 3. Close that connection. Connect to E with its pin or, when that is zero, with the normal
    check of certificates. The address must be the one that was typed, or the user confirms it.
-4. As S, log in, verify the history from the genesis hash through the pin of the locker and
-   open the snapshot. Save the keys of the new computer, then sign action 1 for it at the head.
-   On 409 verify again and repeat. After a lost answer go on with the saved keys.
-5. Enter as after pairing. Erase the secrets of S and all keys derived from the password.
+4. As S, log in and verify the history from the genesis hash through the pin of the locker. When
+   this vault has a newer pin of the same account, require that too. Show the warning about an
+   old vault from recovery, because the relay could hide what came after the pin. Save the
+   keys of the new computer and the exact request, then sign action 1 for it at the head. On
+   409 verify again and repeat with the same keys. After a lost answer look for them in the
+   verified history first. If S was removed, stop.
+5. Log in as the new computer, verify its own add and open its envelope and the snapshot. Only
+   now adopt the account, in the same transaction as after pairing. S never becomes the
+   account of the vault: nothing is linked, sent or cleaned up for it. Erase its secrets and
+   all keys derived from the password.
 
 Records that are already on the computer are kept and sent, as after pairing. All other
 computers announce the new one.
 
-**On the relay.** One table holds account, name, D_S, record and locker. It also keeps one OPAQUE
-server setup, which is part of backups. Without it every password has to be set again from a
-connected computer. Delete the entry in the same transaction in which S leaves the
-roster, also after recovery. Disable and delete cover it.
+**On the relay.** One table holds account, name, D_S, record and locker. The OPAQUE server setup
+is one row that is made once. Both are part of backups. Without the setup every password
+has to be set again from a connected computer. When S leaves the roster, by action 2 or 4, the
+same transaction deletes the entry, and the sessions of S end like all others. Disable keeps
+the entry but refuses it like an unknown name. Delete purges it.
 
 - An unknown or disabled name gets a well-formed answer from the same setup, the same status
-  and about the same time. Pending logins live in RAM for 60 seconds, at most 256, once only.
-- Per rolling minute allow 5 starts per IP and 10 per name. Per name count failed logins and
-  allow 100 a day. Others can use this up to keep a new computer out, but connected computers
-  do not notice, and pairing still works.
+  and about the same time. Finish answers every failure with the same 401.
+- Pending logins live in RAM for 60 seconds, work once and are bound to the entry as it was.
+  At finish read it again, and refuse when it has changed. Keep at most 256, 3 per IP. When full
+  answer 429, never drop another one.
+- Per rolling minute allow 5 starts per IP and 10 per name, and 5 registrations per account.
+  Failed logins per name: 100 in 24 hours, in a table of at most 4096 names that never drops a
+  live one. Use the existing limits for the number of requests, time and proxy addresses. All
+  are charged before any curve operation. Argon2id only ever runs on the client.
+- Bodies follow from the OPAQUE suite and are checked for the exact length: a name of at most
+  32 and a locker of at most 512 bytes. Everything else is 400.
+- Others can use up the limits of a name to keep a new computer out. Connected computers do not
+  notice, and pairing still works.
 
 | Method and path | Request → response |
 | --- | --- |
 | POST /signin | B(name) \|\| B(KE1) → login:16 \|\| B(KE2) |
 | POST /signin/{login} | B(KE3) → B(E) \|\| B(locker) \|\| tag, or 401 |
 | POST a/signin/start | B(name) \|\| B(request) → B(response) |
-| POST a/signin | B(name) \|\| D_S \|\| B(record) \|\| B(locker) → 204 |
+| POST a/signin | B(name) \|\| D_before \|\| D_S \|\| B(record) \|\| B(locker) → 204, also on retry |
 | GET a/signin | → B(name) \|\| D_S, 404 when it is not set |
-| DELETE a/signin | → 204 |
 
 **What it costs.** Whoever takes the relay's database can guess the password offline at the
 price of Argon2id and, when it is found, read everything. A long password is the only protection
 from that, and the app says so. Whoever learns the password can read everything and add
-computers until it is changed. Removing a computer does not change the password: ask about it
-in the same dialog. Until the head is reached the relay can hide what happened after the
-locker's pin, for example a removed computer. The forgotten password can be set again on any
+computers until the change is complete. Removing a computer does not change the password: ask
+about it in the same dialog. A first sign-in cannot tell whether the relay hides what happened
+after the locker's pin, for example a removal. A forgotten password can be set again on any
 connected computer. Without one only the recovery code helps.
 
 ### Relay API
@@ -396,7 +424,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   check against current roster or R. Issue random 15-minute bearer, store H(token)
   with account, D, m and expiry, client RAM only. Reauthorize on every request and
   inside write transactions. Recovery may read history and blobs and submit action 4
-  only. Require session signer = object author. No password verifier on server.
+  only. Require session signer = object author. The only password verifier is the OPAQUE
+  record of the [sign-in](#sign-in-with-a-password).
 - Inside one SQLite immediate transaction check authentication, framing and blob hash.
   Look up (A,H(T)) or (A,H(M)) **before comparing heads**. For identical previously
   verified signed bytes return the stored pin, even after compaction, to an authorized
@@ -427,8 +456,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   work on overflow and show the limit. Limit control bodies to 2 KiB except object
   uploads (sum of component caps plus framing). Stream with byte and time limits.
 - Local-disk SQLite, WAL, synchronous FULL. Index (account,epoch,sequence), signed
-  ID and blob digest. Store only public headers, opaque blobs, token hashes and
-  temporary auth/pair state. Per account allow 32 MiB journal blobs, 128 MiB signed
+  ID and blob digest. Store only public headers, opaque blobs, token hashes, the entries and
+  setup of the sign-in and temporary auth/pair state. Per account allow 32 MiB journal blobs, 128 MiB signed
   history, 16 MiB snapshot and reserve another 16 MiB plus one M for rotation.
   Keep the last 64 KiB of signed history for actions 2 and 4, so a full history never
   blocks removing a device or recovery.
@@ -477,6 +506,9 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 Lock patched releases without defaults. Check providers, advisories and licenses.
 Use the crypto versions already in Cargo.lock. Do not add a second major version.
 
+- [opaque-ke](https://docs.rs/crate/opaque-ke/4.0.1) 4.0 (MIT OR Apache-2.0, ristretto255, argon2) for
+  the sign-in. It brings older majors of the crypto crates. Keep it behind one module and
+  move on when 5.0 is released. CI checks its advisories.
 - MIT: axum 0.8 (http1, tokio), tokio 1 (rt-multi-thread, net, time, sync, macros),
   rusqlite (bundled SQLite, public domain). [tokio-rustls](https://docs.rs/crate/tokio-rustls/latest/features) 0.26 (MIT OR Apache-2.0, ring).
 - [rustls](https://docs.rs/crate/rustls/0.23.35/features) 0.23 (Apache-2.0 OR ISC OR MIT,
