@@ -3,6 +3,7 @@
 //! A [`State`] is only ever valid as a whole. Applying a batch gives a new one or an error,
 //! never a part of the batch.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
@@ -58,6 +59,9 @@ impl Row {
         let id = Id::new(input.array()?)?;
         let kind = Kind::from_byte(input.array::<1>()?[0])?;
         let revision = input.counter()?;
+        if revision == 0 {
+            return Err(Error::Unusable);
+        }
         let op = input.array::<1>()?[0];
         let data = input.bytes(MAX_VALUE)?;
         let value = match op {
@@ -67,7 +71,7 @@ impl Row {
             DELETE => return Err(Error::Unusable),
             _ => return Err(Error::Newer),
         };
-        if revision == 0 || value.as_ref().is_some_and(|value| value.id() != id) {
+        if value.as_ref().is_some_and(|value| value.id() != id) {
             return Err(Error::Unusable);
         }
         let bytes = rest.take(rest.remaining() - input.remaining())?;
@@ -190,7 +194,8 @@ fn content<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
 #[derive(Clone, PartialEq, Eq)]
 pub struct State {
     secrets: bool,
-    rows: BTreeMap<Id, Row>,
+    /// Shared with the states before and after, which differ in few rows.
+    rows: BTreeMap<Id, Arc<Row>>,
 }
 
 impl State {
@@ -216,7 +221,7 @@ impl State {
                 if rows.last_key_value().is_some_and(|(last, _)| *last >= id) {
                     return Err(Error::Unusable);
                 }
-                rows.insert(id, row);
+                rows.insert(id, Arc::new(row));
             }
             input.finish()?;
             Self { secrets, rows }.checked()
@@ -242,16 +247,16 @@ impl State {
     }
 
     pub fn row(&self, id: Id) -> Option<&Row> {
-        self.rows.get(&id)
+        self.rows.get(&id).map(AsRef::as_ref)
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (Id, &Row)> {
-        self.rows.iter().map(|(id, row)| (*id, row))
+        self.rows.iter().map(|(id, row)| (*id, row.as_ref()))
     }
 
     /// The next revision of a record, `None` to delete it. Tombstones cannot be edited.
     pub fn edit(&self, id: Id, value: Option<Value>) -> Result<Edit> {
-        let old = self.rows.get(&id);
+        let old = self.row(id);
         let kind = match (old, &value) {
             (Some(Row { value: None, .. }), _) | (None, None) => return Err(Error::Forbidden),
             (Some(old), Some(value)) if old.kind != value.kind() => return Err(Error::Forbidden),
@@ -287,7 +292,7 @@ impl State {
             {
                 return Err(Error::Unusable);
             }
-            next.rows.insert(edit.id, edit.row);
+            next.rows.insert(edit.id, Arc::new(edit.row));
         }
         next.checked()
     }
@@ -296,7 +301,7 @@ impl State {
         if self.rows.len() > MAX_ROWS || self.size() > max_plaintext(MAX_SNAPSHOT) {
             return Err(Error::Unusable);
         }
-        for value in self.rows.values().filter_map(Row::value) {
+        for value in self.rows.values().filter_map(|row| row.value()) {
             let resolves = |(kind, id)| {
                 let row = self.rows.get(&id);
                 row.is_some_and(|row| row.kind == kind && row.value.is_some())
@@ -323,7 +328,7 @@ impl State {
                 if !path.insert(id) {
                     return Err(Error::Unusable);
                 }
-                next = match self.rows.get(&id).and_then(Row::value) {
+                next = match self.row(id).and_then(Row::value) {
                     Some(Value::Group(group)) => group.parent.map(|parent| parent.0),
                     _ => None,
                 };
@@ -349,7 +354,7 @@ impl State {
                     if row.revision == MAX_COUNTER {
                         return Err(Error::Framing);
                     }
-                    *row = Row::new(*id, row.kind, row.revision + 1, Some(value))?;
+                    *row = Arc::new(Row::new(*id, row.kind, row.revision + 1, Some(value))?);
                 }
             }
         }
@@ -364,7 +369,7 @@ impl State {
             Action::Create => false,
             Action::ChangePreference => self.with_secrets(next.secrets).is_ok_and(|expected| {
                 // Only a row that lost a secret was written again, maybe with other spacing.
-                let same = |((id, a), b): ((&Id, &Row), &Row)| {
+                let same = |((id, a), b): ((&Id, &Arc<Row>), &Arc<Row>)| {
                     a.bytes == b.bytes
                         || (self.rows.get(id).is_some_and(|old| old != a)
                             && a.kind == b.kind

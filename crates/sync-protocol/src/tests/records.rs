@@ -437,6 +437,20 @@ fn escapes_stand_for_their_characters() -> Result<()> {
     // Written again, others read the same.
     let again = put(&State::empty(true), [Value::Snippet(snippet.clone())])?;
     assert!(again.row(id(7)).and_then(Row::value) == state.row(id(7)).and_then(Row::value));
+
+    let last = read_snippet(&SNIPPET.replace("echo", r"\udbff\udfff"))?;
+    assert!(last.row(id(7)).is_some());
+    for bad in [
+        r"\ud83d",
+        r"\ude00",
+        r"\ud83dx",
+        r"\ud83d\n",
+        r"\ud83d\u0041",
+        r"\ud83d\ud83d",
+        r"\u+123",
+    ] {
+        fails(read_snippet(&SNIPPET.replace("echo", bad)), Error::Unusable);
+    }
     Ok(())
 }
 
@@ -623,7 +637,6 @@ fn trusted_host_keys_have_one_form() {
             false,
             vec![b"ssh-ed25519", &[1; 32], b"ssh-ed25519", &[1; 32]],
         ),
-        (false, vec![b"ssh-\ned25519", &[1; 32]]),
         (true, vec![b"ssh-rsa", &[1, 0, 1], &[0, 0x80, 1]]),
         (false, vec![b"ssh-rsa", &[1, 0, 1], &[0x80, 1]]),
         (false, vec![b"ssh-rsa", &[1, 0, 1], &[0, 0x7f, 1]]),
@@ -637,6 +650,13 @@ fn trusted_host_keys_have_one_form() {
         assert_eq!(add("a", 22, &encoded(&parts)), good, "{parts:?}");
     }
 
+    // No version can know a name like this one.
+    let value = known("a", 22, &encoded(&[b"ssh-\nmldsa-65", &[1; 32]]));
+    let value = value.encode().expect("text");
+    fails(
+        State::decode(&snapshot(&[row(9, 5, 1, 1, &value)])),
+        Error::Unusable,
+    );
     // A newer version can know this one.
     let value = known("a", 22, &encoded(&[b"ssh-mldsa-65", &[1; 32]]));
     let value = value.encode().expect("text");
