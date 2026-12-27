@@ -8532,6 +8532,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-sync-server"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "termirust-sync-protocol",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "termirust-terminal"
 version = "0.1.0"
 dependencies = [
