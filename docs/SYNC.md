@@ -51,16 +51,17 @@ guesses. No remote wipe or forward secrecy.
 - Quoted literals are ASCII without terminators. `C(t) = P || B(t)`.
   `H` = SHA-256. `Sign(t,x)` = 64-byte Ed25519 signature on `C(t) || x`.
   Construct every signed input locally. For **every** signature, client and relay use
-  [verify_strict](https://docs.rs/ed25519-dalek/2.2.0/ed25519_dalek/struct.VerifyingKey.html#method.verify_strict),
+  [verify_strict](https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.VerifyingKey.html#method.verify_strict),
   reject weak keys at registration and never use permissive or batch verification.
 - `K(s,t,x)` = [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869), IKM s,
   salt H(P), info C(t) || x, output 32 bytes. All protocol derivations and signatures
   bind version and instance. Keep existing local password derivation independent.
 - Device bundle `D || Ed25519 public || X25519 public`. One signing seed per device,
   one independent wrapping secret. Never use SSH keys. Recovery bundle R uses zero D
-  and keys from `K(seed,"recover-sign",empty)` as Ed25519 seed and
-  `K(seed,"recover-box",empty)` as X25519 private input. Reject noncanonical
-  curve encodings and all-zero DH results. Never upload seed or private keys.
+  and keys from `K(seed,"recover-sign",empty)` as Ed25519 seed and RFC 9180
+  `DeriveKeyPair(K(seed,"recover-box",empty))` for X25519 (never a raw scalar).
+  `empty` is zero bytes. Reject noncanonical curve encodings and all-zero DH results. Never
+  upload seed or private keys.
 
 ### Epochs, snapshots and batches
 
@@ -100,7 +101,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   Build an empty genesis. The recovery code is `P || E || H(M_genesis) || seed`.
   Check readback before upload. Persist the pending genesis and device secrets under
   local encryption. Erase seed and derived secrets. Consume token and insert genesis
-  atomically. On a lost reply log in and verify the saved genesis before retrying.
+  atomically. On a lost reply log in and verify the saved genesis. If login gives
+  401, resend the identical request while the token is valid, then need a new code.
 - A pairing mailbox lasts five minutes. The trusted device first syncs. It chooses
   random slot q:16 and secret nonce n:32. Freeze `X = q || E || genesisHash || pin ||
   trustedBundle || n`. Post commitment `c = H(C("commit") || X)`. Transfer
@@ -108,13 +110,17 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 - The new device fixes one c **before** sending `W = q || c || newBundle || random:32`,
   `B2 = W || Sign("join",W)` under its new key. The trusted device accepts exactly
   one valid B2 for q,c **before** revealing `X || Sign("open",X || B2)`.
-  The newcomer checks q, E, c, both bundles and the opening signature. Both display the
+  The newcomer checks q, E, c and trustedBundle, then verifies the opening signature
+  with the Ed25519 key in X.trustedBundle over its **own saved B2**, never a B2 returned
+  by the relay. Both display the
   first three bytes of `H(C("compare") || X || B2)` as six hex digits with leading zeros.
   Lock one transcript per side. The hidden nonce prevents adaptive key selection.
 - Require an explicit match on both screens. The trusted user confirms seeing the
-  digits on the intended computer before any envelope is sent. On mismatch, timeout,
+  digits on the intended computer before any envelope is sent. The newcomer stores no
+  anchor and polls no login before its own confirmation. On mismatch, timeout,
   lock, restart or changed cut, discard the attempt. Never retry automatically.
-  Limit each client to three starts per ten minutes. One guess has chance 1 in 2^24.
+  Both clients enforce three starts per ten minutes themselves, across restarts. One guess
+  has chance 1 in 2^24.
   The trusted device signs action 1 at that pin. New device polls login, verifies
   history from the compared genesis through the exact pin and trusted bundle, then
   requires that signer's immediate add of its exact bundle. Persist this anchor.
@@ -138,24 +144,34 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   Turning off creates a rotated snapshot with Identity.password, Proxy.password,
   SshKey.private and passphrase set to JSON null everywhere (wire exception for
   private). Increment affected revisions once. Require these nulls while off.
-  Preserve local secrets separately, quarantine pending secret edits and mark missing
-  credentials unavailable. Never attach a private key to changed public material.
+  Keep local secrets in a separate overlay and mark missing credentials unavailable.
+  While off, new and edited rows go out with these fields null, so references still
+  resolve and other fields sync. Drop an overlay value from use, and ask again, when a
+  remote edit changes what it was meant for: public material for a private key or
+  passphrase, username for an identity password, kind, address, port, command or
+  username for a proxy password.
   Old copies, offline clients and backups may retain secrets. Rotate if exposed.
   Turning on preserves rows then offers local secrets as ordinary edits from the
   initiating device. Other devices never auto-publish previously excluded values.
 - Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
   Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
   row, no duplicate names, floats, BOM or trailing data. Hash original bytes.
+  Integers match `0|-?[1-9][0-9]*` and the field's range. Every object, array and
+  scalar counts as one node, names do not.
   Kinds 1–8 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward and Snippet.
   Exclude Serial hosts and require settings.log_sessions = null (local overlay).
   Never sync session logs or their keys, command history, device settings, serial
   ports or hardware handles by default. No v1 wire kind for local-only data.
-- Inspect raw keys recursively before typed decoding. Unknown fields, kinds, enum
-  variants or versions pause sync before that object. Preserve received bytes within
-  limits, the old pin and pending work. Require upgrade before rewriting or compacting.
-  Do not rely on Serde ignoring fields. Except for action 5, copy accepted rows byte for byte.
+- Decode with separate wire types in the sync crate, `deny_unknown_fields` and no
+  defaults, after one streaming pass for duplicate names, floats and limits. Never
+  decode wire data into the vault model directly. Unknown fields, kinds, enum variants
+  or versions pause sync before that object. Preserve received bytes within limits,
+  the old pin and pending work. Require upgrade before rewriting or compacting. Except for
+  action 5, copy accepted rows byte for byte.
 - Map (I,A,V,UUID) to local IDs and translate references both ways. No implicit link to
-  a private row. In [store.rs](../crates/vault/src/store.rs) add encrypted sync state
+  a private row. A tombstone ends its mapping. A local record without a live mapping,
+  such as one restored from a backup or imported again, gets a fresh wire UUID. In
+  [store.rs](../crates/vault/src/store.rs) add encrypted sync state
   for mappings, credentials, pins, accepted wire rows, overlays, conflicts and outbox.
   Use [vault AEAD](../crates/vault/src/crypto.rs) with distinct AAD (C("local"),
   local vault ID, table tag, row ID and local revision). Rewrap on set_password in
@@ -164,7 +180,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   data requiring explicit export. On lock cancel I/O and clear sessions and plaintext.
 - Apply verified personal edits without approval. Never run commands, connect or
   start a listener on arrival. Keep KnownHost claims separate from local trust.
-  Compare normalized endpoint and port, parsed algorithm and key bytes. Coalesce
+  On the wire address is lowercase A-label DNS or a canonical IP without brackets, no
+  patterns or hashes, and key is exactly `algorithm SP canonical-base64`, one key, with
+  the inner algorithm equal. Compare endpoint, port, algorithm and key bytes. Coalesce
   identical claims. New or differing keys including another algorithm require local
   fingerprint verification before trust. Never replace or delete a local pin remotely.
   Stop an actual host-key mismatch even if another computer accepted it.
@@ -189,8 +207,21 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    Otherwise preserve both versions, including delete versus edit. Let the user
    choose, edit or save a copy. Recheck against the latest base before submission.
    Never discard newer local work when clearing an earlier submission. Commit
-   accepted state, pin, conflicts and outbox together. For invalid remote data,
-   missing links or rollback, stop at the last good pin and keep evidence and edits.
+   accepted state, pin, conflicts and outbox together. For bad signatures, hashes,
+   links, actions or rollback, stop at the last good pin and keep evidence and edits.
+   - **Rejected content.** The relay cannot check encrypted data, so a stolen device or
+     faulty client can sign a valid header over unusable content: a failed envelope, tag,
+     padding, JSON, limit, base or graph check, or a secret while off. Never apply it
+     in part. Keep the last valid state, keep verifying headers to the head, apply no
+     later batch of that epoch and send no batches. Name the author and position.
+   - Offer to remove that device (action 2), or to continue without the change (action 3)
+     if the author is this user's own faulty client. Commit at the exact server head
+     with the last valid state, unchanged secrets flag and fresh S. Neither needs the
+     rejected content. Keep it locally as evidence and show skipped edits as conflicts
+     where they can be read. If the author removed this device first, only another
+     listed device or the recovery code can act.
+   - An unknown field or version pauses first. If the newest app still cannot read it,
+     offer the same repair after an explicit warning that newer data will be dropped.
 5. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
    after verifying the signed ID in history. On 409 pull, check inclusion, reconcile
    and rebuild with new randomness. Treat proposed envelopes as disclosed even if
@@ -200,8 +231,12 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    overlays. All epoch changes atomically install M and Z at the exact cut, invalidate
    sessions and retire earlier blobs. Keep every M and T indexed for proofs and retry.
    No device acknowledgments. Offline clients verify the signed path and resume from
-   the latest snapshot. Compare rows at a fully known cut. Across pruned data clients
-   trust the authorized checkpoint signer for contents. Review pending work normally.
+   the latest snapshot. At a fully known cut require byte-identical rows. For action 5
+   from 1 to 0 instead require exactly the null fields and one revision step on affected
+   rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
+   the last valid state. A signed snapshot that differs is rejected content of its
+   signer. Across pruned data clients trust the authorized checkpoint signer for contents.
+   Review pending work normally.
 7. Offer independent pin export and comparison. For unequal heights verify ancestry.
    Conflicting accepted paths require manual comparison and import into a new vault.
    Two racing proposals alone prove nothing. A withheld tail or isolated fork can
@@ -232,7 +267,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 
 - Public exceptions are enrollment, challenge, session, GET commitment, POST reply
   and GET opening. Require mailbox owner for other pair operations. One write per
-  slot, validate fields, keys and signatures. Expire on epoch change or timeout.
+  slot, validate fields, keys and signatures. Expire on any head change or timeout and
+  answer 410 from then on, so the newcomer stops at once.
   Poll at 5 s. Retry pending join login until expiry despite 401.
 - Bind h to P, configured E, D and current m, consume once within 60 s even on failure. At login
   check against current roster or R. Issue random 15-minute bearer, store H(token)
@@ -247,9 +283,13 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   forward. A retired blob during a read requires fetching a fresh target from the pin.
 - Empty errors: 400 invalid framing/version, 401 invalid credentials or challenge,
   403 forbidden role, 404 absent or pending, 409 stale cut, occupied slot or unknown
-  ancestry, 410 retired blob, 413 too large, 422 invalid signed object, 429 throttled
+  ancestry, 410 retired blob or pairing slot, 413 too large, 422 invalid signed object, 429
+  throttled
   (Retry-After seconds), 507 quota, 503 transient. Hide account existence before
-  authentication. Outside pairing, on 401 reauthenticate once, then pause and show possible removal.
+  authentication: challenge returns random bytes for any well-formed A and D and
+  stores them only for a listed device or R. Every failed session gives the same 401
+  after the same signature check. Unlisted A gives 404 like a missing slot. Outside pairing,
+  on 401 reauthenticate once, then pause and show possible removal.
 
 ### Bounds and deployment
 
@@ -277,14 +317,20 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   x86_64 and arm64. Configure data directory, advertised origin, bind (loopback
   by default) and TLS mode. Support VPS, home computer, NAS, LAN and VPN.
   Require [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446), no early data.
-  1. Existing reverse proxy handles certificates including ACME. Allow plain HTTP
+  1. Existing reverse proxy handles certificates including ACME. The relay cannot see
+     its TLS, so shipped proxy examples and docs set TLS 1.3 only and early data off,
+     and the client itself refuses anything below 1.3. Allow plain HTTP
      only on its loopback or private socket hop. Trust only configured proxy headers.
   2. Serve supplied certificate chain and key with rustls. In both modes verify
      hostname and chain against WebPKI roots or an explicit private CA.
   3. Without a domain (default), generate a self-signed P-256 certificate for the
      advertised DNS/IP SAN. Pin H(leaf DER SubjectPublicKeyInfo) from the setup code.
-     Require that pin, use the matched leaf as scoped trust anchor and check SAN,
-     validity and TLS signature. No fallback. Renew before expiry with the same key.
+     The key persists in the data directory (owner-only) and in backups. The client
+     uses a rustls `ServerCertVerifier` limited to this origin: exactly one certificate,
+     `subject_public_key_info()` hash equal to the pin, SAN match, and the TLS 1.3
+     handshake signature checked by the provider. Build no CA path and add no trust
+     anchor. Ignore dates: the pin decides trust and a wrong clock must not lock users
+     out. No fallback to WebPKI and no pin for modes 1 and 2.
 - On address change reissue for the new SAN. Import fresh `u16(1) || I || E` from
   the admin CLI over a trusted channel on each device, also for key replacement or
   stale recovery codes. Confirm changes independently. Keep I, P and history pins.
@@ -299,20 +345,22 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 ### Rust dependencies and delivery
 
 Lock patched releases without defaults. Check providers, advisories and licenses.
+Use the crypto versions already in Cargo.lock. Do not add a second major version.
 
 - MIT: axum 0.8 (http1, tokio), tokio 1 (rt-multi-thread, net, time, sync, macros),
   rusqlite (bundled SQLite, public domain). [tokio-rustls](https://docs.rs/crate/tokio-rustls/latest/features) 0.26 (MIT OR Apache-2.0, ring).
 - [rustls](https://docs.rs/crate/rustls/0.23.35/features) 0.23 (Apache-2.0 OR ISC OR MIT,
   std, ring). Install ring explicitly (0.17, ISC-style and bundled notices).
   [reqwest](https://docs.rs/crate/reqwest/0.12.24/features) 0.12 (MIT OR Apache-2.0,
-  `default-features = false`, rustls-tls-webpki-roots-no-provider, stream).
+  `default-features = false`, rustls-tls-webpki-roots-no-provider, stream). Pass our own
+  rustls config. Recheck if 0.13 can do this without the platform verifier.
 - [rustls-webpki](https://docs.rs/crate/rustls-webpki/latest/features) 0.103 (ISC, std, ring).
-  ed25519-dalek 2.2 (BSD-3-Clause, std, zeroize). MIT OR Apache-2.0 for
+  ed25519-dalek 3.0 (BSD-3-Clause, zeroize). MIT OR Apache-2.0 for
   [rcgen](https://docs.rs/crate/rcgen/latest/features) 0.14 (ring, crypto),
-  [hpke](https://docs.rs/crate/hpke/0.13.0/features) 0.13 (alloc, x25519),
-  hkdf 0.12 and sha2 0.10 (no features), base64 0.22 (alloc), serde_json 1 (std).
+  [hpke](https://docs.rs/crate/hpke/0.15.3/features) 0.15 (alloc, x25519, chacha),
+  hkdf 0.13 and sha2 0.11 (no features), base64 0.22 (alloc), serde_json 1 (std).
   Reuse vault getrandom, zeroize and chacha20poly1305 (alloc, zeroize). Supply an
-  OS-seeded rand_core 0.9 CryptoRng (MIT OR Apache-2.0, os_rng) to HPKE. Require independent review.
+  OS-backed rand_core 0.10 CryptoRng (MIT OR Apache-2.0) to HPKE. Require independent review.
 
 ### Parallel work packages
 
@@ -325,6 +373,7 @@ Lock patched releases without defaults. Check providers, advisories and licenses
 4. Vault adapter. Test password changes, lock mid-sync, crash recovery, unknown fields,
    offline delete/edit, dangling references, inherited cycles and snapshot overflow.
 5. Client worker and hostile relay. Drop, reorder, splice, replay and fork pages.
+   Sign garbage batches, envelopes and snapshots from a listed device, then remove it.
    Hide removals, compare pins, rejoin after pruning and verify stale writers stay isolated.
 6. UI. Verify no traffic while disabled, device alerts, both conflict choices,
    secret opt-out with offline edits, host-key mismatch and no execution on arrival.
