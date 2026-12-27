@@ -8768,7 +8768,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "base64 0.22.1",
+ "base64 0.23.1",
  "embed-resource",
  "futures-lite",
  "gethostname",
@@ -8848,7 +8848,7 @@ dependencies = [
 name = "termirust-import"
 version = "0.3.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "crypto_secretbox",
  "parking_lot",
  "snap",
@@ -8866,7 +8866,7 @@ version = "0.3.0"
 dependencies = [
  "aes",
  "async-channel",
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "getrandom 0.4.4",
  "ocb3",
@@ -8883,7 +8883,7 @@ name = "termirust-ssh"
 version = "0.3.0"
 dependencies = [
  "async-channel",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "hmac",
  "rand 0.10.5",
@@ -8900,7 +8900,7 @@ dependencies = [
 name = "termirust-sync-client"
 version = "0.3.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "rcgen",
  "reqwest",
  "rustls",
@@ -8924,7 +8924,7 @@ name = "termirust-sync-protocol"
 version = "0.3.0"
 dependencies = [
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chacha20poly1305",
  "curve25519-dalek",
  "ed25519-dalek",
@@ -8951,7 +8951,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "hyper",
  "hyper-util",
  "rcgen",
@@ -8991,7 +8991,7 @@ version = "0.3.0"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chacha20poly1305",
  "getrandom 0.4.4",
  "keyring-core",

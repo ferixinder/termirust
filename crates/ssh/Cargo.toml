@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 termirust-terminal.workspace = true
 async-channel.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 hmac = "0.13"
 russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-3des", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa"] }

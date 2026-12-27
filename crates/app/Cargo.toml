@@ -42,7 +42,7 @@ zeroize.workspace = true
 embed-resource = "3"
 
 [dev-dependencies]
-base64 = "0.22"
+base64 = "0.23"
 gpui-kit = { workspace = true, features = ["test-support"] }
 rand = "0.10"
 russh = { version = "0.67.1", default-features = false, features = ["ring"] }
