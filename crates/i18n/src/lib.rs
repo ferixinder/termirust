@@ -176,6 +176,7 @@ messages! {
     SyncErrorBusy => "sync-error-busy",
     SyncErrorFull => "sync-error-full",
     SyncErrorRemoved => "sync-error-removed",
+    SyncErrorLeft => "sync-error-left",
     SyncErrorRollback => "sync-error-rollback",
     SyncErrorCode => "sync-error-code",
     SyncErrorExpired => "sync-error-expired",

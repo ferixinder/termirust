@@ -29,6 +29,37 @@ impl Login {
         })
     }
 
+    /// Asks how the history went on after `head`, for a device that is not let in any more.
+    /// The place of the challenge is taken by `head`.
+    pub fn sign_leave(
+        context: Context,
+        endpoint: &Endpoint,
+        keys: &Keys,
+        head: Hash,
+    ) -> Result<Self> {
+        let bytes = payload(endpoint, keys.bundle(), head)?;
+        Ok(Self {
+            device: keys.bundle().id(),
+            challenge: head,
+            signature: keys.sign(context, "leave", &bytes)?,
+        })
+    }
+
+    /// `bundle` is the one that was listed at the head it asks about.
+    pub fn verify_leave(
+        &self,
+        context: Context,
+        endpoint: &Endpoint,
+        bundle: Bundle,
+    ) -> Result<()> {
+        let bytes = payload(endpoint, bundle, self.challenge)?;
+        bundle.verify(context, "leave", &bytes, &self.signature)?;
+        if self.device != bundle.id() {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     pub fn device(&self) -> Option<Id> {
         self.device
     }

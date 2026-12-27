@@ -226,6 +226,53 @@ fn pair_remove_and_recover() -> Test {
     Ok(())
 }
 
+#[test]
+fn removed_devices_get_the_way_to_their_removal_and_nobody_else_does() -> Test {
+    let (_dir, mut db) = database();
+    let mut c = Client::new(&mut db)?;
+    let (a, second) = (c.a, device()?);
+    let owner = c.login(&mut db, &c.owner)?;
+    let add = c.epoch(Action::Add, vec![c.owner.bundle(), second.bundle()])?;
+    let head = c.advance(&mut db, &owner, &add)?.head;
+    let endpoint = db.config()?.endpoint;
+    let ctx = c.chain.context();
+    let ask = |keys: &Keys, head| Login::sign_leave(ctx, &endpoint, keys, head).map(|l| l.encode());
+
+    // Still on the list.
+    assert_eq!(db.removal(a, &ask(&second, head)?), Err(Error::Conflict));
+    let owner = c.login(&mut db, &c.owner)?;
+    let remove = c.epoch(Action::Remove, vec![c.owner.bundle()])?;
+    c.advance(&mut db, &owner, &remove)?;
+    let owner = c.login(&mut db, &c.owner)?;
+    let batch = c.batch()?;
+    db.batches(a, &owner, &upload(&batch).encode_batch()?, 2)?;
+
+    // Only up to the removal.
+    let page = db.removal(a, &ask(&second, head)?)?;
+    assert_eq!(
+        relay::decode_after(&page)?,
+        [Object::Manifest(&remove.header)]
+    );
+
+    let refused = Err(Error::Unauthorized);
+    // From before it was there, from nowhere, and in another account.
+    assert_eq!(db.removal(a, &ask(&second, c.genesis.head)?), refused);
+    assert_eq!(db.removal(a, &ask(&second, [9; 32])?), refused);
+    assert_eq!(db.removal(Id::generate()?, &ask(&second, head)?), refused);
+    // Another key, the recovery code, a login, and a broken request.
+    assert_eq!(db.removal(a, &ask(&device()?, head)?), refused);
+    assert_eq!(db.removal(a, &ask(&c.recovery, head)?), refused);
+    let login = Login::sign(ctx, &endpoint, &second, head)?.encode();
+    assert_eq!(db.removal(a, &login), refused);
+    let mut proof = ask(&second, head)?;
+    proof[111] ^= 1;
+    assert_eq!(db.removal(a, &proof), refused);
+    assert_eq!(db.removal(a, &ask(&second, head)?[..111]), refused);
+    db.disable(a)?;
+    assert_eq!(db.removal(a, &ask(&second, head)?), refused);
+    Ok(())
+}
+
 fn slot(n: u8) -> [u8; 48] {
     Commitment {
         slot: [n; 16],

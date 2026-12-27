@@ -94,6 +94,20 @@ fn check_set(recovery: Bundle, devices: &[Bundle], previous: Option<&Roster>) ->
     Ok(())
 }
 
+/// The devices that a manifest lists. Only for one that was verified before.
+pub fn listed_devices(manifest: &[u8]) -> Result<Vec<Bundle>> {
+    let mut input = Decoder::new(manifest, MAX_HEADER)?;
+    Context::read(&mut input)?;
+    input.counter()?;
+    input.take(80)?;
+    Action::read(&mut input)?;
+    input.take(16 + 80)?;
+    let count = input.count(MAX_DEVICES)?;
+    (0..count)
+        .map(|_| Bundle::decode(input.take(80)?))
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chain {
     context: Context,

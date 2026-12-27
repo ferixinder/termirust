@@ -11,6 +11,11 @@ follow [Semantic Versioning](https://semver.org/).
 - A right click in the side panel opens a menu, for example to connect, edit or delete. A group
   can be deleted with everything inside it.
 
+### Changed
+
+- A computer that was removed from syncing deletes the synced hosts, logins and snippets itself.
+  Update the server and the computers for this. What was never synced stays.
+
 ## [0.2.0] - 2026-12-27
 
 Sync is new: keep a backup of the vault as well. The programs are still not signed, so Windows
