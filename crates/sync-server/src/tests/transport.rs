@@ -966,7 +966,7 @@ async fn the_page_shows_and_locks_computers() -> Test {
         ("/panel.js", "text/javascript; charset=utf-8"),
         ("/signin.wasm", "application/wasm"),
     ] {
-        let (status, head, body) = browse(&web, &format!("GET {path}"), "", &[]).await;
+        let (status, head, body) = browse(&web, &format!("GET {path}"), &from(), &[]).await;
         assert_eq!((status, body.is_empty()), (200, false));
         assert!(head.contains(&format!("content-type: {kind}\r\n")));
         assert!(head.contains("content-security-policy: default-src 'none';"));
@@ -1082,13 +1082,33 @@ async fn the_page_shows_and_locks_computers() -> Test {
     assert_eq!((status, head.contains("Max-Age=0")), (204, true));
     assert!(state(&web, &session).await.is_none());
     assert!(state(&web, &other).await.is_some());
+    // The new password has the same device.
+    let bearer = client.login(&mut db, &client.owner)?;
+    let head = format!("{}{}", token(&bearer), from());
+    let same = first.bundle().id().expect("id");
+    let new = password("another good password");
+    let change = (Some(same), same);
+    set_password(&web, &client, &head, (&ferit, &new), change, 204).await?;
+    assert!(state(&web, &other).await.is_none());
+    let other = enter(&web, &from(), &ferit, &new).await?;
+    assert!(state(&web, &other).await.is_some());
     web.now.fetch_add(60 * 60, Ordering::SeqCst);
     assert!(state(&web, &other).await.is_none());
-    let last = enter(&web, &from(), &ferit, &right).await?;
+    let last = enter(&web, &from(), &ferit, &new).await?;
     assert!(state(&web, &last).await.is_some());
     db.disable(client.a)?;
     assert!(state(&web, &last).await.is_none());
+    // Letting the account in again does not bring the sessions back.
     db.enable(client.a)?;
+    assert!(state(&web, &last).await.is_none());
+    let last = enter(&web, &from(), &ferit, &new).await?;
+    assert!(state(&web, &last).await.is_some());
+    // The files have a limit of their own.
+    let visitor = from();
+    for n in 0..=120 {
+        let (status, ..) = browse(&web, "GET /panel.css", &visitor, &[]).await;
+        assert_eq!(status, if n < 120 { 200 } else { 429 });
+    }
     let remove = client.epoch(Action::Remove, listed(&[&client.owner]))?;
     let owner = client.login(&mut db, &client.owner).unwrap_or(owner);
     client.advance(&mut db, &owner, &remove)?;

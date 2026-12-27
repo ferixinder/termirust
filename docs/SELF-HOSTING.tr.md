@@ -163,7 +163,8 @@ eşitlenemez, ama daha önce aldıkları onda kalır. Hostların oradan da silin
 termirust'ın eşitleme ayarlarından çıkar.
 
 Sunucudaki ilk hesap yöneticidir. Diğer hesapları da görür, kilitler ve kurulum kodu oluşturur.
-`termirust-sync admin HESAP` başka bir hesabı da yönetici yapar, `--off` bunu geri alır. Orada kimse
+`termirust-sync admin HESAP` başka bir hesabı da yönetici yapar, `--off` bunu geri alır. Bu sürümden önce
+birden çok hesabı olan bir sunucuda, sen bu komutu çalıştırana kadar yönetici yoktur. Orada kimse
 hostları veya parolaları göremez.
 
 Parolan tarayıcıdan çıkmaz. Ama sayfanın kendisi sunucudan gelir: sunucu başkasının elindeyse

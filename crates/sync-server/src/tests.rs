@@ -845,17 +845,26 @@ fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
 mod transport;
 
 #[test]
-fn an_older_database_gets_an_admin_and_loses_nothing() -> Test {
+fn an_older_database_gets_an_admin_only_when_it_is_clear_who() -> Test {
     let (dir, mut db) = database();
     let first = Client::new(&mut db)?;
+    let reopen = |db: Relay| -> Result<Relay> {
+        db.db.execute_batch(
+            "DROP TABLE computers; ALTER TABLE accounts DROP COLUMN admin;
+             ALTER TABLE accounts DROP COLUMN logins; PRAGMA user_version=3;",
+        )?;
+        drop(db);
+        Relay::reopen(dir.path().join("sync.db"))
+    };
+    let mut db = reopen(db)?;
+    assert!(db.accounts()?[0].is_admin);
+    first.login(&mut db, &first.owner)?;
+    // Among several it could be anybody.
     let second = Client::new(&mut db)?;
-    db.db.execute_batch(
-        "DROP TABLE computers; ALTER TABLE accounts DROP COLUMN admin; PRAGMA user_version=3;",
-    )?;
-    drop(db);
-    let mut db = Relay::reopen(dir.path().join("sync.db"))?;
+    let mut db = reopen(db)?;
+    assert!(db.accounts()?.iter().all(|account| !account.is_admin));
+    db.set_admin(first.a, true)?;
     let accounts = db.accounts()?;
-    assert_eq!(accounts.len(), 2);
     let admins = accounts.iter().filter(|account| account.is_admin);
     assert_eq!(
         admins.map(|account| account.id).collect::<Vec<_>>(),

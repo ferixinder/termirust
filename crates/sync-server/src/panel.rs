@@ -9,7 +9,7 @@ use termirust_sync_protocol::{Bundle, Hash, Id, Secret, hash};
 use crate::{
     Account, Error, Relay, Result,
     auth::authorize,
-    clear_auth, limit,
+    disable, enable, limit,
     signin::{Owner, current},
     stored,
 };
@@ -110,13 +110,13 @@ fn computers(db: &Connection, account: Id) -> Result<Vec<Computer>> {
     Ok(computers)
 }
 
-/// Fails as soon as the password is another one or the account is locked. Returns the user
+/// Fails once the password was set again or the account locked since the login. Returns the user
 /// name and whether this is the admin.
 fn check(db: &Connection, owner: Owner) -> Result<(String, bool)> {
     let admin: Option<bool> = db
         .query_row(
-            "SELECT admin FROM accounts WHERE id=? AND NOT disabled",
-            [owner.account.bytes()],
+            "SELECT admin FROM accounts WHERE id=? AND logins=? AND NOT disabled",
+            params![owner.account.bytes(), owner.logins],
             |row| row.get(0),
         )
         .optional()?;
@@ -222,13 +222,9 @@ impl Relay {
                 if !is_admin || *account == owner.account {
                     return Err(Error::Forbidden);
                 }
-                let sql = "UPDATE accounts SET disabled=? WHERE id=?";
-                if tx.execute(sql, params![disabled, account.bytes()])? == 0 {
-                    return Err(Error::Missing);
-                }
-                if *disabled {
-                    clear_auth(&tx, *account)?;
-                    tx.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+                match disabled {
+                    true => disable(&tx, *account)?,
+                    false => enable(&tx, *account)?,
                 }
             }
         }

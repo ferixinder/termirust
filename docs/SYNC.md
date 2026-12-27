@@ -467,17 +467,19 @@ them and creates setup codes. The page never gets hosts or keys.
   those of the app.
 - **Session.** A random cookie, `__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`, for one hour.
   The relay holds H(cookie) with the account and D_S in RAM, at most 8 for each account. Every
-  request checks that the account is not disabled and that D_S still is its sign-in device.
-  So changing or turning off the password ends all sessions.
+  request checks that D_S still is the sign-in device of the account and that nobody has set a
+  password or disabled the account since. So each of these ends all sessions for good.
 - **Requests.** Every POST needs an `Origin` equal to the configured one. The files need no
-  session and hold nothing private. All answers forbid caching, framing and content from
+  session and hold nothing private. They have limits of their own, 120 a minute and 8 at once
+  for each client. All answers forbid caching, framing and content from
   elsewhere (`default-src 'none'`). Names are shown as text only.
 - **Lock.** The relay lets the device neither log in nor go on, answers its valid login with 403
   and says so in the app. This deletes nothing, needs no trust from the other devices and can be
   taken back. It is no removal: only action 2 changes the keys and makes the device delete what
   it has. Whoever has a locked computer may still know the password, so the page says to set a
   new one.
-- **Admin.** The first account of a server, or what `termirust-sync admin` says. An admin cannot
+- **Admin.** The first account of a server, or what `termirust-sync admin` says. After the update
+  of a server with several accounts there is none until then. An admin cannot
   lock out their own account, read other accounts or delete them.
 - **Trust.** Unlike the app, the page comes from the server each time. A manipulated server can
   hand out a page that steals the password, and with it everything in the account. Whoever does

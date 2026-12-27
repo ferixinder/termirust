@@ -26,7 +26,7 @@ pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<I
         return Err(Error::Forbidden);
     }
     check(parts, "application/octet-stream")?;
-    address(parts, peer, options)
+    address(&parts.headers, peer, options)
 }
 
 /// Whether the request is one that can be read. `kind` is that of the content.
@@ -56,10 +56,10 @@ pub(super) fn check(parts: &Parts, kind: &str) -> Result<()> {
 }
 
 /// The network of the client, also behind a proxy.
-pub(super) fn address(parts: &Parts, peer: IpAddr, options: &Options) -> Result<IpAddr> {
+pub(super) fn address(headers: &HeaderMap, peer: IpAddr, options: &Options) -> Result<IpAddr> {
     let ip = match &options.proxy {
         Some((trusted, name)) if trusted.iter().any(|ip| ip.to_canonical() == peer) => {
-            single(&parts.headers, name)
+            single(headers, name)
                 .and_then(|s| s.parse().ok())
                 .ok_or(Error::Invalid)?
         }

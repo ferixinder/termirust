@@ -24,6 +24,7 @@ pub(super) enum Key {
     SignInIp(IpAddr),
     SignInName(Hash),
     Register(Id),
+    File(IpAddr),
 }
 
 impl Key {
@@ -34,7 +35,7 @@ impl Key {
             ChallengeIp(_) | ChallengeAccount(_) | LoginIp(_) | LoginAccount(_) => 20,
             PairIp(_) | PairAccount(_) | SignInName(_) => 10,
             Anonymous(_) | Write(..) => 60,
-            Read(_) | Session(_) => 120,
+            Read(_) | Session(_) | File(_) => 120,
         }
     }
 }

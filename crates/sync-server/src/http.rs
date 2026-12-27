@@ -83,7 +83,9 @@ struct Server {
     logins: Mutex<Logins>,
     failures: Mutex<Failures>,
     sessions: Mutex<Sessions>,
-    active: Arc<Mutex<Vec<IpAddr>>>,
+    active: Clients,
+    /// Those that load parts of the page, which needs several at once.
+    loading: Clients,
     idle: tokio::sync::Mutex<mpsc::Receiver<Relay>>,
     recycle: mpsc::Sender<Relay>,
 }
@@ -96,10 +98,13 @@ struct Connection {
     active: OnceLock<Active>,
 }
 
+/// Once for each request in progress.
+type Clients = Arc<Mutex<Vec<IpAddr>>>;
+
 /// A client with a request in progress.
 struct Active {
     client: IpAddr,
-    all: Arc<Mutex<Vec<IpAddr>>>,
+    all: Clients,
 }
 
 impl Drop for Active {
@@ -141,6 +146,7 @@ pub async fn serve(
         failures: Mutex::default(),
         sessions: Mutex::default(),
         active: Arc::default(),
+        loading: Arc::default(),
         idle: tokio::sync::Mutex::new(idle),
         recycle,
     });
@@ -258,14 +264,18 @@ impl Server {
     }
 
     fn enter(&self, conn: &Connection, client: IpAddr) -> Result<()> {
-        let mut all = self.active.lock().map_err(|_| Error::Unavailable)?;
-        if all.iter().filter(|other| **other == client).count() >= self.options.requests {
+        self.join(conn, client, &self.active, self.options.requests)
+    }
+
+    fn join(&self, conn: &Connection, client: IpAddr, clients: &Clients, max: usize) -> Result<()> {
+        let mut all = clients.lock().map_err(|_| Error::Unavailable)?;
+        if all.iter().filter(|other| **other == client).count() >= max {
             return Err(Error::Throttled);
         }
         all.push(client);
         let active = Active {
             client,
-            all: self.active.clone(),
+            all: clients.clone(),
         };
         conn.active.set(active).map_err(|_| Error::Unavailable)
     }

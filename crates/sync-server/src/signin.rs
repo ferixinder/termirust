@@ -19,32 +19,38 @@ pub(crate) struct Known {
     device: Id,
     record: Vec<u8>,
     locker: Vec<u8>,
+    logins: i64,
 }
 
-/// Who has signed in. Another password has another device.
+/// Who has signed in, and which logins still counted then.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Owner {
     pub account: Id,
     pub device: Id,
+    pub logins: i64,
 }
 
 fn known(db: &Connection, name: &UserName) -> Result<Option<Known>> {
-    let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+    let read = |row: &Row<'_>| {
+        let locker = (row.get(3)?, row.get(4)?);
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, locker))
+    };
     let found = db
         .query_row(
-            "SELECT s.account,s.device,s.record,s.locker FROM signins s
+            "SELECT s.account,s.device,s.record,s.locker,a.logins FROM signins s
              JOIN accounts a ON a.id=s.account WHERE s.name=? AND NOT a.disabled",
             [name.as_str()],
             read,
         )
         .optional()?;
     found
-        .map(|(account, device, record, locker)| {
+        .map(|(account, device, record, (locker, logins))| {
             Ok(Known {
                 account: stored(Id::new(account))?,
                 device: stored(Id::new(device))?,
                 record,
                 locker,
+                logins,
             })
         })
         .transpose()
@@ -158,6 +164,10 @@ impl Relay {
                 entry.locker
             ],
         )?;
+        tx.execute(
+            "UPDATE accounts SET logins=logins+1 WHERE id=?",
+            [account.bytes()],
+        )?;
         tx.commit()?;
         self.scrub();
         Ok(())
@@ -202,6 +212,7 @@ impl Relay {
         let owner = known.as_ref().map(|known| Owner {
             account: known.account,
             device: known.device,
+            logins: known.logins,
         });
         let locker = known.map_or(nothing, |known| known.locker);
         // Also for those that cannot be right, so that all take the same time.

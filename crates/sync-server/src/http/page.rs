@@ -95,21 +95,21 @@ impl Page {
     }
 
     pub async fn answer(self, server: &Server, conn: &Connection, request: Request) -> Response {
-        let (status, kind, body, cookie) = match self {
-            // Without a place of their own among the requests: a page needs several at once.
-            Self::File(kind, bytes) => (StatusCode::OK, kind, Body::from(bytes), None),
-            page => match server.page(page, conn, request).await {
-                Ok(answer) => {
-                    let body = Body::from(answer.body);
-                    (answer.status, answer.kind, body, answer.cookie)
-                }
-                Err(err) => {
-                    let status = StatusCode::from_u16(err.status());
-                    let status = status.unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-                    (status, BYTES, Body::empty(), None)
-                }
-            },
+        let answer = match self {
+            Self::File(kind, bytes) => {
+                let admitted = server.admit_file(conn, &request);
+                admitted.map(|()| (StatusCode::OK, kind, Body::from(bytes), None))
+            }
+            page => server.page(page, conn, request).await.map(|answer| {
+                let body = Body::from(answer.body);
+                (answer.status, answer.kind, body, answer.cookie)
+            }),
         };
+        let (status, kind, body, cookie) = answer.unwrap_or_else(|err| {
+            let status = StatusCode::from_u16(err.status());
+            let status = status.unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            (status, BYTES, Body::empty(), None)
+        });
         let mut response = (status, body).into_response();
         let headers = response.headers_mut();
         for (name, value) in [
@@ -199,11 +199,21 @@ fn id(text: &str) -> Result<Id> {
     Ok(Id::new(wire::hex(text)?)?)
 }
 
+/// At once for one client. Browsers ask for up to six.
+const FILES: usize = 8;
+
 impl Server {
+    /// Apart from the other requests, which the page would keep out otherwise.
+    fn admit_file(&self, conn: &Connection, request: &Request) -> Result<()> {
+        let ip = wire::address(request.headers(), conn.peer, &self.options)?;
+        self.join(conn, ip, &self.loading, FILES)?;
+        self.charge(Key::File(ip))
+    }
+
     async fn page(&self, page: Page, conn: &Connection, request: Request) -> Result<Answer> {
         reserve(&conn.request, &self.requests)?;
         let (parts, body) = request.into_parts();
-        let ip = wire::address(&parts, conn.peer, &self.options)?;
+        let ip = wire::address(&parts.headers, conn.peer, &self.options)?;
         self.enter(conn, ip)?;
         let kind = match page {
             Page::Login | Page::Proof(_) => BYTES,

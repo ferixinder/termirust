@@ -227,12 +227,17 @@ function render() {
   if (!state) {
     get("code").hidden = true;
     get("value").value = "";
+    // Whoever comes next must not find it.
+    for (const id of ["computers", "accounts", "space", "places"]) {
+      get(id).replaceChildren();
+    }
     return;
   }
   get("computers").replaceChildren(...state.computers.map(computer));
   get("space").textContent = text("space", size(state.bytes));
   get("version").textContent = text("version", state.version);
   get("admin").hidden = !state.accounts;
+  get("accounts").replaceChildren();
   if (state.accounts) {
     get("places").textContent = text("places", state.accounts.length, state.limit);
     get("accounts").replaceChildren(...state.accounts.map(account));

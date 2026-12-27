@@ -143,6 +143,24 @@ fn clear_auth(db: &Connection, account: Id) -> Result<()> {
     Ok(())
 }
 
+fn disable(db: &Connection, account: Id) -> Result<()> {
+    let sql = "UPDATE accounts SET disabled=1, logins=logins+1 WHERE id=?";
+    if db.execute(sql, [account.bytes()])? == 0 {
+        return Err(Error::Missing);
+    }
+    clear_auth(db, account)?;
+    db.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+    Ok(())
+}
+
+fn enable(db: &Connection, account: Id) -> Result<()> {
+    let sql = "UPDATE accounts SET disabled=0 WHERE id=?";
+    match db.execute(sql, [account.bytes()])? {
+        0 => Err(Error::Missing),
+        _ => Ok(()),
+    }
+}
+
 /// How long to wait for another connection.
 const BUSY: Duration = Duration::from_secs(5);
 
@@ -219,10 +237,12 @@ impl Relay {
             )?;
         }
         if version < 4 {
-            // Whoever came first runs the server, most likely.
+            // Among several nobody can tell who runs the server, so that has to be said. Every
+            // step of `logins` ends the sessions of the page.
             tx.execute_batch(
                 "ALTER TABLE accounts ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
-                 UPDATE accounts SET admin=1 WHERE rowid=(SELECT min(rowid) FROM accounts);
+                 ALTER TABLE accounts ADD COLUMN logins INTEGER NOT NULL DEFAULT 0;
+                 UPDATE accounts SET admin=1 WHERE (SELECT count(*) FROM accounts)=1;
                  CREATE TABLE computers (
                      account BLOB REFERENCES accounts ON DELETE CASCADE,
                      device BLOB,
@@ -303,28 +323,13 @@ impl Relay {
 
     pub fn disable(&mut self, account: Id) -> Result<()> {
         let tx = self.write()?;
-        if tx.execute(
-            "UPDATE accounts SET disabled=1 WHERE id=?",
-            [account.bytes()],
-        )? == 0
-        {
-            return Err(Error::Missing);
-        }
-        clear_auth(&tx, account)?;
-        tx.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+        disable(&tx, account)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn enable(&mut self, account: Id) -> Result<()> {
-        if self.db.execute(
-            "UPDATE accounts SET disabled=0 WHERE id=?",
-            [account.bytes()],
-        )? == 0
-        {
-            return Err(Error::Missing);
-        }
-        Ok(())
+        enable(&self.db, account)
     }
 
     /// Whether an account may manage the others on the page of the server.

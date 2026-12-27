@@ -162,7 +162,8 @@ keeps what it has. To delete your hosts there too, remove it in the sync setting
 
 The first account of the server is its admin. It also sees the other accounts, locks them and
 creates setup codes. `termirust-sync admin ACCOUNT` makes another account an admin, and `--off`
-takes that back. Nobody can see hosts or passwords there.
+takes that back. A server that already had several accounts before this version has no admin until
+you run it. Nobody can see hosts or passwords there.
 
 The password stays in the browser. But the page itself comes from the server: if somebody else
 controls it, do not enter your password there. Without a domain the browser warns, because it does
