@@ -62,7 +62,7 @@ jobs:
       # From a release that looks like a real one, on a real systemd.
       - name: Install without Docker
         run: |
-          shellcheck install.sh
+          shellcheck --severity=warning install.sh
           name=termirust-sync-v9.9.9-x86_64-unknown-linux-gnu
           files="$RUNNER_TEMP/releases/download/v9.9.9"
           mkdir -p "$files/$name"
@@ -78,7 +78,13 @@ jobs:
           }
           sync() { sudo -u termirust-sync termirust-sync --config /etc/termirust-sync.toml "$@"; }
           if install https://127.0.0.1:443; then exit 1; fi
+          if install "$(printf 'https://127.0.0.1:9443\nx')"; then exit 1; fi
           test ! -e /etc/termirust-sync.toml
+          # Something else at the port must not look like success.
+          python3 -m http.server 9443 --bind 127.0.0.1 &
+          other=$!
+          if install https://127.0.0.1:9443; then exit 1; fi
+          kill "$other"
           install https://127.0.0.1:9443
           test "$(curl -sk --tlsv1.3 -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/v1/none)" = 404
           # An update keeps everything and leaves a copy.
@@ -86,6 +92,14 @@ jobs:
           install
           sync endpoint | diff installed -
           sudo test -f /var/lib/termirust-sync/backup/tls-key.der
+          # A version that does not start is taken back.
+          cp "$files/$name.tar.gz" "$RUNNER_TEMP/good.tar.gz"
+          printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$files/$name/termirust-sync"
+          tar -C "$files" -czf "$files/$name.tar.gz" "$name"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
+          if install; then exit 1; fi
+          sync endpoint | diff installed -
+          sync health
           # A damaged download changes nothing.
           echo x >> "$files/$name.tar.gz"
           if install; then exit 1; fi

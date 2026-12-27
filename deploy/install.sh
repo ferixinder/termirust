@@ -7,7 +7,8 @@
 #
 #   ... | sudo sh -s -- https://sync.example.org:8443
 #
-# TERMIRUST_SYNC_VERSION=v0.2.0 chooses a version. Settings and data are never overwritten.
+# TERMIRUST_SYNC_VERSION=v0.2.0 chooses a version, and TERMIRUST_SYNC_NO_BACKUP=1 updates without
+# a copy of the data. Settings and data are never overwritten.
 set -eu
 umask 077
 
@@ -15,6 +16,7 @@ releases="${TERMIRUST_SYNC_RELEASES:-https://github.com/ferixinder/termirust/rel
 program=/usr/local/bin/termirust-sync
 config=/etc/termirust-sync.toml
 service=termirust-sync
+unit="/etc/systemd/system/$service.service"
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -24,6 +26,21 @@ fail() {
 fetch() { curl -fsSL --retry 3 "$@"; }
 # The service must be able to open every file that a command creates.
 as_service() { runuser -u "$service" -- "$program" --config "$config" "$@"; }
+
+# A setting that is one text, such as origin.
+setting() { sed -n "s/^$1 *= *[\"']\(.*\)[\"'] *\$/\1/p" "$config"; }
+
+# Another program at the same port would also answer, so the service has to stay, too.
+is_up() {
+  tries=0
+  until as_service health 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 20 ] || return 1
+    sleep 1
+  done
+  sleep 2
+  systemctl is-active --quiet "$service"
+}
 
 own_address() {
   ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
@@ -45,13 +62,15 @@ main() {
 
   origin="${1:-}"
   if [ -e "$config" ]; then
-    [ -z "$origin" ] || fail "$config exists. Change origin there, then run \"termirust-sync endpoint --apply\", see docs/SELF-HOSTING.md"
+    [ -z "$origin" ] || [ "$origin" = "$(setting origin)" ] || fail "$config exists. Change origin there, then run \"termirust-sync endpoint --apply\", see docs/SELF-HOSTING.md"
   else
     if [ -z "$origin" ]; then
       address="$(own_address)"
       [ -n "$address" ] || fail "add the address of this machine, for example https://192.0.2.7:8443"
       origin="https://$address:8443"
     fi
+    # Also refuses a second line, which grep would not.
+    case "$origin" in *[!a-z0-9.:/[\]-]*) fail "the address has characters that do not belong there" ;; esac
     printf '%s' "$origin" | grep -Eqx 'https://([a-z0-9.-]+|\[[0-9a-f:]+\]):[0-9]+' ||
       fail "the address has to look like https://sync.example.org:8443"
     port="${origin##*:}"
@@ -64,6 +83,7 @@ main() {
     version="$(fetch -o /dev/null -w '%{url_effective}' "$releases/latest")" || fail "cannot reach $releases"
     version="${version##*/}"
   fi
+  case "$version" in *[!v0-9.]*) fail "that is not a version" ;; esac
   printf '%s' "$version" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || fail "\"$version\" is not a version"
 
   dir="$(mktemp -d)"
@@ -85,36 +105,50 @@ main() {
   }
 
   id "$service" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin "$service"
-  is_new=true
-  if [ -e /var/lib/termirust-sync/relay.db ]; then
-    is_new=false
-    say "Backing up the data to /var/lib/termirust-sync/backup"
-    as_service backup /var/lib/termirust-sync/backup --replace || {
-      rm -f "$program.new"
-      fail "the backup failed, nothing was changed"
-    }
+  if [ -e "$config" ] && [ -x "$program" ] && [ -z "${TERMIRUST_SYNC_NO_BACKUP:-}" ]; then
+    data="$(setting data)"
+    [ -n "$data" ] || fail "cannot find data in $config"
+    # A first start that was interrupted leaves an empty file behind.
+    if [ -s "$data/relay.db" ]; then
+      say "Backing up the data to $data/backup"
+      as_service backup "$data/backup" --replace || {
+        rm -f "$program.new"
+        fail "the backup failed, nothing was changed. TERMIRUST_SYNC_NO_BACKUP=1 goes on without one"
+      }
+    fi
   fi
   if [ ! -e "$config" ]; then
     sed -e "s|^origin = .*|origin = \"$origin\"|" -e "s|^listen = .*|listen = \"0.0.0.0:$port\"|" \
       "$new/termirust-sync.toml" >"$dir/config"
     install -m 644 "$dir/config" "$config"
   fi
-  install -m 644 "$new/termirust-sync.service" "/etc/systemd/system/$service.service"
+  has_old=false
+  if [ -x "$program" ] && [ -e "$unit" ]; then
+    has_old=true
+    cp -p "$program" "$program.old"
+    cp -p "$unit" "$dir/unit"
+  fi
+  install -m 644 "$new/termirust-sync.service" "$unit"
   mv -f "$program.new" "$program"
   systemctl daemon-reload
   systemctl enable --quiet "$service"
-  systemctl restart "$service"
-
-  tries=0
-  until as_service health 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 20 ] || fail "the server does not start, see: journalctl -u $service"
-    sleep 1
-  done
+  systemctl restart "$service" || true
+  if ! is_up; then
+    if $has_old; then
+      say "The new version does not start, so the old one comes back."
+      install -m 644 "$dir/unit" "$unit"
+      mv -f "$program.old" "$program"
+      systemctl daemon-reload
+      systemctl restart "$service" || true
+    fi
+    fail "the server does not start, see: journalctl -u $service. Another program may use its port"
+  fi
+  rm -f "$program.old"
 
   say "termirust-sync $version is running."
-  if $is_new; then
-    say "Address: $(sed -n 's/^origin = "\(.*\)"/\1/p' "$config")"
+  # Also after an attempt that stopped before this.
+  if [ -z "$(as_service accounts)" ]; then
+    say "Address: $(setting origin)"
     say "Your computers must reach it, so open the port in the firewall if there is one."
     say ""
     say "Setup code for one person. It works once and for 15 minutes:"
