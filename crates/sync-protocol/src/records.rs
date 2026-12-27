@@ -141,29 +141,33 @@ pub fn decode_changes(bytes: &[u8]) -> Result<Vec<Edit>> {
         let count = input.count(MAX_EDITS)?;
         let mut edits: Vec<Edit> = Vec::with_capacity(count);
         for _ in 0..count {
-            let edit = Edit::read(&mut input)?;
-            if edits.last().is_some_and(|last| last.id >= edit.id) {
-                return Err(Error::Unusable);
-            }
-            edits.push(edit);
+            edits.push(Edit::read(&mut input)?);
         }
         input.finish()?;
-        if edits.is_empty() {
+        if !is_batch(&edits) {
             return Err(Error::Unusable);
         }
         Ok(edits)
     })
 }
 
+fn changes_size(edits: &[Edit]) -> usize {
+    let size = |edit: &Edit| 40 + edit.row.bytes.len();
+    4 + edits.iter().map(size).sum::<usize>()
+}
+
+/// Whether these can be one batch.
+fn is_batch(edits: &[Edit]) -> bool {
+    (1..=MAX_EDITS).contains(&edits.len())
+        && edits.is_sorted_by(|a, b| a.id < b.id)
+        && changes_size(edits) <= max_plaintext(MAX_BATCH)
+}
+
 pub fn encode_changes(edits: &[Edit]) -> Result<Zeroizing<Vec<u8>>> {
-    if edits.is_empty() || !edits.is_sorted_by(|a, b| a.id < b.id) {
+    if !is_batch(edits) {
         return Err(Error::Framing);
     }
-    let size = |edit: &Edit| 40 + edit.row.bytes.len();
-    let mut out = Encoder::with_capacity(
-        max_plaintext(MAX_BATCH),
-        4 + edits.iter().map(size).sum::<usize>(),
-    );
+    let mut out = Encoder::with_capacity(max_plaintext(MAX_BATCH), changes_size(edits));
     out.count(edits.len(), MAX_EDITS)?;
     for edit in edits {
         let (revision, hash) = edit.base.unwrap_or_default();
@@ -251,7 +255,7 @@ impl State {
         let kind = match (old, &value) {
             (Some(Row { value: None, .. }), _) | (None, None) => return Err(Error::Forbidden),
             (Some(old), Some(value)) if old.kind != value.kind() => return Err(Error::Forbidden),
-            (_, Some(value)) if value.id() != id || !value.is_valid(self.secrets) => {
+            (_, Some(value)) if value.id() != id || value.check(self.secrets).is_err() => {
                 return Err(Error::Forbidden);
             }
             (Some(old), _) => old.kind,
@@ -267,6 +271,9 @@ impl State {
 
     /// The state after a batch, or an error if any part of it does not fit.
     pub fn apply(&self, edits: Vec<Edit>) -> Result<Self> {
+        if !is_batch(&edits) {
+            return Err(Error::Unusable);
+        }
         let mut next = self.clone();
         for edit in edits {
             let old = next.rows.get(&edit.id);
@@ -294,7 +301,8 @@ impl State {
                 let row = self.rows.get(&id);
                 row.is_some_and(|row| row.kind == kind && row.value.is_some())
             };
-            if !value.is_valid(self.secrets) || !value.references().into_iter().all(resolves) {
+            value.check(self.secrets)?;
+            if !value.references().into_iter().all(resolves) {
                 return Err(Error::Unusable);
             }
         }
@@ -355,16 +363,19 @@ impl State {
             // The first snapshot is empty and has no state before it.
             Action::Create => false,
             Action::ChangePreference => self.with_secrets(next.secrets).is_ok_and(|expected| {
-                let same = |(a, b): (&Row, &Row)| {
+                // Only a row that lost a secret was written again, maybe with other spacing.
+                let same = |((id, a), b): ((&Id, &Row), &Row)| {
                     a.bytes == b.bytes
-                        || (!next.secrets
+                        || (self.rows.get(id).is_some_and(|old| old != a)
                             && a.kind == b.kind
                             && a.revision == b.revision
                             && a.value == b.value)
                 };
                 expected.rows.keys().eq(next.rows.keys())
-                    && expected.rows.values().zip(next.rows.values()).all(same)
+                    && expected.rows.iter().zip(next.rows.values()).all(same)
             }),
+            // An empty recovery asks for the secrets choice again.
+            Action::Recover if self.rows.is_empty() => next.rows.is_empty(),
             _ => self == next,
         }
     }

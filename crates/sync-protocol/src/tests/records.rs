@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use zeroize::Zeroizing;
 
 use super::{context, device, id, start};
@@ -220,11 +221,12 @@ fn edits_need_the_exact_revision_below_them() -> Result<()> {
             .concat(),
         )
     };
-    let value = br#"{"id":"02020202-0202-0202-0202-020202020202"}"#;
-    fails(
-        forge(2, base(&gone), row(2, 2, 3, 1, value)),
-        Error::Unusable,
-    );
+    let value = first.row(id(2)).expect("row").value().expect("value");
+    let value = value.encode()?;
+    let next = forge(1, base(&first), row(2, 2, 2, 1, &value))?;
+    assert!(first.apply(next).is_ok());
+    let resurrected = forge(2, base(&gone), row(2, 2, 3, 1, &value))?;
+    fails(gone.apply(resurrected), Error::Unusable);
     let revived = forge(2, base(&gone), row(2, 2, 3, 2, b""))?;
     fails(gone.apply(revived), Error::Unusable);
     let skipped = forge(1, base(&first), row(2, 2, 3, 2, b""))?;
@@ -315,10 +317,10 @@ fn secrets_stay_out_while_they_are_off() -> Result<()> {
     let mut lying = on.encode()?;
     lying[0] = 0;
     fails(State::decode(&lying), Error::Unusable);
-    let sneaked = on.edit(id(3), Some(identity(3, Some("y"), None)))?;
-    fails(off.apply(vec![sneaked]), Error::Unusable);
-
     let back = off.with_secrets(true)?;
+    let sneaked = || back.edit(id(3), Some(identity(3, Some("y"), None)));
+    assert!(back.apply(vec![sneaked()?]).is_ok());
+    fails(off.apply(vec![sneaked()?]), Error::Unusable);
     assert_eq!(revisions(&back), revisions(&off));
     fails(on.with_secrets(true), Error::Forbidden);
 
@@ -331,6 +333,26 @@ fn secrets_stay_out_while_they_are_off() -> Result<()> {
     let renamed = put(&back, [group(5, Some(5))]);
     fails(renamed, Error::Unusable);
     assert!(!empty.becomes(&empty, Create));
+
+    // Whoever turns secrets off may space the rows that changed as they like, but no others.
+    let spaced = |n: u8| {
+        let rows = off.rows().map(|(row_id, r)| {
+            let text = r.value().expect("value").encode().expect("text");
+            let mut text = text.to_vec();
+            text.extend(vec![b' '; usize::from(row_id == id(n))]);
+            row(row_id.bytes()[0], r.kind() as u8, r.revision(), 1, &text)
+        });
+        let mut bytes = snapshot(&rows.collect::<Vec<_>>());
+        bytes[0] = 0;
+        State::decode(&bytes)
+    };
+    assert!(on.becomes(&spaced(3)?, ChangePreference));
+    assert!(!on.becomes(&spaced(5)?, ChangePreference));
+
+    let other = State::empty(false);
+    assert!(empty.becomes(&other, Recover) && !empty.becomes(&other, Compact));
+    assert!(on.becomes(&on, Recover) && !on.becomes(&other, Recover));
+    assert!(!empty.becomes(&on, Recover));
     Ok(())
 }
 
@@ -354,6 +376,15 @@ fn values_are_read_strictly() {
         ("}", "}}"),
         ("{", "\u{feff}{"),
         ("{", "[{"),
+        ("echo", "\n"),
+        ("echo", r"\x"),
+        ("echo", r"\u00e"),
+        ("echo", r"\u+123"),
+        ("echo", r"\ud800"),
+        ("echo", r"\ud800\ud800"),
+        ("echo", r"\udc00"),
+        (r#"\n"}"#, r#"\"}"#),
+        (r#""package":"""#, r#""package":"",,"#),
     ] {
         let text = SNIPPET.replacen(from, to, 1);
         assert_ne!(text, SNIPPET);
@@ -361,22 +392,52 @@ fn values_are_read_strictly() {
         let allowed = to == "} ";
         assert_eq!(read_snippet(&text).is_ok(), allowed, "{text}");
     }
-    // An update can help here. This also guards the wording that serde uses.
-    let newer = SNIPPET.replacen('{', r#"{"color":"red","#, 1);
-    fails(read_snippet(&newer), Error::Newer);
+    // Serde takes lists for records, which would allow a second form.
+    let list = r#"["07070707-0707-0707-0707-070707070707","","",""]"#;
+    fails(read_snippet(list), Error::Unusable);
+
+    // An update can help here, wherever the new field is.
+    for (from, to) in [
+        ("{", r#"{"color":"red","#),
+        ("}", r#","color":"red"}"#),
+        (r#""echo hi\n"}"#, r#"{},"color":-5}"#),
+    ] {
+        fails(read_snippet(&SNIPPET.replacen(from, to, 1)), Error::Newer);
+    }
     let forward = concat!(
         r#"{"id":"07070707-0707-0707-0707-070707070707","label":"","#,
-        r#""host":"01010101-0101-0101-0101-010101010101","kind":"quic","bind_address":"","#,
+        r#""host":"06060606-0606-0606-0606-060606060606","kind":"quic","bind_address":"","#,
         r#""bind_port":1,"target_address":"","target_port":1}"#,
     );
-    let decode = |value: &str| State::decode(&snapshot(&[row(7, 7, 1, 1, value.as_bytes())]));
+    let host = host(6, settings()).encode().expect("host");
+    let decode = |value: &str| {
+        let rows = [row(6, 1, 1, 1, &host), row(7, 7, 1, 1, value.as_bytes())];
+        State::decode(&snapshot(&rows))
+    };
     fails(decode(forward), Error::Newer);
+    let local = forward.replace("quic", "local");
+    assert!(decode(&local).is_ok());
+    let object = forward.replace(r#""quic""#, r#"{"local":null}"#);
+    fails(decode(&object), Error::Unusable);
     for port in ["1.0", "1e0", "-0", "01", "+1", "65536", "-1", "\"1\""] {
-        let text = forward
-            .replace("quic", "local")
-            .replace(r#""bind_port":1"#, &format!(r#""bind_port":{port}"#));
+        let text = local.replace(r#""bind_port":1"#, &format!(r#""bind_port":{port}"#));
         fails(decode(&text), Error::Unusable);
     }
+}
+
+#[test]
+fn escapes_stand_for_their_characters() -> Result<()> {
+    let text = r#"\"\\\/\b\f\n\r\t\u00e9\ud83d\ude00é\u0000"#;
+    let state = read_snippet(&SNIPPET.replace("echo hi\\n", text))?;
+    let Some(Value::Snippet(snippet)) = state.row(id(7)).and_then(Row::value) else {
+        panic!("a snippet");
+    };
+    let expected = "\"\\/\u{8}\u{c}\n\r\t\u{e9}\u{1f600}\u{e9}\0";
+    assert_eq!(snippet.script, expected);
+    // Written again, others read the same.
+    let again = put(&State::empty(true), [Value::Snippet(snippet.clone())])?;
+    assert!(again.row(id(7)).and_then(Row::value) == state.row(id(7)).and_then(Row::value));
+    Ok(())
 }
 
 #[test]
@@ -401,6 +462,20 @@ fn nesting_and_size_have_limits() {
     };
     assert!(read_snippet(&sized(MAX_VALUE)).is_ok());
     fails(read_snippet(&sized(MAX_VALUE + 1)), Error::Unusable);
+
+    // Nothing is written that others could not read.
+    let tagged = |count: usize| {
+        let Value::Host(mut host) = host(1, settings()) else {
+            panic!("a host");
+        };
+        host.tags = vec![String::new(); count];
+        State::empty(true).edit(id(1), Some(Value::Host(host)))
+    };
+    // The host, its other seven fields and the ten settings.
+    let most = 65_536 - 19;
+    let edit = tagged(most).expect("fits");
+    assert!(decode_changes(&encode_changes(&[edit]).expect("batch")).is_ok());
+    fails(tagged(most + 1), Error::Framing);
 }
 
 #[test]
@@ -442,6 +517,13 @@ fn malformed_lists_are_refused() -> Result<()> {
     let edits = (1..=129).map(edit).collect::<Result<Vec<_>>>()?;
     assert!(encode_changes(&edits[1..]).is_ok());
     fails(encode_changes(&edits), Error::Framing);
+
+    // The same limits hold for edits that did not come from a batch.
+    fails(empty.apply(edits), Error::Unusable);
+    fails(empty.apply(Vec::new()), Error::Unusable);
+    fails(empty.apply(vec![edit(2)?, edit(1)?]), Error::Unusable);
+    let deleted = put(&empty, [group(1, None)])?.edit(id(1), None)?;
+    fails(empty.apply(vec![edit(1)?, deleted]), Error::Unusable);
     Ok(())
 }
 
@@ -519,4 +601,47 @@ fn trusted_host_keys_have_one_form() {
     ] {
         assert!(!add("a", 22, &bad), "{bad}");
     }
+
+    let encoded = |parts: &[&[u8]]| {
+        let mut blob = Vec::new();
+        for part in parts {
+            blob.extend(u32::try_from(part.len()).expect("short").to_be_bytes());
+            blob.extend(*part);
+        }
+        format!(
+            "{} {}",
+            String::from_utf8_lossy(parts[0]),
+            STANDARD.encode(blob)
+        )
+    };
+    let point = |size: usize| [vec![4], vec![1; 2 * size]].concat();
+    for (good, parts) in [
+        (true, vec![b"ssh-ed25519".as_slice(), &[1; 32]]),
+        (false, vec![b"ssh-ed25519", &[1; 31]]),
+        (false, vec![b"ssh-ed25519", b""]),
+        (
+            false,
+            vec![b"ssh-ed25519", &[1; 32], b"ssh-ed25519", &[1; 32]],
+        ),
+        (false, vec![b"ssh-\ned25519", &[1; 32]]),
+        (true, vec![b"ssh-rsa", &[1, 0, 1], &[0, 0x80, 1]]),
+        (false, vec![b"ssh-rsa", &[1, 0, 1], &[0x80, 1]]),
+        (false, vec![b"ssh-rsa", &[1, 0, 1], &[0, 0x7f, 1]]),
+        (false, vec![b"ssh-rsa", &[1, 0, 1]]),
+        (true, vec![b"ecdsa-sha2-nistp256", b"nistp256", &point(32)]),
+        (true, vec![b"ecdsa-sha2-nistp384", b"nistp384", &point(48)]),
+        (true, vec![b"ecdsa-sha2-nistp521", b"nistp521", &point(66)]),
+        (false, vec![b"ecdsa-sha2-nistp256", b"nistp384", &point(48)]),
+        (false, vec![b"ecdsa-sha2-nistp256", b"nistp256", &point(31)]),
+    ] {
+        assert_eq!(add("a", 22, &encoded(&parts)), good, "{parts:?}");
+    }
+
+    // A newer version can know this one.
+    let value = known("a", 22, &encoded(&[b"ssh-mldsa-65", &[1; 32]]));
+    let value = value.encode().expect("text");
+    fails(
+        State::decode(&snapshot(&[row(9, 5, 1, 1, &value)])),
+        Error::Newer,
+    );
 }

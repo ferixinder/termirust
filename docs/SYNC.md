@@ -169,7 +169,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   Never sync session logs or their keys, command history, device settings, serial
   ports or hardware handles by default. No v1 wire kind for local-only data.
 - Decode with separate wire types in the sync crate, `deny_unknown_fields` and no
-  defaults, after one streaming pass for duplicate names, floats and limits. Never
+  defaults, from a strict parser that refuses duplicate names, floats, lists in place of
+  objects and values over the limits, and wipes its copies. Never
   decode wire data into the vault model directly. Unknown fields, kinds, enum variants
   or versions pause sync before that object. Preserve received bytes within limits,
   the old pin and pending work. Require upgrade before rewriting or compacting. Except for
@@ -188,7 +189,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   start a listener on arrival. Keep KnownHost claims separate from local trust.
   On the wire address is lowercase A-label DNS or a canonical IP without brackets, no
   patterns or hashes, and key is exactly `algorithm SP canonical-base64`, one key, with
-  the inner algorithm equal. Compare endpoint, port, algorithm and key bytes. Coalesce
+  the inner algorithm equal and nothing after the key. Known are Ed25519, RSA and ECDSA
+  over P-256, P-384 and P-521. Another algorithm counts as newer content, and is not
+  sent. Compare endpoint, port, algorithm and key bytes. Coalesce
   identical claims. New or differing keys including another algorithm require local
   fingerprint verification before trust. Never replace or delete a local pin remotely.
   Stop an actual host-key mismatch even if another computer accepted it.
