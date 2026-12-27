@@ -243,7 +243,7 @@ impl Workspace {
         }
     }
 
-    fn open(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         fn find<T: Clone>(list: &[T], matches: impl Fn(&T) -> bool) -> Option<T> {
             list.iter().find(|entry| matches(entry)).cloned()
         }

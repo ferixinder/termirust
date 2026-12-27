@@ -382,20 +382,28 @@ impl HostEditor {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let port = value(&self.port, cx);
+        // Fields that are not shown for the protocol are left out: nobody could correct or
+        // remove them.
+        let kind = self.kind(cx);
+        let is_ssh = kind == Kind::Ssh;
+        let shown = |input: &Entity<InputState>, shown: bool| match shown {
+            true => value(input, cx),
+            false => String::new(),
+        };
+        let port = shown(&self.port, kind != Kind::Serial);
         let port = match (port.is_empty(), port.parse::<u16>()) {
             (true, _) => None,
             (false, Ok(port)) if port > 0 => Some(port),
             _ => return reject(self, Msg::ErrorPort, cx),
         };
-        let keepalive = value(&self.keepalive, cx);
+        let keepalive = shown(&self.keepalive, is_ssh);
         let keepalive_seconds = match (keepalive.is_empty(), keepalive.parse::<u32>()) {
             (true, _) => None,
             (false, Ok(seconds)) => Some(seconds),
             _ => return reject(self, Msg::ErrorNumber, cx),
         };
         let mut environment = Vec::new();
-        for line in self.environment.read(cx).value().lines() {
+        for line in self.environment.read(cx).value().lines().filter(|_| is_ssh) {
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -409,9 +417,9 @@ impl HostEditor {
         }
 
         let own = self.own_identity(data(cx)).map(|i| i.id);
-        let shared = chosen(&self.identity, cx);
+        let shared = chosen(&self.identity, cx).filter(|_| is_ssh);
         let mut login = None;
-        if shared.is_none() {
+        if is_ssh && shared.is_none() {
             let password = self.password.read(cx).value();
             let identity = Identity {
                 id: own.unwrap_or_else(IdentityId::new),
@@ -427,15 +435,13 @@ impl HostEditor {
                 login = Some(identity);
             }
         }
-        // They are not shown for other protocols, and nobody could remove them there.
-        let is_ssh = self.kind(cx) == Kind::Ssh;
         let settings = Settings {
             port,
             identity: shared.or(login.as_ref().map(|i| i.id)),
             jump_hosts: chosen(&self.jump_hosts, cx).filter(|_| is_ssh),
             proxy: chosen(&self.proxy, cx).filter(|_| is_ssh),
-            agent_forwarding: chosen(&self.agent_forwarding, cx),
-            legacy_algorithms: chosen(&self.legacy_algorithms, cx),
+            agent_forwarding: chosen(&self.agent_forwarding, cx).filter(|_| is_ssh),
+            legacy_algorithms: chosen(&self.legacy_algorithms, cx).filter(|_| is_ssh),
             log_sessions: chosen(&self.log_sessions, cx),
             keepalive_seconds,
             startup_snippet: chosen(&self.snippet, cx),

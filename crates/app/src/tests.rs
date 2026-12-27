@@ -18,6 +18,7 @@ use termirust_vault::{
 };
 use zeroize::Zeroizing;
 
+use crate::editor::Item;
 use crate::files_view::FilesView;
 use crate::pane::Source;
 use crate::store::{State, data, store};
@@ -656,4 +657,52 @@ fn telnet_hosts_never_skip_the_way_their_group_wants(cx: &mut TestAppContext) {
     // The device closed the connection. Its output stays, with a way to connect again.
     window.wait_for_shells(0, cx);
     assert_eq!(window.tabs(cx), 2);
+}
+
+/// Whatever the editor does not show for a protocol could not be corrected or removed.
+#[gpui_kit::test]
+fn saving_leaves_out_what_the_protocol_does_not_use(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let login = Identity {
+        id: IdentityId::new(),
+        label: String::new(),
+        username: "admin".into(),
+        password: Some(Secret::new("secret")),
+        key: None,
+    };
+    let host = Host {
+        id: HostId::new(),
+        label: "switch".into(),
+        address: "192.0.2.1".into(),
+        protocol: Protocol::Telnet,
+        group: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        settings: Settings {
+            port: Some(2323),
+            identity: Some(login.id),
+            agent_forwarding: Some(true),
+            keepalive_seconds: Some(5),
+            environment: vec![("A".into(), "b".into())],
+            ..Settings::default()
+        },
+    };
+    let id = host.id;
+    change(cx, move |w| {
+        w.put(&login)?;
+        w.put(&host)
+    });
+    let workspace = window.workspace.clone();
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.open(Item::Host(id), window, cx));
+    });
+    window.click("save", cx);
+    cx.read(|cx| {
+        let expected = Settings {
+            port: Some(2323),
+            ..Settings::default()
+        };
+        assert_eq!(data(cx).host(id).expect("host").settings, expected);
+        assert!(data(cx).identities.is_empty());
+    });
 }
