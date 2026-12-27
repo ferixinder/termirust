@@ -61,7 +61,8 @@ impl SyncPage {
         self.form = Some(Form {
             way,
             code,
-            address: text("", window, cx),
+            // Hidden, in case the recovery code is pasted here.
+            address: password("", window, cx),
             secrets: false,
             draft: None,
         });
@@ -217,7 +218,7 @@ impl SyncPage {
             })
             .when(form.way == Way::Recover, |this| {
                 let hint = small(t(Msg::SyncRecoverMoved, cx), cx);
-                this.child(input(Msg::SyncEndpointCode, &form.address, cx).child(hint))
+                this.child(password_input(Msg::SyncEndpointCode, &form.address, cx).child(hint))
             })
             .child(
                 h_flex()

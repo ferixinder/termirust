@@ -8644,7 +8644,7 @@ dependencies = [
 
 [[package]]
 name = "termirust"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8679,7 +8679,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-complete"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8688,7 +8688,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-console"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "parking_lot",
@@ -8701,7 +8701,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-files"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-lite",
  "futures-util",
@@ -8715,7 +8715,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fluent-bundle",
  "sys-locale",
@@ -8724,7 +8724,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "crypto_secretbox",
@@ -8740,7 +8740,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-mosh"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "async-channel",
@@ -8758,7 +8758,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-ssh"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -8776,7 +8776,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-sync-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "rcgen",
@@ -8798,7 +8798,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-sync-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -8821,7 +8821,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-sync-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8845,7 +8845,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-terminal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8859,7 +8859,7 @@ dependencies = [
 
 [[package]]
 name = "termirust-vault"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",

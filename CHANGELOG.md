@@ -5,6 +5,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+Sync is new: keep a backup of the vault as well. The programs are still not signed, so Windows
+and macOS may warn when you start them.
+
 ### Added
 
 - Import from OpenSSH, PuTTY and CSV files.
@@ -24,6 +29,12 @@ follow [Semantic Versioning](https://semver.org/).
 - A check for new versions on GitHub, which can be turned off.
 - Encrypted sync between computers through a server of your own, `termirust-sync`, with a
   recovery code and a choice about passwords and private keys.
+- The sync server as a program for Windows, macOS and Linux, as a Docker image, and with a
+  script that installs and updates it on Linux.
+
+### Fixed
+
+- Typing at the moment a session ends could make its tab hang.
 
 ## [0.1.0] - 2026-12-27
 
