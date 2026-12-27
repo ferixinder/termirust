@@ -40,6 +40,8 @@ pub(crate) struct Walk {
     pub end: Chain,
     /// The signed id of the very first object.
     pub first: Option<Hash>,
+    /// Whether somebody turned syncing of secrets on or off on the way.
+    pub is_flipped: bool,
 }
 
 /// Where a device was before.
@@ -84,6 +86,7 @@ impl Walk {
             items: Vec::new(),
             end: from.clone(),
             first: None,
+            is_flipped: false,
         };
         let mut has_newest = newest == from.pin();
         while walk.end.pin() != target {
@@ -96,7 +99,8 @@ impl Walk {
                 match object {
                     Object::Manifest(bytes) => {
                         let before = walk.end.clone();
-                        walk.end.verify_manifest(bytes)?;
+                        let manifest = walk.end.verify_manifest(bytes)?;
+                        walk.is_flipped |= manifest.action() == Action::ChangePreference;
                         walk.start = before;
                         walk.items.clear();
                         walk.items.push(Item::Manifest(bytes.to_vec()));
@@ -134,13 +138,15 @@ impl Walk {
                     let blob = remote.blob(keys, manifest.digest(), MAX_SNAPSHOT)?;
                     manifest.check_blob(&blob)?;
                     let action = manifest.action();
-                    let is_expected = |next: &State| match action {
-                        Action::Create => next.rows().next().is_none(),
-                        _ => {
-                            !is_known
-                                || known.accepts == manifest.pin().manifest
-                                || known.state.becomes(next, action)
-                        }
+                    let check = |next: State| {
+                        let follows = known.state.follows(&next).ok_or(Fault::Unusable)?;
+                        let is_expected = match action {
+                            Action::Create => next.rows().next().is_none(),
+                            _ if known.accepts == manifest.pin().manifest => true,
+                            _ if is_known => known.state.becomes(&next, action),
+                            _ => follows,
+                        };
+                        is_expected.then_some(next).ok_or(Fault::Differs)
                     };
                     let opened = match manifest.open(keys, &blob) {
                         Err(Content::Forbidden) => return Err(Error::Removed),
@@ -148,10 +154,7 @@ impl Walk {
                         Ok((key, content)) => {
                             taken.journal = 0;
                             let state = State::decode(content.as_ref()).map_err(Fault::from);
-                            state.and_then(|state| {
-                                let state = is_expected(&state).then_some(state);
-                                Ok((state.ok_or(Fault::Differs)?, Some(key)))
-                            })
+                            state.and_then(check).map(|state| (state, Some(key)))
                         }
                     };
                     (manifest.author(), opened)

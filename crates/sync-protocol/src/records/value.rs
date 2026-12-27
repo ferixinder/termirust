@@ -333,7 +333,10 @@ impl Value {
             Self::Group(group) => Some(&group.settings),
             _ => None,
         };
+        // An empty secret would mean the same as none, but take up other space.
+        let is_empty = |field: &&Hidden| field.as_ref().is_some_and(|text| text.is_empty());
         if settings.is_some_and(|settings| settings.log_sessions.is_some())
+            || self.hidden().iter().any(is_empty)
             || (!secrets && self.hidden().iter().any(|field| field.is_some()))
         {
             return Err(Error::Unusable);

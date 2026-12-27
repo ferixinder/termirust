@@ -12,6 +12,7 @@ use termirust_vault::Vault;
 use zeroize::Zeroizing;
 
 use crate::account::{Account, Outbox, load_links, save_links};
+use crate::merge::Preference;
 use crate::remote::{Remote, Transport};
 use crate::walk::{Fault, Known, Taken, Walk};
 use crate::{Error, Result};
@@ -128,7 +129,8 @@ fn adopt(vault: &Vault, account: &Account) -> Result<()> {
         };
         w.delete_sync()?;
         let old = before.map_or_else(|| State::empty(false), |old| old.state);
-        links.pull(w, &old, &account.state, false)?;
+        // Nobody knows whether secrets were off in the meantime.
+        links.pull(w, &old, &account.state, Preference::Flipped)?;
         save_links(w, &links)?;
         account.save(w)
     })
@@ -239,6 +241,7 @@ pub fn join(
     let device = NewDeviceKeys::generate()?;
     let keys = device.keys()?;
     let mut remote = Remote {
+        vault,
         transport,
         context: invitation.context,
         endpoint: invitation.endpoint.clone(),
@@ -267,13 +270,15 @@ pub fn join(
 
     let (genesis, added) = find_add(&mut remote, &keys, history)?;
     // Others may have gone on since then.
-    let (_, taken) = open(&mut remote, &keys, genesis, added)?;
+    let (end, taken) = open(&mut remote, &keys, genesis, added)?;
     let (Some(chain), Some(key)) = (taken.chain, taken.key) else {
         return Err(Content::Unusable.into());
     };
     let endpoint = remote.endpoint.clone();
     let mut account = device.account(endpoint, genesis, chain, key, taken.state);
     account.journal = taken.journal;
+    // The server must also not hide what could not be used.
+    account.newest = end.pin();
     adopt(vault, &account)
 }
 
@@ -314,7 +319,7 @@ impl Recovery {
     pub fn open(vault: &Vault, transport: &mut dyn Transport, code: &str) -> Result<Self> {
         let code = RecoveryCode::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
         let keys = Keys::recovery(code.context, &code.seed)?;
-        let mut remote = Self::connect(&code, transport)?;
+        let mut remote = Self::connect(&code, vault, transport)?;
         let known = vault.try_write(Account::load)?;
         let known = known.filter(|account| account.context() == code.context);
         let genesis = Pin {
@@ -340,8 +345,13 @@ impl Recovery {
         })
     }
 
-    fn connect<'a>(code: &RecoveryCode, transport: &'a mut dyn Transport) -> Result<Remote<'a>> {
+    fn connect<'a>(
+        code: &RecoveryCode,
+        vault: &'a Vault,
+        transport: &'a mut dyn Transport,
+    ) -> Result<Remote<'a>> {
         let mut remote = Remote {
+            vault,
             transport,
             context: code.context,
             endpoint: code.endpoint.clone(),
@@ -373,7 +383,7 @@ impl Recovery {
         transport: &mut dyn Transport,
         secrets: bool,
     ) -> Result<()> {
-        let mut remote = Self::connect(&self.code, transport)?;
+        let mut remote = Self::connect(&self.code, vault, transport)?;
         let state = self.state.clone();
         let state = state.unwrap_or_else(|| State::empty(secrets));
         let device = NewDeviceKeys::generate()?;

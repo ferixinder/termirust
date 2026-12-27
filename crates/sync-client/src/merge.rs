@@ -39,6 +39,17 @@ pub struct Conflict {
     pub theirs: Option<Value>,
 }
 
+/// What happened to syncing of secrets between two states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preference {
+    /// Nothing besides what the states show.
+    Same,
+    /// The user turned it on or off here, so this device sends its own secrets.
+    Chosen,
+    /// It was changed, maybe back to what it was.
+    Flipped,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Mine,
@@ -114,9 +125,13 @@ impl<'a> View<'a> {
     fn mine(&self, id: Id, secrets: bool) -> Option<Value> {
         let local = self.local(id)?;
         let find = |id: Uuid| {
-            let target = self.locals.get(&id)?;
-            let wire = self.links.ids.get(&id).filter(|_| target.is_synced())?;
-            inner(*wire).ok().map(Reference)
+            let wire = self.links.ids.get(&id)?;
+            let is_there = match self.locals.get(&id) {
+                Some(target) => target.is_synced(),
+                // Deleted here, but the user may still take it back.
+                None => self.links.conflicts.contains_key(wire),
+            };
+            inner(*wire).ok().filter(|_| is_there).map(Reference)
         };
         let withheld = self.links.withheld.get(&outer(id)).copied();
         let secrets = secrets && (withheld.is_none() || withheld != local.secrets());
@@ -164,7 +179,11 @@ impl<'a> View<'a> {
 
     /// Cleans up what still pointed to deleted records, as deleting them here does.
     fn repair(&mut self, writer: &Writer<'_>) -> Result<()> {
-        let ids: BTreeSet<Uuid> = self.locals.keys().copied().collect();
+        let mut ids: BTreeSet<Uuid> = self.locals.keys().copied().collect();
+        // Until the user has chosen, a deleted record in a conflict can come back.
+        let open = |wire: &Uuid| self.links.conflicts.contains_key(wire);
+        let open = self.links.ids.iter().filter(|(_, wire)| open(wire));
+        ids.extend(open.map(|(local, _)| *local));
         let mut orphans = Vec::new();
         for (id, local) in &mut self.locals {
             let group = match local {
@@ -191,24 +210,53 @@ impl<'a> View<'a> {
     }
 }
 
+impl View<'_> {
+    /// Whether taking `theirs` over would drop or replace a secret that only this device
+    /// has. That is up to the user.
+    fn costs_secret(&self, id: Id, theirs: &Value, keep: bool) -> bool {
+        let Some(old) = self.local(id) else {
+            return false;
+        };
+        let Some(secrets) = old.secrets() else {
+            return false;
+        };
+        let next = Local::from_wire(theirs.clone(), Uuid::nil(), Some(old), &|_| None, keep);
+        keep && next.is_some_and(|next| next.secrets() != Some(secrets))
+    }
+
+    /// Records that others deleted, but that something in the vault still uses.
+    /// Connecting without a proxy, for example, could reveal what it is meant to hide.
+    /// Groups and the forwards of a host are no such use: they are cleaned up.
+    fn still_used(&self, deleted: &BTreeSet<Id>, replaced: &BTreeSet<Id>) -> BTreeSet<Id> {
+        let kept = self.names.keys().filter(|id| !replaced.contains(id));
+        let values = kept.filter_map(|id| self.mine(*id, false));
+        let values = values.filter(|value| !matches!(value, Value::Forward(_)));
+        let used = values.flat_map(|value| value.references());
+        let used = used.filter(|(kind, id)| *kind != Kind::Group && deleted.contains(id));
+        used.map(|(_, id)| id).collect()
+    }
+}
+
 impl Links {
-    /// Takes over what changed between two accepted states. `chose_secrets` is set on the
-    /// device where the user turned syncing of secrets on, which then sends its own.
+    /// Takes over what changed between two accepted states.
     pub fn pull(
         &mut self,
         writer: &Writer<'_>,
         old: &State,
         new: &State,
-        chose_secrets: bool,
+        preference: Preference,
     ) -> Result<()> {
         let mut view = View::new(writer, self, new)?;
+        let was_on = old.secrets() && preference != Preference::Flipped;
         if !new.secrets() {
             view.links.withheld.clear();
-        } else if !old.secrets() && !chose_secrets {
-            for (id, local) in &view.names {
-                let secrets = view.locals.get(local).and_then(Local::secrets);
-                if let Some(secrets) = secrets {
-                    view.links.withheld.insert(outer(*id), secrets);
+        } else if !was_on && preference != Preference::Chosen {
+            for id in view.names.keys().copied().collect::<Vec<_>>() {
+                let secrets = view.local(id).and_then(Local::secrets);
+                // What the user entered while it was on is meant to be sent.
+                let is_new = old.secrets() && view.mine(id, true).as_ref() != value(old, id);
+                if let Some(secrets) = secrets.filter(|_| !is_new) {
+                    view.links.withheld.insert(outer(id), secrets);
                 }
             }
         }
@@ -217,6 +265,15 @@ impl Links {
             .rows()
             .filter(|(id, row)| row.kind() != Kind::Device && old.row(*id) != Some(*row))
             .collect();
+        // No kind ever changes. If it does, it is not the same record.
+        for (id, row) in &changed {
+            if view
+                .local(*id)
+                .is_some_and(|local| local.kind() != row.kind())
+            {
+                view.unlink(*id);
+            }
+        }
         // New records first, because the others can refer to them in any order.
         let mut added = BTreeSet::new();
         for (id, row) in &changed {
@@ -242,7 +299,7 @@ impl Links {
                 continue;
             }
             // Turning secrets off or on is no change of the records themselves.
-            let secrets = old.secrets() && new.secrets();
+            let secrets = was_on && new.secrets();
             let print = |value: Option<Value>| {
                 let mut value = value;
                 if let Some(value) = value.as_mut().filter(|_| !secrets) {
@@ -255,6 +312,17 @@ impl Links {
             let base = open.unwrap_or(common);
             let before = print(view.mine(id, secrets))?;
             let same = open.is_none() && common == print(theirs.cloned())?;
+            // Somebody went on from an older version. The user has agreed to that, but what
+            // is lost there is still here.
+            let is_older = old
+                .row(id)
+                .is_some_and(|before| before.revision() >= row.revision());
+            let had_secret = value(old, id).is_some_and(|value| value.clone().hide());
+            let keep = !new.secrets()
+                || !was_on
+                || !had_secret
+                || view.links.withheld.contains_key(&outer(id));
+            let costs_secret = theirs.is_some_and(|theirs| view.costs_secret(id, theirs, keep));
             // With a secret from elsewhere there is nothing left to keep to ourselves.
             if theirs.is_some_and(|value| value.clone().hide()) {
                 view.links.withheld.remove(&outer(id));
@@ -264,15 +332,30 @@ impl Links {
                 if theirs.is_none() {
                     view.unlink(id);
                 }
+            } else if is_older {
+                let theirs = print(theirs.cloned())?;
+                view.links.conflicts.insert(outer(id), theirs);
+            } else if costs_secret {
+                view.links.conflicts.insert(outer(id), base);
             } else if added.contains(&id) || before == base {
-                accepted.push((id, row));
+                accepted.push((id, row, keep, base));
             } else if !same || theirs.is_some_and(|value| value.clone().hide()) {
                 view.links.conflicts.insert(outer(id), base);
             }
         }
-        for (id, row) in accepted {
-            let had_secret = value(old, id).is_some_and(|value| value.clone().hide());
-            let keep = !new.secrets() || !had_secret;
+        loop {
+            let deleted = accepted.iter().filter(|(_, row, ..)| row.value().is_none());
+            let deleted = deleted.map(|(id, ..)| *id).collect();
+            let replaced = accepted.iter().map(|(id, ..)| *id).collect();
+            let used = view.still_used(&deleted, &replaced);
+            if used.is_empty() {
+                break;
+            }
+            for (id, _, _, base) in accepted.extract_if(.., |(id, ..)| used.contains(id)) {
+                view.links.conflicts.insert(outer(id), base);
+            }
+        }
+        for (id, row, keep, _) in accepted {
             view.accept(writer, id, row.kind(), row.value(), keep)?;
         }
         view.repair(writer)
@@ -304,7 +387,9 @@ impl Links {
                 }
                 continue;
             }
+            // Nobody has it any more, so it is simply sent again.
             let Some(row) = state.row(id) else {
+                view.links.conflicts.remove(&outer(id));
                 continue;
             };
             open.push(Conflict {
@@ -337,7 +422,7 @@ impl Links {
             if row.value().is_none() {
                 view.unlink(id);
             }
-            return Ok(());
+            return view.repair(writer);
         }
         if choice == Choice::Both
             && let Some(mine) = view.local(id)

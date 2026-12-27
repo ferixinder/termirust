@@ -1,8 +1,11 @@
 //! Calls to the relay, independent of how the bytes get there.
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use termirust_sync_protocol::relay::{self, Upload};
 use termirust_sync_protocol::{Context, Endpoint, Hash, Id, Keys, Login, Pin, Secret, Slot};
+
+use termirust_vault::Vault;
 
 use crate::{Error, Result};
 
@@ -28,6 +31,11 @@ pub trait Transport: Send {
     /// Where the next requests go. Never anywhere else, also not after a redirect.
     fn connect(&mut self, endpoint: &Endpoint) -> Result<()>;
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer>;
+
+    /// Passes the time until the server wants to be asked again.
+    fn pause(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
 }
 
 impl Transport for Box<dyn Transport> {
@@ -37,6 +45,10 @@ impl Transport for Box<dyn Transport> {
 
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
         self.as_mut().send(ask)
+    }
+
+    fn pause(&mut self, time: Duration) {
+        self.as_mut().pause(time);
     }
 }
 
@@ -48,7 +60,12 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// How often in a row a part of a long history may fail to arrive.
+const PATIENCE: usize = 5;
+
 pub(crate) struct Remote<'a> {
+    /// Nothing goes on once it is locked.
+    pub vault: &'a Vault,
     pub transport: &'a mut dyn Transport,
     pub context: Context,
     pub endpoint: Endpoint,
@@ -138,6 +155,28 @@ impl Remote<'_> {
         Err(Error::Removed)
     }
 
+    pub fn pause(&mut self, seconds: u32) -> Result<()> {
+        for _ in 0..seconds.max(1) {
+            self.vault.check_open()?;
+            self.transport.pause(Duration::from_secs(1));
+        }
+        Ok(self.vault.check_open()?)
+    }
+
+    /// A part of something long. The server limits how much one client reads in a minute,
+    /// and starting again from the beginning would never get to the end. A new device would
+    /// even lose its keys, which nobody else knows.
+    fn read(&mut self, keys: &Keys, path: &str, limit: usize) -> Result<Vec<u8>> {
+        for _ in 0..PATIENCE {
+            match self.member_call(keys, false, path, &[], limit) {
+                Err(Error::Busy { wait }) => self.pause(wait)?,
+                Err(Error::Offline(_)) => self.pause(5)?,
+                result => return result,
+            }
+        }
+        self.member_call(keys, false, path, &[], limit)
+    }
+
     pub fn enroll(&mut self, token: &Secret, upload: Upload<'_>) -> Result<Pin> {
         let body = upload.encode_account(token)?;
         let pin = self.call(Ask {
@@ -162,7 +201,7 @@ impl Remote<'_> {
 
     pub fn after(&mut self, keys: &Keys, head: Hash, target: Hash) -> Result<Vec<u8>> {
         let path = format!("after/{}/{}", hex(&head), hex(&target));
-        let page = self.member_call(keys, false, &path, &[], relay::MAX_AFTER);
+        let page = self.read(keys, &path, relay::MAX_AFTER);
         page.map_err(|err| match err {
             // It does not know the point this device had already verified.
             Error::Refused(409) => Error::Rollback,
@@ -171,7 +210,7 @@ impl Remote<'_> {
     }
 
     pub fn blob(&mut self, keys: &Keys, digest: Hash, limit: usize) -> Result<Vec<u8>> {
-        self.member_call(keys, false, &format!("blob/{}", hex(&digest)), &[], limit)
+        self.read(keys, &format!("blob/{}", hex(&digest)), limit)
     }
 
     pub fn submit(&mut self, keys: &Keys, is_epoch: bool, upload: Upload<'_>) -> Result<Pin> {

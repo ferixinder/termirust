@@ -10,11 +10,12 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::account::{
-    Account, Device, News, Outbox, load_links, name, news, note_devices, save_links, save_news,
+    Account, Device, MAX_NAME, News, Outbox, load_links, name, news, note_devices, save_links,
+    save_news,
 };
 use crate::join::{Attempt, Compare, compact};
-use crate::merge::inner;
-use crate::remote::{Remote, Transport};
+use crate::merge::{Preference, inner};
+use crate::remote::{Remote, Transport, short_id};
 use crate::walk::{Fault, Known, Walk};
 use crate::{Choice, Conflict, Error, Result};
 
@@ -65,7 +66,15 @@ impl Status {
             let mut links = load_links(w)?;
             let conflicts = links.conflicts(w, &account.state)?;
             save_links(w, &links)?;
-            let named = |id| Ok::<_, Error>(name(&account.state, inner(id)?));
+            // Names can be the same, by accident or on purpose.
+            let named = |id| {
+                let id = inner(id)?;
+                let (name, short) = (name(&account.state, id), short_id(id));
+                Ok::<_, Error>(match name == short {
+                    true => name,
+                    false => format!("{name} ({short})"),
+                })
+            };
             let news = news(w)?.into_iter().map(|news| {
                 Ok(match news {
                     News::Added(id) => News::Added(named(id)?),
@@ -113,6 +122,8 @@ pub struct Engine<T> {
     vault: Vault,
     transport: T,
     name: String,
+    /// Whom the next two belong to. The user can move to another account.
+    device: Option<Id>,
     token: Option<Secret>,
     broken: Option<Broken>,
     changed: bool,
@@ -124,7 +135,8 @@ impl<T: Transport> Engine<T> {
         Self {
             vault,
             transport,
-            name: name.trim().chars().take(64).collect(),
+            name: name.trim().chars().take(MAX_NAME).collect(),
+            device: None,
             token: None,
             broken: None,
             changed: false,
@@ -140,11 +152,16 @@ impl<T: Transport> Engine<T> {
     fn run<R>(&mut self, work: impl FnOnce(&mut Run<'_>) -> Result<R>) -> Result<R> {
         let account = self.vault.try_write(Account::load)?;
         let account = account.ok_or(Error::Off)?;
+        if self.device.replace(account.device) != Some(account.device) {
+            self.token = None;
+            self.broken = None;
+        }
         let mut run = Run {
             vault: &self.vault,
             name: &self.name,
             keys: account.keys()?,
             remote: Remote {
+                vault: &self.vault,
                 transport: &mut self.transport,
                 context: account.context(),
                 endpoint: account.endpoint.clone(),
@@ -176,7 +193,7 @@ impl<T: Transport> Engine<T> {
         self.run(|run| {
             if let Some(broken) = run.broken.take() {
                 run.account.accepts = broken.id;
-                run.vault.try_write(|w| run.account.save(w))?;
+                run.write(|w| run.account.save(w))?;
             }
             run.sync()?;
             Ok(run.report())
@@ -200,7 +217,9 @@ impl<T: Transport> Engine<T> {
     fn change(&mut self, change: Change) -> Result<Report> {
         self.run(|run| {
             for _ in 0..3 {
-                run.sync()?;
+                // What is waiting here goes out afterwards. Before, a removed device could
+                // still read it, and a change that cannot be sent would keep it in.
+                run.pull_all()?;
                 if run.change(&change)? {
                     run.sync()?;
                     return Ok(run.report());
@@ -272,14 +291,21 @@ impl Run<'_> {
         })
     }
 
-    fn sync(&mut self) -> Result<()> {
+    fn pull_all(&mut self) -> Result<()> {
         self.finish_setup()?;
         for _ in 0..ROUNDS {
             match self.pull() {
                 // A new snapshot came in between.
-                Err(Error::Refused(404 | 410)) => continue,
-                result => result?,
+                Err(Error::Refused(404 | 410)) => (),
+                result => return result,
             }
+        }
+        Err(Error::Busy { wait: 1 })
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        for _ in 0..ROUNDS {
+            self.pull_all()?;
             if self.broken.is_some() || !self.push()? {
                 return Ok(());
             }
@@ -337,7 +363,7 @@ impl Run<'_> {
         if let Some(outbox) = outbox
             && walk.first == Some(hash(&outbox.header))
         {
-            self.settle(outbox)?;
+            self.settle(outbox, true)?;
             if self.account.chain.pin() == target {
                 return Ok(());
             }
@@ -352,6 +378,10 @@ impl Run<'_> {
             accepts: self.account.accepts,
         };
         let end = walk.end.clone();
+        let preference = match walk.is_flipped {
+            true => Preference::Flipped,
+            false => Preference::Same,
+        };
         let taken = walk.take(&mut self.remote, &self.keys, known)?;
         let old_state = std::mem::replace(&mut self.account.state, taken.state);
         let old_roster = self.account.chain.roster().cloned();
@@ -365,7 +395,7 @@ impl Run<'_> {
         self.account.newest = end.pin();
         self.write(|w| {
             let mut links = load_links(w)?;
-            links.pull(w, &old_state, &self.account.state, false)?;
+            links.pull(w, &old_state, &self.account.state, preference)?;
             save_links(w, &links)?;
             note_devices(w, old_roster.as_ref(), self.account.chain.roster())?;
             // Another object has the place that this one was made for.
@@ -387,8 +417,13 @@ impl Run<'_> {
 
     /// Returns whether there may be more to do.
     fn push(&mut self) -> Result<bool> {
+        let mut outbox = self.write(Outbox::load)?;
+        if outbox.as_ref().is_some_and(|outbox| outbox.is_epoch) {
+            // It did not arrive. Letting a device in again needs the user.
+            self.write(Outbox::clear)?;
+            outbox = None;
+        }
         let account = &self.account;
-        let outbox = self.write(Outbox::load)?;
         let is_long = account.chain.pin().sequence >= BATCHES || account.journal >= JOURNAL;
         if outbox.is_none() && is_long {
             self.change(&Change::Compact)?;
@@ -402,9 +437,9 @@ impl Run<'_> {
             },
         };
         match self.submit(&outbox) {
-            Ok(()) => self.settle(outbox)?,
+            Ok(()) => self.settle(outbox, false)?,
             Err(Error::Refused(409)) => (),
-            Err(Error::Refused(507)) if !outbox.is_epoch => {
+            Err(Error::Refused(507)) => {
                 self.write(Outbox::clear)?;
                 if self.account.chain.pin().sequence == 0 {
                     return Err(Error::Full);
@@ -455,11 +490,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// The server has a request of this device, directly after the last known point.
-    fn settle(&mut self, outbox: Outbox) -> Result<()> {
+    /// The server has a request of this device, directly after the last known point. With
+    /// `is_late` the user was told that it failed.
+    fn settle(&mut self, outbox: Outbox, is_late: bool) -> Result<()> {
         let account = &mut self.account;
         let was_newest = account.newest == account.chain.pin();
         let old = account.state.clone();
+        let old_roster = account.chain.roster().cloned();
         let mut chose_secrets = false;
         if outbox.is_epoch {
             let manifest = account.chain.verify_manifest(&outbox.header)?;
@@ -478,10 +515,13 @@ impl Run<'_> {
         self.write(|w| {
             let mut links = load_links(w)?;
             if chose_secrets {
-                links.pull(w, &old, &self.account.state, true)?;
+                links.pull(w, &old, &self.account.state, Preference::Chosen)?;
             }
             links.pushed(&self.account.state);
             save_links(w, &links)?;
+            if is_late {
+                note_devices(w, old_roster.as_ref(), self.account.chain.roster())?;
+            }
             Outbox::clear(w)?;
             self.account.save(w)
         })
@@ -528,11 +568,16 @@ impl Run<'_> {
             self.write(|w| outbox.save(w))?;
         }
         match self.submit(&outbox) {
-            Err(Error::Refused(409)) => return Ok(false),
+            Err(Error::Refused(409)) => {
+                if is_next {
+                    self.write(Outbox::clear)?;
+                }
+                return Ok(false);
+            }
             result => result?,
         }
         if is_next {
-            self.settle(outbox)?;
+            self.settle(outbox, false)?;
         }
         Ok(true)
     }

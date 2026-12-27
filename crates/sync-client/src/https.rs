@@ -1,7 +1,7 @@
 //! Requests over TLS 1.3 to exactly one server.
 use std::io::Read as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 
 use crate::remote::{Answer, Ask, Transport};
 use crate::{Error, Result};
+
+/// Enough for the largest snapshot over a slow line.
+const LONGEST_ANSWER: Duration = Duration::from_secs(600);
 
 /// Connects to servers with a normal certificate or with the one from the setup code.
 #[derive(Default)]
@@ -73,9 +76,19 @@ impl Transport for Https {
         let status = response.status().as_u16();
         // One more, so that the caller sees that it is too long.
         let mut body = Vec::new();
-        let limit = ask.limit as u64 + 1;
-        let read = response.take(limit).read_to_end(&mut body);
-        read.map_err(offline)?;
+        let mut rest = response.take(ask.limit as u64 + 1);
+        // The time limit of the client only counts for each piece.
+        let until = Instant::now() + LONGEST_ANSWER;
+        while (&mut rest)
+            .take(64 * 1024)
+            .read_to_end(&mut body)
+            .map_err(offline)?
+            > 0
+        {
+            if Instant::now() > until {
+                return Err(Error::Offline("the answer takes too long".into()));
+            }
+        }
         Ok(Answer {
             status,
             retry_after,

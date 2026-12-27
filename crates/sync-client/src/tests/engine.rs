@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use termirust_sync_protocol::relay::Upload;
-use termirust_sync_protocol::{Endpoint, Pin, Proposal, records};
+use termirust_sync_protocol::{Action, Endpoint, Id, Pin, Proposal, records};
 use termirust_sync_server::{Relay, http};
 
 use super::*;
@@ -104,6 +104,9 @@ struct Trouble {
     lose: Option<&'static str>,
     /// What the server claims its head to be.
     head: Option<Pin>,
+    /// How many reads the server allows until it wants a pause.
+    reads: Option<usize>,
+    pauses: u64,
 }
 
 #[derive(Clone)]
@@ -126,6 +129,16 @@ impl Transport for Wire {
                 retry_after: None,
                 body: head.encode()?.to_vec(),
             });
+        }
+        if !ask.post && (ask.path.contains("/blob/") || ask.path.contains("/after/")) {
+            if trouble.reads == Some(0) {
+                return Ok(Answer {
+                    status: 429,
+                    retry_after: Some(3),
+                    body: Vec::new(),
+                });
+            }
+            trouble.reads = trouble.reads.map(|left| left - 1);
         }
         let method = if ask.post { "POST" } else { "GET" };
         let mut head = format!("{method} {} HTTP/1.1\r\nHost: sync.example\r\n", ask.path);
@@ -155,6 +168,14 @@ impl Transport for Wire {
             retry_after: None,
             body,
         })
+    }
+
+    fn pause(&mut self, _: Duration) {
+        let mut trouble = self.trouble.lock().expect("lock");
+        trouble.pauses += 1;
+        if trouble.pauses.is_multiple_of(3) {
+            trouble.reads = Some(4);
+        }
     }
 }
 
@@ -195,7 +216,9 @@ impl Synced {
     fn submit(&mut self, is_epoch: bool, propose: impl FnOnce(&Account) -> Proposal) {
         let account = self.account();
         let proposal = propose(&account);
+        let vault = self.vault.vault.clone();
         let mut remote = Remote {
+            vault: &vault,
             transport: &mut self.wire,
             context: account.context(),
             endpoint: account.endpoint.clone(),
@@ -435,6 +458,10 @@ fn the_choice_about_secrets_reaches_everyone() {
     assert!(values.all(|value| !value.clone().hide()));
 }
 
+fn told(name: String, id: Id) -> String {
+    format!("{name} ({})", crate::remote::short_id(id))
+}
+
 #[test]
 fn removed_devices_stay_out_and_others_hear_of_it() {
     let server = Server::start();
@@ -456,9 +483,9 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
             .is_some_and(|c| c.name.starts_with("computer "))
     );
     let expected = [
-        News::Added(b_name.clone()),
-        News::Added(c_name.expect("listed").name),
-        News::Removed(b_name),
+        News::Added(told(b_name.clone(), lost)),
+        News::Added(told(c_name.expect("listed").name, c.account().device)),
+        News::Removed(told(b_name, lost)),
     ];
     let mut news = a.status().news;
     // It added b itself.
@@ -592,7 +619,7 @@ fn a_snapshot_with_other_content_needs_consent() {
         account
             .chain
             .propose_manifest(
-                termirust_sync_protocol::Action::Compact,
+                Action::Compact,
                 &account.keys().expect("keys"),
                 roster.recovery,
                 &roster.devices,
@@ -610,4 +637,123 @@ fn a_snapshot_with_other_content_needs_consent() {
     let mut c = add_device(&server, &mut a);
     c.sync();
     assert_eq!(c.labels(), ["lost"]);
+}
+
+#[test]
+fn a_long_history_is_read_with_pauses() {
+    let server = Server::start();
+    let (mut a, code) = server.first_device(true);
+    for n in 0..6 {
+        a.vault.put(&host(&n.to_string()));
+        a.sync();
+    }
+    let mut b = server.device();
+    b.trouble.lock().expect("lock").reads = Some(1);
+    let (invited, joined) = pair_with(&mut a, &mut b, true);
+    invited.expect("invited");
+    joined.expect("joined");
+    assert_eq!(b.labels().len(), 6);
+
+    let mut c = server.device();
+    c.trouble.lock().expect("lock").reads = Some(1);
+    let vault = c.vault.vault.clone();
+    let recovery = Recovery::open(&vault, &mut c.wire, &code).expect("opened");
+    assert_eq!(recovery.records(), Some(6));
+    assert!(c.trouble.lock().expect("lock").pauses >= 3);
+}
+
+#[test]
+fn a_removed_device_does_not_get_what_was_waiting() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    a.sync();
+    let key = b.account().key.to_bytes();
+    let before = a.account().chain.pin();
+    a.vault.put(&identity("new"));
+    a.engine.remove(vec![b.account().device]).expect("removed");
+    // The first thing the server got is the removal, and the password has the new key.
+    let after = a.account();
+    assert_eq!(
+        (after.chain.pin().epoch, after.chain.pin().sequence),
+        (before.epoch + 1, 1)
+    );
+    assert_ne!(after.key.to_bytes(), key);
+    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(b.vault.all::<Identity>().is_empty());
+
+    // Nor does anybody get a secret that was entered just before they were turned off.
+    let mut c = add_device(&server, &mut a);
+    let mut mine = a.vault.one::<Identity>();
+    mine.password = Some(Secret::new("newer"));
+    a.vault.put(&mine);
+    a.engine.sync_secrets(false).expect("changed");
+    c.sync();
+    assert_eq!(password(&c.vault).as_deref(), Some("new"));
+    assert_eq!(password(&a.vault).as_deref(), Some("newer"));
+}
+
+#[test]
+fn a_late_invitation_is_not_sent_again() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = server.device();
+    a.lose("/epochs");
+    let (invited, joined) = pair_with(&mut a, &mut b, true);
+    // It arrived, but the user was told that it failed.
+    assert!(matches!(invited, Err(Error::Offline(_))));
+    joined.expect("joined");
+    a.sync();
+    assert_eq!(a.status().news.len(), 1);
+}
+
+#[test]
+fn an_older_snapshot_costs_no_edits() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("old"));
+    a.sync();
+    let mut b = add_device(&server, &mut a);
+    let old = b.account().state;
+    rename(&a.vault, "newer");
+    a.sync();
+    b.sync();
+    b.submit(true, |account| {
+        let roster = account.chain.roster().expect("a roster");
+        account
+            .chain
+            .propose_manifest(
+                Action::Compact,
+                &account.keys().expect("keys"),
+                roster.recovery,
+                &roster.devices,
+                &old.encode().expect("encoded"),
+            )
+            .expect("signed")
+    });
+    assert_eq!(a.sync().problem.expect("a problem").fault, Fault::Differs);
+    a.engine.accept().expect("accepted");
+    assert_eq!(a.labels(), ["newer"]);
+    let conflicts = a.status().conflicts;
+    assert_eq!(conflicts.len(), 1);
+    Status::resolve(&a.vault.vault, conflicts[0].id, Choice::Mine).expect("resolved");
+    a.sync();
+    let mut c = add_device(&server, &mut a);
+    c.sync();
+    assert_eq!(c.labels(), ["newer"]);
+}
+
+#[test]
+fn an_engine_forgets_the_account_before() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.submit_batch(b"nonsense");
+    assert!(a.sync().problem.is_some());
+    Status::turn_off(&a.vault.vault).expect("off");
+    let draft = Draft::new(&server.setup_code(), true).expect("draft");
+    let code = draft.recovery_code();
+    draft.confirm(code, &a.vault.vault).expect("confirmed");
+    a.vault.put(&host("one"));
+    assert_eq!(a.sync().problem, None);
+    assert!(a.account().chain.pin().sequence > 0);
 }

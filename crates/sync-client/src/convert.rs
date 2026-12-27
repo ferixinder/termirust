@@ -308,7 +308,9 @@ impl Local {
             Value::SshKey(key) => {
                 let (private, passphrase) = match old {
                     Some(Self::SshKey(old))
-                        if keep && key.private.is_none() && old.public == key.public =>
+                        if keep
+                            && key.private.is_none()
+                            && is_same_key(&old.public, &key.public) =>
                     {
                         (old.private.clone(), old.passphrase.clone())
                     }
@@ -402,6 +404,13 @@ impl Local {
         }
         copy
     }
+}
+
+/// The comment at the end does not matter.
+fn is_same_key(a: &str, b: &str) -> bool {
+    a.split_whitespace()
+        .take(2)
+        .eq(b.split_whitespace().take(2))
 }
 
 fn claim(known: &vault::KnownHost, id: Reference) -> wire::KnownHost {

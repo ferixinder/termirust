@@ -155,10 +155,13 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   resolve and other fields sync. Drop an overlay value from use, and ask again, when a
   remote edit changes what it was meant for: public material for a private key or
   passphrase, username for an identity password, kind, address, port, command or
-  username for a proxy password.
+  username for a proxy password. When such an edit meets a secret that only this device
+  has, it is a conflict. The comment of a public key does not count.
   Old copies, offline clients and backups may retain secrets. Rotate if exposed.
   Turning on preserves rows then offers local secrets as ordinary edits from the
   initiating device. Other devices never auto-publish previously excluded values.
+  This also holds when a device only sees that the flag went off and on again. Two different
+  secrets for one row are a conflict. Empty secrets are invalid on the wire, null means none.
 - Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
   Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
   row, no duplicate names, floats, BOM or trailing data. Hash original bytes.
@@ -219,6 +222,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 4. Rebase unsent changes only on unchanged bases. Coalesce identical outcomes.
    Otherwise preserve both versions, including delete versus edit. Let the user
    choose, edit or save a copy. Recheck against the latest base before submission.
+   A record in an open conflict still exists for all others. A deletion of a record that
+   something here uses, such as a proxy or an identity, is a conflict too. Groups and the
+   forwards of a host are cleaned up instead.
    Never discard newer local work when clearing an earlier submission. Commit
    accepted state, pin, conflicts and outbox together. For bad signatures, hashes,
    links, actions or rollback, stop at the last good pin and keep evidence and edits.
@@ -239,7 +245,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
      removing their authors, after a warning that those edits will be lost.
    - An unknown field or version pauses first. If the newest app still cannot read it,
      offer the same repair after an explicit warning that newer data will be dropped.
-5. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
+5. Actions 2, 3 and 5 go out before pending edits, so that nobody who leaves can read them
+   and nothing that cannot be sent delays them. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
    after verifying the signed ID in history. On 409 pull, check inclusion, reconcile
    and rebuild with new randomness. Treat proposed envelopes as disclosed even if
    the response was lost. Never reuse proposal keys or silently repeat an admission.
@@ -248,7 +255,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    overlays. All epoch changes atomically install M and Z at the exact cut, invalidate
    sessions and retire earlier blobs. Keep every M and T indexed for proofs and retry.
    No device acknowledgments. Offline clients verify the signed path and resume from
-   the latest snapshot. At a fully known cut require byte-identical rows. For action 5
+   the latest snapshot. Every row that was known before keeps its kind and
+   never goes back in revision. At a fully known cut require byte-identical rows. For action 5
    from 1 to 0 instead require exactly the null fields and one revision step on affected
    rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
    the last valid state. If a valid snapshot differs, pause and show
@@ -344,7 +352,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
      and the client itself refuses anything below 1.3. Allow plain HTTP
      only on its loopback or private socket hop. Trust only configured proxy headers.
   2. Serve supplied certificate chain and key with rustls. In both modes verify
-     hostname and chain against WebPKI roots or an explicit private CA.
+     hostname and chain like the system does, including authorities that the user or a
+     company added there. Such an authority could see the metadata, never the content.
   3. Without a domain (default), generate a self-signed P-256 certificate for the
      advertised DNS/IP SAN. Pin H(leaf DER SubjectPublicKeyInfo) from the setup code.
      The key persists in the data directory (owner-only) and in backups. The client

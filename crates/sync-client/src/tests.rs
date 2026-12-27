@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use termirust_sync_protocol::records::{State, Value, decode_changes};
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
-    IdentityId, KeyId, KnownHost, KnownHostId, Opened, Protocol, Record, Secret, Settings, SshKey,
-    Vault,
+    IdentityId, KeyId, KnownHost, KnownHostId, Opened, Protocol, Proxy, ProxyId, ProxyKind, Record,
+    Secret, Settings, SshKey, Vault,
 };
 use zeroize::Zeroizing;
 
+use crate::merge::Preference;
 use crate::{Choice, Links, Result};
 
 const KEY: &str =
@@ -58,19 +59,19 @@ impl Device {
         }
     }
 
-    fn pull_as(&mut self, account: &Account, chose_secrets: bool) {
+    fn pull_as(&mut self, account: &Account, preference: Preference) {
         while self.seen + 1 < account.0.len() {
             let (old, new) = (&account.0[self.seen], &account.0[self.seen + 1]);
             let links = &mut self.links;
             self.vault
-                .try_write(|w| links.pull(w, old, new, chose_secrets))
+                .try_write(|w| links.pull(w, old, new, preference))
                 .expect("pulled");
             self.seen += 1;
         }
     }
 
     fn pull(&mut self, account: &Account) {
-        self.pull_as(account, false);
+        self.pull_as(account, Preference::Same);
     }
 
     /// Returns how many batches it took.
@@ -176,6 +177,20 @@ fn identity(password: &str) -> Identity {
         username: "root".into(),
         password: Some(Secret::new(password)),
         key: None,
+    }
+}
+
+/// A new forward over the only host.
+fn forward(device: &Device) -> Forward {
+    Forward {
+        id: ForwardId::new(),
+        label: "web".into(),
+        host: device.one::<Host>().id,
+        kind: ForwardKind::Dynamic,
+        bind_address: "127.0.0.1".into(),
+        bind_port: 8080,
+        target_address: String::new(),
+        target_port: 0,
     }
 }
 
@@ -372,9 +387,12 @@ fn secrets_stay_out_until_the_user_wants_them_synced() {
     b.pull(&account);
     assert_eq!(b.push(&mut account), 0);
     assert_eq!(password(&b).as_deref(), Some("of b"));
-    a.pull_as(&account, true);
+    a.pull_as(&account, Preference::Chosen);
     assert_eq!(a.push(&mut account), 1);
+    // Nobody but the user can know which of two passwords is right.
     b.sync(&mut account);
+    assert_eq!(password(&b).as_deref(), Some("of b"));
+    b.resolve(&account, Choice::Theirs);
     assert_eq!(password(&b).as_deref(), Some("of a"));
     assert!(b.open_conflicts(&account).is_empty());
     assert_eq!(b.push(&mut account), 0);
@@ -424,6 +442,142 @@ fn withheld_secrets_go_out_once_they_change() {
 }
 
 #[test]
+fn secrets_survive_being_turned_off_and_on_elsewhere() {
+    let (mut account, mut a, _) = pair(true);
+    a.put(&identity("only here"));
+    a.sync(&mut account);
+    let before = account.0.len() - 1;
+    account.set_secrets(false);
+    account.set_secrets(true);
+    // This device sees only the result.
+    let states = [&account.0[before], account.state()];
+    let links = &mut a.links;
+    a.vault
+        .try_write(|w| links.pull(w, states[0], states[1], Preference::Flipped))
+        .expect("pulled");
+    a.seen = account.0.len() - 1;
+    assert_eq!(password(&a).as_deref(), Some("only here"));
+    assert!(a.open_conflicts(&account).is_empty());
+    assert_eq!(a.push(&mut account), 0);
+}
+
+#[test]
+fn edits_elsewhere_do_not_cost_a_secret_that_is_only_here() {
+    let (mut account, mut a, mut b) = pair(false);
+    let key = SshKey {
+        id: KeyId::new(),
+        label: "key".into(),
+        private: Secret::new("private"),
+        passphrase: None,
+        public: "ssh-ed25519 AAAA".into(),
+        certificate: None,
+    };
+    a.put(&key);
+    a.put(&identity("pw"));
+    a.sync(&mut account);
+    b.sync(&mut account);
+    let mut key = b.one::<SshKey>();
+    key.public = "ssh-ed25519 AAAA me@laptop".into();
+    b.put(&key);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    assert_eq!(a.one::<SshKey>().private.expose(), "private");
+    assert_eq!(a.one::<SshKey>().public, "ssh-ed25519 AAAA me@laptop");
+    assert!(a.open_conflicts(&account).is_empty());
+
+    // The password belongs to another user now.
+    let mut other = b.one::<Identity>();
+    other.username = "admin".into();
+    b.put(&other);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    assert_eq!(password(&a).as_deref(), Some("pw"));
+    assert_eq!(a.one::<Identity>().username, "root");
+    a.resolve(&account, Choice::Theirs);
+    assert_eq!(password(&a), None);
+    assert_eq!(a.one::<Identity>().username, "admin");
+}
+
+#[test]
+fn a_proxy_in_use_does_not_vanish() {
+    for (choice, count) in [(Choice::Mine, 1), (Choice::Theirs, 0)] {
+        let (mut account, mut a, mut b) = shared_host();
+        a.put(&Proxy {
+            id: ProxyId::new(),
+            label: "tor".into(),
+            kind: ProxyKind::Socks5,
+            address: "127.0.0.1".into(),
+            port: 9050,
+            command: String::new(),
+            username: String::new(),
+            password: None,
+        });
+        a.sync(&mut account);
+        b.sync(&mut account);
+        b.vault
+            .delete::<Proxy>(b.one::<Proxy>().id.uuid())
+            .expect("deleted");
+        b.sync(&mut account);
+        let mut host = a.one::<Host>();
+        host.settings.proxy = Some(a.one::<Proxy>().id);
+        a.put(&host);
+        a.sync(&mut account);
+        assert_eq!(a.all::<Proxy>().len(), 1);
+        // The others do not hear of a host without its proxy.
+        b.sync(&mut account);
+        assert!(b.open_conflicts(&account).is_empty());
+        a.resolve(&account, choice);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(b.all::<Proxy>().len(), count);
+        assert_eq!(b.one::<Host>().settings.proxy.is_some(), count == 1);
+    }
+}
+
+#[test]
+fn an_open_conflict_does_not_reach_other_records() {
+    for (choice, count) in [(Choice::Mine, 0), (Choice::Theirs, 1)] {
+        let (mut account, mut a, mut b) = shared_host();
+        b.vault
+            .delete::<Host>(b.one::<Host>().id.uuid())
+            .expect("deleted");
+        rename(&a, "changed");
+        a.put(&forward(&a));
+        a.sync(&mut account);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        assert_eq!(a.all::<Forward>().len(), 1);
+        b.resolve(&account, choice);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        for device in [&a, &b] {
+            assert_eq!(device.all::<Host>().len(), count);
+            assert_eq!(device.all::<Forward>().len(), count);
+        }
+    }
+}
+
+#[test]
+fn a_record_never_becomes_another_kind() {
+    let (mut account, mut a, _) = shared_host();
+    let id = account.state().rows().next().expect("a row").0;
+    let wrong = State::empty(true);
+    let value = Value::Snippet(termirust_sync_protocol::records::Snippet {
+        id: termirust_sync_protocol::records::Reference(id),
+        label: "not a host".into(),
+        package: String::new(),
+        script: String::new(),
+    });
+    let edit = wrong.edit(id, Some(value)).expect("fits");
+    let wrong = wrong.apply(vec![edit]).expect("fits");
+    assert_eq!(account.state().follows(&wrong), None);
+    account.0.push(wrong);
+    a.sync(&mut account);
+    assert_eq!(a.one::<Host>().label, "one");
+    assert_eq!(a.push(&mut account), 0);
+}
+
+#[test]
 fn deleting_a_group_elsewhere_keeps_new_hosts_in_it() {
     let (mut account, mut a, mut b) = pair(true);
     a.put(&group("g"));
@@ -449,16 +603,7 @@ fn deleting_a_host_elsewhere_deletes_new_forwards_of_it() {
         .delete::<Host>(a.one::<Host>().id.uuid())
         .expect("deleted");
     a.sync(&mut account);
-    b.put(&Forward {
-        id: ForwardId::new(),
-        label: "web".into(),
-        host: b.one::<Host>().id,
-        kind: ForwardKind::Dynamic,
-        bind_address: "127.0.0.1".into(),
-        bind_port: 8080,
-        target_address: String::new(),
-        target_port: 0,
-    });
+    b.put(&forward(&b));
     b.sync(&mut account);
     assert!(b.all::<Forward>().is_empty());
     assert_eq!(b.push(&mut account), 0);

@@ -367,6 +367,23 @@ impl State {
         next.checked()
     }
 
+    /// Whether `next` can come from this state through edits that are not known here.
+    /// `None` when no device that follows the rules can have made it from the same records.
+    pub fn follows(&self, next: &Self) -> Option<bool> {
+        let mut follows = true;
+        for (id, old) in &self.rows {
+            let Some(new) = next.rows.get(id) else {
+                follows = false;
+                continue;
+            };
+            if new.kind != old.kind {
+                return None;
+            }
+            follows &= new == old || (new.revision > old.revision && old.value.is_some());
+        }
+        Some(follows)
+    }
+
     /// Whether `next` is what this action may make of this state, when it is fully known.
     /// A difference is not always an attack: see "Sync loop and compaction".
     pub fn becomes(&self, next: &Self, action: Action) -> bool {

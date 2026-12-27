@@ -39,9 +39,16 @@ impl Device {
     }
 }
 
+/// Letters in the name of a device.
+pub(crate) const MAX_NAME: usize = 64;
+
 pub(crate) fn name(state: &State, id: Id) -> String {
     match state.row(id).and_then(Row::value) {
-        Some(Value::Device(device)) => device.name.clone(),
+        // Any device can send any name.
+        Some(Value::Device(device)) => {
+            let letters = device.name.chars().filter(|c| !c.is_control());
+            letters.take(MAX_NAME).collect()
+        }
         _ => short_id(id),
     }
 }
