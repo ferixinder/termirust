@@ -16,6 +16,8 @@ use crate::common::{
 };
 use crate::{Error, Import};
 
+const MAX_SESSION_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FORWARDS: usize = 100_000;
 const MAX_SESSIONS: usize = 10_000;
 const MAX_HOST_KEYS: usize = 50_000;
 const MAX_SESSION_FILE: usize = 256 * 1024;
@@ -49,6 +51,7 @@ pub fn read() -> Result<Import, Error> {
         return Err(Error::NotFound);
     }
     let mut source = Source::default();
+    let mut remaining = MAX_SESSION_BYTES;
     if let Ok(sessions) = sessions {
         for name in sessions.keys().map_err(std::io::Error::from)? {
             if source.sessions.len() >= MAX_SESSIONS {
@@ -58,10 +61,16 @@ pub fn read() -> Result<Import, Error> {
                 source.unreadable += 1;
                 continue;
             };
-            let values = session.values().map_err(std::io::Error::from)?;
-            let values = values
-                .filter_map(|(name, value)| Some((name, Zeroizing::new(text(value)?))))
-                .collect();
+            remaining = remaining.checked_sub(name.len()).ok_or(Error::TooLarge)?;
+            let mut values = Values::new();
+            for (key, value) in session.values().map_err(std::io::Error::from)? {
+                remaining = remaining
+                    .checked_sub(key.len() + value.len())
+                    .ok_or(Error::TooLarge)?;
+                if let Some(value) = text(value) {
+                    values.insert(key, Zeroizing::new(value));
+                }
+            }
             source.sessions.push((name, values));
         }
     }
@@ -90,6 +99,10 @@ pub fn read() -> Result<Import, Error> {
 
 /// Reads a folder such as `~/.putty`, where PuTTY keeps everything on Unix.
 pub fn read_dir(dir: &Path) -> Result<Import, Error> {
+    read_folder(dir, MAX_SESSION_BYTES)
+}
+
+fn read_folder(dir: &Path, mut remaining: usize) -> Result<Import, Error> {
     let sessions = std::fs::read_dir(dir.join("sessions"));
     let host_keys = read_file(&dir.join("sshhostkeys"), MAX_HOST_KEY_FILE)?;
     if sessions.is_err() && host_keys.is_none() {
@@ -108,6 +121,7 @@ pub fn read_dir(dir: &Path) -> Result<Import, Error> {
                 continue;
             }
         };
+        remaining = remaining.checked_sub(bytes.len()).ok_or(Error::TooLarge)?;
         let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
         let values = text
             .lines()
@@ -237,7 +251,10 @@ impl Session<'_> {
             key,
         });
 
-        for (listen, target) in pairs(self.text("PortForwardings")) {
+        for (listen, target) in pairs(
+            self.text("PortForwardings"),
+            MAX_FORWARDS - out.forwards.len(),
+        )? {
             match self.forward(id, &listen, &target) {
                 Some(forward) => out.forwards.push(forward),
                 None => out.skipped.unreadable += 1,
@@ -440,8 +457,17 @@ impl Session<'_> {
 }
 
 /// Splits `name=value,name=value`, where a backslash protects the next character.
-fn pairs(text: &str) -> Vec<(String, String)> {
+fn pairs(text: &str, limit: usize) -> Result<Vec<(String, String)>, Error> {
     let mut out = Vec::new();
+    let mut push = |pair: (String, String)| {
+        if !pair.0.is_empty() {
+            if out.len() == limit {
+                return Err(Error::TooLarge);
+            }
+            out.push(pair);
+        }
+        Ok(())
+    };
     let mut pair = (String::new(), String::new());
     let mut in_value = false;
     let mut chars = text.chars();
@@ -451,15 +477,14 @@ fn pairs(text: &str) -> Vec<(String, String)> {
             '\\' => part.extend(chars.next()),
             '=' if !in_value => in_value = true,
             ',' => {
-                out.push(std::mem::take(&mut pair));
+                push(std::mem::take(&mut pair))?;
                 in_value = false;
             }
             c => part.push(c),
         }
     }
-    out.push(pair);
-    out.retain(|(name, _)| !name.is_empty());
-    out
+    push(pair)?;
+    Ok(out)
 }
 
 /// Decodes `%20` and the like in names.
@@ -576,6 +601,27 @@ mod tests {
             ..Source::default()
         };
         convert(source).expect("imports")
+    }
+
+    #[test]
+    fn session_bytes_and_forward_counts_are_bounded() {
+        let dir = tempfile::tempdir().expect("dir");
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).expect("directory");
+        for name in ["a", "b"] {
+            std::fs::write(sessions.join(name), "HostName=x").expect("session");
+        }
+        assert!(read_folder(dir.path(), 20).is_ok());
+        assert!(matches!(read_folder(dir.path(), 19), Err(Error::TooLarge)));
+        let forwards = "D1=,".repeat(MAX_FORWARDS + 1);
+        let source = Source {
+            sessions: vec![session(
+                "web",
+                &[("HostName", "x"), ("PortForwardings", &forwards)],
+            )],
+            ..Source::default()
+        };
+        assert!(matches!(convert(source), Err(Error::TooLarge)));
     }
 
     #[test]
