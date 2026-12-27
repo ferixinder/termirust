@@ -8574,11 +8574,15 @@ dependencies = [
 name = "termirust-sync-client"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
+ "serde_bytes",
  "tempfile",
  "termirust-sync-protocol",
+ "termirust-sync-server",
  "termirust-vault",
  "thiserror 2.0.24",
+ "tokio",
  "uuid",
  "zeroize",
 ]

@@ -12,12 +12,16 @@ publish.workspace = true
 termirust-sync-protocol = { path = "../sync-protocol" }
 termirust-vault.workspace = true
 serde.workspace = true
+serde_bytes = "0.11"
 thiserror = "2"
 uuid = { version = "1", features = ["serde", "v7"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+base64 = "0.22"
 tempfile = "3"
+termirust-sync-server = { path = "../sync-server" }
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 
 [lints]
 workspace = true

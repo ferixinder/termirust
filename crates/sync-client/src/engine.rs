@@ -1,0 +1,548 @@
+//! Keeps the vault and the relay at the same point of the history.
+use termirust_sync_protocol::pairing::Trusted;
+use termirust_sync_protocol::records::{State, decode_changes};
+use termirust_sync_protocol::relay::Upload;
+use termirust_sync_protocol::{
+    Action, Bundle, Chain, EndpointChange, Hash, Id, Keys, Pin, Proposal, Secret, hash,
+};
+use termirust_vault::Vault;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::account::{
+    Account, Device, News, Outbox, load_links, news, note_devices, save_links, save_news,
+};
+use crate::join::{Compare, note_attempt};
+use crate::remote::{Remote, Transport};
+use crate::walk::{Fault, Known, Walk};
+use crate::{Choice, Conflict, Error, Result};
+
+/// After this much, a new snapshot replaces the batches.
+const JOURNAL: u64 = 8 * 1024 * 1024;
+const BATCHES: u64 = if cfg!(test) { 8 } else { 256 };
+/// Requests of one run. The rest follows in the next one.
+const ROUNDS: usize = 16;
+
+/// Content that this device does not take. Nothing is sent until the user has decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub fault: Fault,
+    pub author: Option<Device>,
+    /// Later changes that would be lost by continuing without this one.
+    pub skipped: usize,
+}
+
+struct Broken {
+    problem: Problem,
+    id: Hash,
+    /// Verified up to the head of the server, for changes that repair it.
+    end: Chain,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Whether others changed something.
+    pub changed: bool,
+    pub problem: Option<Problem>,
+    pub too_large: Vec<Uuid>,
+}
+
+/// What there is to see and decide without asking the server. Can run on any thread.
+pub struct Status {
+    pub origin: String,
+    pub secrets: bool,
+    pub devices: Vec<Device>,
+    pub news: Vec<News>,
+    pub conflicts: Vec<Conflict>,
+}
+
+impl Status {
+    /// `None` when syncing is off.
+    pub fn read(vault: &Vault) -> Result<Option<Self>> {
+        vault.try_write(|w| {
+            let Some(account) = Account::load(w)? else {
+                return Ok(None);
+            };
+            let mut links = load_links(w)?;
+            let conflicts = links.conflicts(w, &account.state)?;
+            save_links(w, &links)?;
+            Ok(Some(Self {
+                origin: account.endpoint.origin().to_owned(),
+                secrets: account.state.secrets(),
+                devices: account.devices(),
+                news: news(w)?,
+                conflicts,
+            }))
+        })
+    }
+
+    pub fn resolve(vault: &Vault, id: Id, choice: Choice) -> Result<()> {
+        vault.try_write(|w| {
+            let account = Account::load(w)?.ok_or(Error::Off)?;
+            let mut links = load_links(w)?;
+            links.resolve(w, &account.state, id, choice)?;
+            save_links(w, &links)
+        })
+    }
+
+    pub fn forget_news(vault: &Vault) -> Result<()> {
+        vault.try_write(|w| save_news(w, &Vec::new()))
+    }
+
+    /// The records stay. The server and the other devices do not learn about it.
+    pub fn turn_off(vault: &Vault) -> Result<()> {
+        Ok(vault.write(|w| w.delete_sync())?)
+    }
+}
+
+enum Change {
+    Add(Bundle),
+    Remove(Vec<Id>),
+    Compact,
+    Secrets(bool),
+}
+
+/// Belongs on a thread of its own, because it waits for the network.
+pub struct Engine<T> {
+    vault: Vault,
+    transport: T,
+    token: Option<Secret>,
+    broken: Option<Broken>,
+}
+
+impl<T: Transport> Engine<T> {
+    pub fn new(vault: Vault, transport: T) -> Self {
+        Self {
+            vault,
+            transport,
+            token: None,
+            broken: None,
+        }
+    }
+
+    fn run<R>(&mut self, work: impl FnOnce(&mut Run<'_>) -> Result<R>) -> Result<R> {
+        let account = self.vault.try_write(Account::load)?;
+        let account = account.ok_or(Error::Off)?;
+        let mut run = Run {
+            vault: &self.vault,
+            keys: account.keys()?,
+            remote: Remote {
+                transport: &mut self.transport,
+                context: account.context(),
+                endpoint: account.endpoint.clone(),
+                token: self.token.take(),
+            },
+            account,
+            broken: self.broken.take(),
+            too_large: Vec::new(),
+            changed: false,
+        };
+        run.remote.connect()?;
+        let result = work(&mut run);
+        self.token = run.remote.token.take();
+        self.broken = run.broken.take();
+        result
+    }
+
+    /// Takes over what others did and sends what changed here.
+    pub fn sync(&mut self) -> Result<Report> {
+        self.run(|run| {
+            run.sync()?;
+            Ok(run.report())
+        })
+    }
+
+    /// Takes a snapshot that differs from what this device had.
+    pub fn accept(&mut self) -> Result<Report> {
+        self.run(|run| {
+            if let Some(broken) = run.broken.take() {
+                run.account.accepts = broken.id;
+                run.vault.try_write(|w| run.account.save(w))?;
+            }
+            run.sync()?;
+            Ok(run.report())
+        })
+    }
+
+    /// Goes on from the last content this device could use.
+    pub fn repair(&mut self) -> Result<Report> {
+        self.change(Change::Compact)
+    }
+
+    pub fn remove(&mut self, devices: Vec<Id>) -> Result<Report> {
+        self.change(Change::Remove(devices))
+    }
+
+    /// Whether passwords and private keys are synced too.
+    pub fn sync_secrets(&mut self, secrets: bool) -> Result<Report> {
+        self.change(Change::Secrets(secrets))
+    }
+
+    fn change(&mut self, change: Change) -> Result<Report> {
+        self.run(|run| {
+            for _ in 0..3 {
+                run.sync()?;
+                if run.change(&change)? {
+                    run.sync()?;
+                    return Ok(run.report());
+                }
+            }
+            Err(Error::Busy { wait: 5 })
+        })
+    }
+
+    /// Lets another computer in, after the user has compared the digits on both.
+    pub fn invite(&mut self, ui: &mut dyn Compare) -> Result<()> {
+        self.run(|run| {
+            note_attempt(run.vault)?;
+            run.sync()?;
+            if run.broken.is_some() {
+                return Err(Error::Paused);
+            }
+            let bundle = run.pair(ui)?;
+            // Never repeated: the user agreed to exactly this one.
+            if run.change(&Change::Add(bundle))? {
+                Ok(())
+            } else {
+                Err(Error::Cancelled)
+            }
+        })
+    }
+
+    /// For a server that moved or got another certificate. The code comes from its admin.
+    pub fn change_endpoint(&mut self, code: &str) -> Result<()> {
+        let change = EndpointChange::decode(code.trim())?;
+        self.token = None;
+        self.vault.try_write(|w| {
+            let mut account = Account::load(w)?.ok_or(Error::Off)?;
+            if account.context().instance != change.instance {
+                return Err(Error::WrongCode);
+            }
+            account.endpoint = change.endpoint;
+            account.save(w)
+        })
+    }
+}
+
+struct Run<'a> {
+    vault: &'a Vault,
+    remote: Remote<'a>,
+    account: Account,
+    keys: Keys,
+    broken: Option<Broken>,
+    too_large: Vec<Uuid>,
+    changed: bool,
+}
+
+impl Run<'_> {
+    fn report(&self) -> Report {
+        Report {
+            changed: self.changed,
+            problem: self.broken.as_ref().map(|broken| broken.problem.clone()),
+            too_large: self.too_large.clone(),
+        }
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        self.finish_setup()?;
+        for _ in 0..ROUNDS {
+            match self.pull() {
+                // A new snapshot came in between.
+                Err(Error::Refused(404 | 410)) => continue,
+                result => result?,
+            }
+            if self.broken.is_some() || !self.push()? {
+                return Ok(());
+            }
+        }
+        Err(Error::Busy { wait: 1 })
+    }
+
+    fn finish_setup(&mut self) -> Result<()> {
+        let Some(token) = &self.account.token else {
+            return Ok(());
+        };
+        let genesis = self.vault.try_write(Outbox::load)?;
+        let genesis = genesis.ok_or(Error::Expired)?;
+        let upload = Upload {
+            header: &genesis.header,
+            blob: &genesis.blob,
+        };
+        match self.remote.enroll(token, upload) {
+            Ok(_) => (),
+            // The answer to an earlier try may have been lost.
+            Err(Error::Refused(401 | 409)) => match self.remote.login(&self.keys) {
+                Err(Error::Refused(401)) => return Err(Error::Expired),
+                result => result?,
+            },
+            Err(err) => return Err(err),
+        }
+        self.account.token = None;
+        self.vault.try_write(|w| {
+            self.account.save(w)?;
+            Outbox::clear(w)
+        })
+    }
+
+    fn walk(&mut self, target: Pin) -> Result<Walk> {
+        let (chain, newest) = (&self.account.chain, self.account.newest);
+        Walk::new(&mut self.remote, &self.keys, chain, target, newest)
+    }
+
+    fn pull(&mut self) -> Result<()> {
+        let target = self.remote.head(&self.keys)?;
+        let pin = self.account.chain.pin();
+        if target == pin {
+            // An earlier run may have seen more.
+            let is_all = self.account.newest == pin;
+            return is_all.then_some(()).ok_or(Error::Rollback);
+        }
+        if let Some(broken) = &self.broken
+            && broken.end.pin() == target
+        {
+            return Ok(());
+        }
+        self.broken = None;
+        let mut walk = self.walk(target)?;
+        let outbox = self.vault.try_write(Outbox::load)?;
+        if let Some(outbox) = outbox
+            && walk.first == Some(hash(&outbox.header))
+        {
+            self.settle(outbox)?;
+            if self.account.chain.pin() == target {
+                return Ok(());
+            }
+            walk = self.walk(target)?;
+        }
+
+        let known = Known {
+            pin: self.account.chain.pin(),
+            state: &self.account.state,
+            key: Some(&self.account.key),
+            journal: self.account.journal,
+            accepts: self.account.accepts,
+        };
+        let end = walk.end.clone();
+        let taken = walk.take(&mut self.remote, &self.keys, known)?;
+        let old_state = std::mem::replace(&mut self.account.state, taken.state);
+        let old_roster = self.account.chain.roster().cloned();
+        if let Some(chain) = taken.chain {
+            self.account.chain = chain;
+        }
+        if let Some(key) = taken.key {
+            self.account.key = key;
+        }
+        self.account.journal = taken.journal;
+        self.account.newest = end.pin();
+        self.vault.try_write(|w| {
+            let mut links = load_links(w)?;
+            links.pull(w, &old_state, &self.account.state, false)?;
+            save_links(w, &links)?;
+            note_devices(w, old_roster.as_ref(), self.account.chain.roster())?;
+            // Another object has the place that this one was made for.
+            Outbox::clear(w)?;
+            self.account.save(w)
+        })?;
+        self.changed |= old_state != self.account.state;
+        self.broken = taken.broken.map(|found| Broken {
+            problem: Problem {
+                fault: found.fault,
+                author: Device::new(&found.author, self.account.device),
+                skipped: found.skipped,
+            },
+            id: found.id,
+            end,
+        });
+        taken.stopped.map_or(Ok(()), Err)
+    }
+
+    /// Returns whether there may be more to do.
+    fn push(&mut self) -> Result<bool> {
+        let account = &self.account;
+        let outbox = self.vault.try_write(Outbox::load)?;
+        let is_long = account.chain.pin().sequence >= BATCHES || account.journal >= JOURNAL;
+        if outbox.is_none() && is_long {
+            self.change(&Change::Compact)?;
+            return Ok(true);
+        }
+        let outbox = match outbox {
+            Some(outbox) => outbox,
+            None => match self.next_batch()? {
+                Some(outbox) => outbox,
+                None => return Ok(false),
+            },
+        };
+        match self.submit(&outbox) {
+            Ok(()) => self.settle(outbox)?,
+            Err(Error::Refused(409)) => (),
+            Err(Error::Refused(507)) if !outbox.is_epoch => {
+                self.vault.try_write(Outbox::clear)?;
+                if self.account.chain.pin().sequence == 0 {
+                    return Err(Error::Full);
+                }
+                self.change(&Change::Compact)?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok(true)
+    }
+
+    /// Signs what changed here, and keeps it until its fate is known.
+    fn next_batch(&mut self) -> Result<Option<Outbox>> {
+        let account = &self.account;
+        let (outbox, too_large) = self.vault.try_write(|w| {
+            let mut links = load_links(w)?;
+            let batch = links.changes(w, &account.state)?;
+            save_links(w, &links)?;
+            let outbox = match batch.changes {
+                None => None,
+                Some(content) => {
+                    let chain = &account.chain;
+                    let proposal = chain.propose_batch(&self.keys, &account.key, &content)?;
+                    let outbox = Outbox::new(false, proposal, content);
+                    outbox.save(w)?;
+                    Some(outbox)
+                }
+            };
+            Ok::<_, Error>((outbox, batch.too_large))
+        })?;
+        self.too_large = too_large;
+        Ok(outbox)
+    }
+
+    fn submit(&mut self, outbox: &Outbox) -> Result<()> {
+        let upload = Upload {
+            header: &outbox.header,
+            blob: &outbox.blob,
+        };
+        let pin = self.remote.submit(&self.keys, outbox.is_epoch, upload)?;
+        if pin.head != hash(&outbox.header) {
+            return Err(Error::Rollback);
+        }
+        Ok(())
+    }
+
+    /// The server has a request of this device, directly after the last known point.
+    fn settle(&mut self, outbox: Outbox) -> Result<()> {
+        let account = &mut self.account;
+        let was_newest = account.newest == account.chain.pin();
+        let old = account.state.clone();
+        let mut chose_secrets = false;
+        if outbox.is_epoch {
+            let manifest = account.chain.verify_manifest(&outbox.header)?;
+            account.key = manifest.open(&self.keys, &outbox.blob)?.0;
+            account.state = State::decode(&outbox.content)?;
+            account.journal = 0;
+            chose_secrets = manifest.action() == Action::ChangePreference;
+        } else {
+            account.chain.verify_batch(&outbox.header)?;
+            account.state = old.apply(decode_changes(&outbox.content)?)?;
+            account.journal += outbox.blob.len() as u64;
+        }
+        if was_newest {
+            account.newest = account.chain.pin();
+        }
+        self.vault.try_write(|w| {
+            let mut links = load_links(w)?;
+            if chose_secrets {
+                links.pull(w, &old, &self.account.state, true)?;
+            }
+            links.pushed(&self.account.state);
+            save_links(w, &links)?;
+            Outbox::clear(w)?;
+            self.account.save(w)
+        })
+    }
+
+    /// Returns `false` when something else came first.
+    fn change(&mut self, change: &Change) -> Result<bool> {
+        // A repair goes after everything the server has, with the last content that was fine.
+        let chain = match &self.broken {
+            Some(broken) => &broken.end,
+            None => &self.account.chain,
+        };
+        let state = &self.account.state;
+        let roster = chain.roster().ok_or(Error::Off)?;
+        let mut devices = roster.devices.clone();
+        let mut content = state.encode()?;
+        let action = match change {
+            Change::Add(bundle) => {
+                devices.push(*bundle);
+                devices.sort_by_key(Bundle::id);
+                Action::Add
+            }
+            Change::Remove(ids) => {
+                devices.retain(|bundle| !bundle.id().is_some_and(|id| ids.contains(&id)));
+                if devices.len() == roster.devices.len() {
+                    return Ok(true);
+                }
+                Action::Remove
+            }
+            Change::Compact => Action::Compact,
+            Change::Secrets(secrets) if *secrets == state.secrets() => return Ok(true),
+            Change::Secrets(_) if self.broken.is_some() => return Err(Error::Paused),
+            Change::Secrets(secrets) => {
+                content = state.with_secrets(*secrets)?.encode()?;
+                Action::ChangePreference
+            }
+        };
+        let proposal =
+            chain.propose_manifest(action, &self.keys, roster.recovery, &devices, &content)?;
+        let outbox = Outbox::new(true, proposal, content);
+        // A repair is not the next object from here, so it is found again by walking there.
+        let is_next = self.broken.is_none();
+        if is_next {
+            self.vault.try_write(|w| outbox.save(w))?;
+        }
+        match self.submit(&outbox) {
+            Err(Error::Refused(409)) => return Ok(false),
+            result => result?,
+        }
+        if is_next {
+            self.settle(outbox)?;
+        }
+        Ok(true)
+    }
+
+    fn pair(&mut self, ui: &mut dyn Compare) -> Result<Bundle> {
+        let Account {
+            chain,
+            endpoint,
+            genesis,
+            ..
+        } = &self.account;
+        let (trusted, invitation, commitment) =
+            Trusted::commit(chain, endpoint, *genesis, &self.keys)?;
+        let slot = invitation.slot;
+        self.remote.post_pair(&self.keys, &commitment.encode())?;
+        ui.show_invitation(invitation.encode()?.as_str());
+        let reply = loop {
+            match self.remote.reply(&self.keys, slot)? {
+                Some(reply) => break reply,
+                None if ui.wait() => (),
+                None => return Err(Error::Cancelled),
+            }
+        };
+        let (opening, comparison) = trusted.accept(&reply)?.open()?;
+        self.remote.post_opening(&self.keys, slot, &opening)?;
+        let (digits, confirmation) = comparison.digits();
+        if !ui.matches(&digits) {
+            return Err(Error::Cancelled);
+        }
+        let current = self.remote.head(&self.keys)?;
+        confirmation
+            .confirm(true, current)
+            .map_err(|_| Error::Cancelled)
+    }
+}
+
+impl Outbox {
+    pub fn new(is_epoch: bool, proposal: Proposal, content: Zeroizing<Vec<u8>>) -> Self {
+        Self {
+            is_epoch,
+            header: proposal.header,
+            blob: proposal.blob,
+            content,
+        }
+    }
+}

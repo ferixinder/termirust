@@ -464,6 +464,24 @@ pub struct EpochKey {
     secret: Secret,
 }
 
+impl EpochKey {
+    /// For local encrypted storage, so that a restart does not need the snapshot again.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 64]> {
+        let mut bytes = Zeroizing::new([0; 64]);
+        bytes[..32].copy_from_slice(&self.manifest);
+        bytes[32..].copy_from_slice(self.secret.0.as_ref());
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut input = Decoder::new(bytes, 64)?;
+        Ok(Self {
+            manifest: input.array()?,
+            secret: Secret::decode(input.take(32)?)?,
+        })
+    }
+}
+
 pub struct VerifiedManifest<'a> {
     context: Context,
     pin: Pin,

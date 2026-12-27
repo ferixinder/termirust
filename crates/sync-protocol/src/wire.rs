@@ -29,7 +29,7 @@ impl Encoder {
     }
 
     /// For secrets: growing would leave copies behind.
-    pub(crate) fn with_capacity(limit: usize, size: usize) -> Self {
+    pub fn with_capacity(limit: usize, size: usize) -> Self {
         Self {
             bytes: Zeroizing::new(Vec::with_capacity(size.min(limit))),
             limit,
