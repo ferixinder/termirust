@@ -11,6 +11,7 @@ permissions:
 # Two versions at the same time could move "latest" backwards.
 concurrency:
   group: release
+  queue: max
 
 env:
   CARGO_TERM_COLOR: always
