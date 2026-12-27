@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Encrypted workspace templates to save, reopen, rename and delete tab and split layouts, skipping deleted hosts with a notice.
+- Customizable keyboard shortcuts page with conflict warnings, refusal of unusable keys and single or full reset to defaults.
 - Echo-checked terminal suggestions and clearable encrypted command history.
 - Mosh sessions over direct SSH and UDP, with a warning during network outages.
 - Password-protected vault backups and restore without overwriting existing records.

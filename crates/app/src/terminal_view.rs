@@ -27,29 +27,10 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "Terminal";
+pub(crate) const CONTEXT: &str = "Terminal";
 const FONT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(19.);
 pub const SCROLLBACK: usize = 10_000;
-
-pub fn init(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    let (copy, paste) = ("cmd-c", "cmd-v");
-    #[cfg(not(target_os = "macos"))]
-    let (copy, paste) = ("ctrl-shift-c", "ctrl-shift-v");
-    let context = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new(copy, Copy, context),
-        KeyBinding::new(paste, Paste, context),
-        KeyBinding::new("ctrl-shift-space", FocusSuggestions, context),
-        KeyBinding::new("shift-insert", Paste, context),
-        KeyBinding::new("shift-pageup", PageUp, context),
-        KeyBinding::new("shift-pagedown", PageDown, context),
-        // The window uses Tab to move the focus, which a shell needs for completion.
-        KeyBinding::new("tab", SendTab, context),
-        KeyBinding::new("shift-tab", SendBacktab, context),
-    ]);
-}
 
 pub enum TerminalEvent {
     TitleChanged,

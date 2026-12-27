@@ -6,7 +6,8 @@ use gpui::*;
 use termirust_vault::{
     CommandHistory, DeviceKeys, Error, Forward, Group, GroupId, HistoryId, Host, HostId, Identity,
     IdentityId, KeyId, KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result, Secret,
-    SessionLog, Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
+    SessionLog, Settings, Snippet, SnippetId, SshKey, TemplateId, Vault, WorkspaceTemplate, Writer,
+    group_chain,
 };
 
 use crate::settings;
@@ -23,6 +24,7 @@ pub struct Data {
     pub history: Arc<termirust_complete::History>,
     pub forwards: Vec<Forward>,
     pub logs: Vec<SessionLog>,
+    pub templates: Vec<WorkspaceTemplate>,
     pub has_password: bool,
 }
 
@@ -50,6 +52,7 @@ impl Data {
             history: Arc::new(history(vault)?.entries),
             forwards: vault.list()?,
             logs: vault.list()?,
+            templates: vault.list()?,
             has_password: vault.has_password()?,
         };
         data.logs.sort_by_key(|log| std::cmp::Reverse(log.started));
@@ -60,6 +63,8 @@ impl Data {
         data.keys.sort_by_cached_key(|k| k.label.to_lowercase());
         data.proxies.sort_by_cached_key(|p| p.label.to_lowercase());
         data.forwards.sort_by_cached_key(|f| f.label.to_lowercase());
+        data.templates
+            .sort_by_cached_key(|t| t.label.to_lowercase());
         data.known_hosts
             .sort_by(|a, b| (&a.address, a.port).cmp(&(&b.address, b.port)));
         Arc::make_mut(&mut data.snippets)
@@ -94,6 +99,10 @@ impl Data {
 
     pub fn snippet(&self, id: SnippetId) -> Option<&Snippet> {
         self.snippets.iter().find(|s| s.id == id)
+    }
+
+    pub fn template(&self, id: TemplateId) -> Option<&WorkspaceTemplate> {
+        self.templates.iter().find(|t| t.id == id)
     }
 
     /// How to log in to a host. Fields left empty in a host's own login come from its

@@ -12,21 +12,23 @@ use gpui::component::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::{HostId, SnippetId};
+use termirust_vault::{HostId, SnippetId, TemplateId, TemplateTab};
 
 use crate::credential_editors::{IdentityEditor, KeyEditor, KnownHostView, SnippetEditor};
 use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
 use crate::files_view::FilesView;
 use crate::host_editor::HostEditor;
-use crate::i18n::t;
+use crate::i18n::{i18n, t};
 use crate::imports;
 use crate::layout::Node;
 use crate::network_editors::{ForwardEditor, ProxyEditor};
 use crate::pane::{Pane, PaneEvent, Source};
 use crate::recording::{self, LogView};
 use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::shortcuts_page::ShortcutsPage;
 use crate::store::{State, data, store};
+use crate::templates::{self, ResolvedTab, TemplateEditor};
 use crate::terminal_view::Typed;
 use crate::theme;
 use crate::tunnels::tunnels;
@@ -47,66 +49,7 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "Workspace";
-
-pub fn init(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    let [
-        new,
-        close,
-        palette,
-        panel,
-        settings,
-        right,
-        down,
-        next,
-        broadcast,
-    ] = [
-        "cmd-t",
-        "cmd-w",
-        "cmd-k",
-        "cmd-b",
-        "cmd-,",
-        "cmd-d",
-        "cmd-shift-d",
-        "cmd-]",
-        "cmd-shift-i",
-    ];
-    // Shells use the plain Ctrl combinations themselves.
-    #[cfg(not(target_os = "macos"))]
-    let [
-        new,
-        close,
-        palette,
-        panel,
-        settings,
-        right,
-        down,
-        next,
-        broadcast,
-    ] = [
-        "ctrl-shift-t",
-        "ctrl-shift-w",
-        "ctrl-shift-p",
-        "ctrl-shift-b",
-        "ctrl-,",
-        "ctrl-shift-d",
-        "ctrl-shift-s",
-        "ctrl-shift-n",
-        "ctrl-shift-i",
-    ];
-    cx.bind_keys([
-        KeyBinding::new(new, NewTerminal, Some(CONTEXT)),
-        KeyBinding::new(close, CloseTab, Some(CONTEXT)),
-        KeyBinding::new(palette, OpenPalette, Some(CONTEXT)),
-        KeyBinding::new(panel, TogglePanel, Some(CONTEXT)),
-        KeyBinding::new(settings, OpenSettings, Some(CONTEXT)),
-        KeyBinding::new(right, SplitRight, Some(CONTEXT)),
-        KeyBinding::new(down, SplitDown, Some(CONTEXT)),
-        KeyBinding::new(next, NextPane, Some(CONTEXT)),
-        KeyBinding::new(broadcast, ToggleBroadcast, Some(CONTEXT)),
-    ]);
-}
+pub(crate) const CONTEXT: &str = "Workspace";
 
 struct Tab {
     id: usize,
@@ -142,11 +85,18 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailKind {
+    Editor,
+    Settings,
+    Shortcuts,
+}
+
 /// The page of the selected entry.
 struct Detail {
     view: AnyView,
-    is_settings: bool,
-    _events: Subscription,
+    kind: DetailKind,
+    _events: Option<Subscription>,
 }
 
 /// An entry of the command palette.
@@ -154,10 +104,13 @@ struct Detail {
 enum Choice {
     Connect(HostId),
     Run(SnippetId),
+    OpenTemplate(TemplateId),
+    SaveTemplate,
     New(New),
     Terminal,
     Files,
     Break,
+    Shortcuts,
     Settings,
     Import,
     Lock,
@@ -236,6 +189,7 @@ impl Workspace {
             ExplorerEvent::Open(item) => self.open(item, window, cx),
             ExplorerEvent::Connect(host) => self.connect(host, window, cx),
             ExplorerEvent::Run(snippet) => self.run_snippet(snippet, window, cx),
+            ExplorerEvent::OpenTemplate(template) => self.open_template(template, window, cx),
             ExplorerEvent::Toggle(forward) => {
                 tunnels(cx).update(cx, |tunnels, cx| tunnels.toggle(forward, window, cx));
             }
@@ -305,10 +259,20 @@ impl Workspace {
                     self.show_editor(view, window, cx);
                 }
             }
+            Item::Template(id) => {
+                if let Some(template) = find(&all.templates, |t| t.id == id) {
+                    let editor =
+                        cx.new(|cx| TemplateEditor::new(Some(template), Vec::new(), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
         }
     }
 
     fn create(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
+        if new == New::Template {
+            return self.save_template(window, cx);
+        }
         let group = self.explorer.read(cx).current_group(cx);
         self.explorer
             .update(cx, |explorer, cx| explorer.select(None, cx));
@@ -333,6 +297,7 @@ impl Workspace {
                 let editor = cx.new(|cx| SnippetEditor::new(None, window, cx));
                 self.show_editor(editor, window, cx);
             }
+            New::Template => {}
             New::Forward => {
                 let editor = cx.new(|cx| ForwardEditor::new(None, None, window, cx));
                 self.show_editor(editor, window, cx);
@@ -367,13 +332,14 @@ impl Workspace {
                 EditorEvent::Connect(host) => this.connect(host, window, cx),
                 EditorEvent::Files(host) => this.open_files(Some(host), window, cx),
                 EditorEvent::Run(snippet) => this.run_snippet(snippet, window, cx),
+                EditorEvent::OpenTemplate(template) => this.open_template(template, window, cx),
             }
             cx.notify();
         });
         self.detail = Some(Detail {
             view: editor.into(),
-            is_settings: false,
-            _events: events,
+            kind: DetailKind::Editor,
+            _events: Some(events),
         });
         self.active = None;
         cx.notify();
@@ -386,16 +352,147 @@ impl Workspace {
         let page = cx.new(|cx| SettingsPage::new(window, cx));
         let events = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             SettingsEvent::Import(source) => this.import(*source, window, cx),
+            SettingsEvent::Shortcuts => this.open_shortcuts(window, cx),
         });
         self.explorer
             .update(cx, |explorer, cx| explorer.select(None, cx));
         self.detail = Some(Detail {
             view: page.into(),
-            is_settings: true,
-            _events: events,
+            kind: DetailKind::Settings,
+            _events: Some(events),
         });
         self.active = None;
         cx.notify();
+    }
+
+    pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let page = cx.new(|cx| ShortcutsPage::new(window, cx));
+        self.explorer
+            .update(cx, |explorer, cx| explorer.select(None, cx));
+        self.detail = Some(Detail {
+            view: page.into(),
+            kind: DetailKind::Shortcuts,
+            _events: None,
+        });
+        self.active = None;
+        cx.notify();
+    }
+
+    fn capture_tabs(&self, cx: &App) -> Vec<TemplateTab> {
+        self.tabs
+            .iter()
+            .map(|tab| match &tab.content {
+                Content::Terminals(terminals) => {
+                    TemplateTab::Terminals(templates::capture_node(&terminals.root, &|pane| {
+                        pane.read(cx).source()
+                    }))
+                }
+                Content::Files(files) => TemplateTab::Files {
+                    host: files.read(cx).host(cx),
+                },
+            })
+            .collect()
+    }
+
+    pub fn save_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let captured = self.capture_tabs(cx);
+        if captured.is_empty() {
+            window.push_notification(Notification::info(t(Msg::TemplateNoTabs, cx)), cx);
+            return;
+        }
+        self.explorer
+            .update(cx, |explorer, cx| explorer.select(None, cx));
+        let editor = cx.new(|cx| TemplateEditor::new(None, captured, window, cx));
+        self.show_editor(editor, window, cx);
+    }
+
+    pub fn open_template(&mut self, id: TemplateId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let Some(template) = data(cx).template(id).cloned() else {
+            return;
+        };
+        let resolved = {
+            let current = data(cx);
+            let mut next_id = self.next_id;
+            let resolved = templates::resolve_template(
+                &template,
+                |host_id| current.host(host_id).is_some(),
+                &mut || {
+                    next_id += 1;
+                    next_id
+                },
+            );
+            self.next_id = next_id;
+            resolved
+        };
+
+        let mut first_tab = None;
+        for tab in resolved.tabs {
+            let content = match tab {
+                ResolvedTab::Terminals(sources) => {
+                    let root = self.spawn_node(&sources, window, cx);
+                    let focused = root.leaves()[0].clone();
+                    Content::Terminals(Terminals {
+                        root,
+                        focused,
+                        broadcast: false,
+                    })
+                }
+                ResolvedTab::Files(host) => {
+                    let files = cx.new(|cx| FilesView::new(host.map(Source::Host), window, cx));
+                    cx.observe(&files, |_, _, cx| cx.notify()).detach();
+                    Content::Files(files)
+                }
+            };
+            let tab_id = self.new_id();
+            first_tab.get_or_insert(tab_id);
+            self.tabs.push(Tab {
+                id: tab_id,
+                content,
+            });
+        }
+        if let Some(tab_id) = first_tab {
+            self.activate(Some(tab_id), window, cx);
+        } else if resolved.skipped_hosts > 0 {
+            let msg = i18n(cx).text_with(Msg::TemplateAllMissing, "count", resolved.skipped_hosts);
+            window.push_notification(Notification::warning(msg).autohide(false), cx);
+            return;
+        } else {
+            window.push_notification(Notification::info(t(Msg::TemplateEmpty, cx)), cx);
+            return;
+        }
+        if resolved.skipped_hosts > 0 {
+            let msg =
+                i18n(cx).text_with(Msg::TemplateSkippedHosts, "count", resolved.skipped_hosts);
+            window.push_notification(Notification::warning(msg).autohide(false), cx);
+        }
+    }
+
+    fn spawn_node(
+        &self,
+        node: &Node<Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Node<Entity<Pane>> {
+        match node {
+            Node::Leaf(source) => Node::Leaf(self.new_pane(*source, window, cx)),
+            Node::Split { id, axis, children } => Node::Split {
+                id: *id,
+                axis: *axis,
+                children: children
+                    .iter()
+                    .map(|child| self.spawn_node(child, window, cx))
+                    .collect(),
+            },
+        }
     }
 
     fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,9 +561,25 @@ impl Workspace {
                 .keywords([snippet.package.clone()]);
             entries.push((item, Choice::Run(snippet.id)));
         }
-        for new in New::ALL {
+        for template in &data(cx).templates {
+            let item = CommandItem::new()
+                .label(template.label.clone())
+                .icon(IconName::LayoutTemplate);
+            entries.push((item, Choice::OpenTemplate(template.id)));
+        }
+        if !self.tabs.is_empty() {
+            entries.push((
+                command(Msg::TemplateSave, IconName::BookmarkPlus),
+                Choice::SaveTemplate,
+            ));
+        }
+        for new in New::ALL.into_iter().filter(|&n| n != New::Template) {
             entries.push((command(new.title(), new.icon()), Choice::New(new)));
         }
+        entries.push((
+            command(Msg::Shortcuts, IconName::Keyboard),
+            Choice::Shortcuts,
+        ));
         entries.push((
             command(Msg::NavSettings, IconName::Settings),
             Choice::Settings,
@@ -510,6 +623,8 @@ impl Workspace {
         match choice {
             Choice::Connect(host) => self.connect(host, window, cx),
             Choice::Run(snippet) => self.run_snippet(snippet, window, cx),
+            Choice::OpenTemplate(template) => self.open_template(template, window, cx),
+            Choice::SaveTemplate => self.save_template(window, cx),
             Choice::New(new) => self.create(new, window, cx),
             Choice::Terminal => self.new_terminal(window, cx),
             Choice::Files => self.open_files(None, window, cx),
@@ -519,6 +634,7 @@ impl Workspace {
                     pane.update(cx, |pane, cx| pane.send_break(window, cx));
                 }
             }
+            Choice::Shortcuts => self.open_shortcuts(window, cx),
             Choice::Settings => self.open_settings(window, cx),
             Choice::Import => self.import(imports::Source::Termius, window, cx),
             Choice::Lock => {
@@ -739,6 +855,31 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn pane_count(&self) -> usize {
+        self.tabs
+            .iter()
+            .map(|tab| match &tab.content {
+                Content::Terminals(terminals) => terminals.root.leaves().len(),
+                Content::Files(_) => 1,
+            })
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        self.active = None;
+        self.last = None;
+        self.activate(None, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn activate_first_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.tabs.first().map(|tab| tab.id);
+        self.activate(first, window, cx);
+    }
+
+    #[cfg(test)]
     pub fn shell_count(&self, cx: &App) -> usize {
         let terminals = self.tabs.iter().filter_map(Tab::terminals);
         let panes = terminals.flat_map(|terminals| terminals.root.leaves());
@@ -781,6 +922,20 @@ impl Workspace {
                     ),
                 )
                 .child(div().flex_1())
+                .when(!self.tabs.is_empty(), |this| {
+                    this.child(
+                        div().occlude().flex_shrink_0().pr_1().child(
+                            Button::new("save-template")
+                                .ghost()
+                                .small()
+                                .icon(IconName::BookmarkPlus)
+                                .tooltip(t(Msg::TemplateSave, cx))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_template(window, cx);
+                                })),
+                        ),
+                    )
+                })
                 .children(
                     self.active_tab()
                         .and_then(Tab::terminals)
@@ -928,7 +1083,13 @@ impl Workspace {
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let current = self.panel_visible.then(|| self.explorer.read(cx).section());
-        let settings = self.active.is_none() && self.detail.as_ref().is_some_and(|d| d.is_settings);
+        let detail_kind = self
+            .active
+            .is_none()
+            .then(|| self.detail.as_ref().map(|d| d.kind))
+            .flatten();
+        let settings = detail_kind == Some(DetailKind::Settings);
+        let shortcuts_open = detail_kind == Some(DetailKind::Shortcuts);
         v_flex()
             .flex_shrink_0()
             .w(px(48.))
@@ -956,6 +1117,14 @@ impl Workspace {
                     .icon(IconName::Search)
                     .tooltip_with_action(t(Msg::Palette, cx), &OpenPalette, Some(CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+            )
+            .child(
+                Button::new("shortcuts")
+                    .ghost()
+                    .icon(IconName::Keyboard)
+                    .selected(shortcuts_open)
+                    .tooltip(t(Msg::Shortcuts, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_shortcuts(window, cx))),
             )
             .child(
                 Button::new("settings")

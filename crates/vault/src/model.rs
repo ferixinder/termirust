@@ -80,12 +80,54 @@ ids! {
     SnippetId for Snippet = 8,
     LogId for SessionLog = 9,
     HistoryId for CommandHistory = 10,
+    TemplateId for WorkspaceTemplate = 11,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct CommandHistory {
     pub id: HistoryId,
     pub entries: termirust_complete::History,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// What a pane inside a saved workspace template opens. Hosts are kept by id only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateSource {
+    Local,
+    Host(HostId),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateNode {
+    Pane(TemplateSource),
+    Split {
+        axis: SplitAxis,
+        children: Vec<TemplateNode>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateTab {
+    Terminals(TemplateNode),
+    Files { host: Option<HostId> },
+}
+
+/// A saved arrangement of tabs and splits. Never stores passwords or terminal contents.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTemplate {
+    pub id: TemplateId,
+    pub label: String,
+    #[serde(default)]
+    pub tabs: Vec<TemplateTab>,
 }
 
 /// Connection settings of a host or a group. `None` means "inherit from the group above".
@@ -444,5 +486,37 @@ mod tests {
         let encoded = crate::crypto::encode(&old).expect("encoded");
         let host: Host = crate::crypto::decode(&encoded).expect("minimal host");
         assert_eq!(host.name(), "example.org");
+    }
+
+    #[test]
+    fn workspace_template_round_trips() {
+        let host = HostId::new();
+        let template = WorkspaceTemplate {
+            id: TemplateId::new(),
+            label: "Deploy".into(),
+            tabs: vec![
+                TemplateTab::Terminals(TemplateNode::Split {
+                    axis: SplitAxis::Horizontal,
+                    children: vec![
+                        TemplateNode::Pane(TemplateSource::Local),
+                        TemplateNode::Split {
+                            axis: SplitAxis::Vertical,
+                            children: vec![
+                                TemplateNode::Pane(TemplateSource::Host(host)),
+                                TemplateNode::Pane(TemplateSource::Local),
+                            ],
+                        },
+                    ],
+                }),
+                TemplateTab::Files { host: Some(host) },
+            ],
+        };
+        let encoded = crate::crypto::encode(&template).expect("encoded");
+        assert_eq!(
+            decode_id(WorkspaceTemplate::KIND, &encoded),
+            Some(template.id.uuid())
+        );
+        let decoded: WorkspaceTemplate = crate::crypto::decode(&encoded).expect("decoded");
+        assert_eq!(decoded, template);
     }
 }

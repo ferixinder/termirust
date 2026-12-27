@@ -341,9 +341,56 @@ mosh-no-reply = No reply from Mosh. Check UDP access to the server.
 
 autocomplete = Autocomplete
 completion-hint = Suggest commands from encrypted history, snippets and built-ins. Only visibly echoed input is eligible. A command can still contain secrets.
-completion-focus = Ctrl+Shift+Space to focus · Tab to insert
+completion-focus = { $shortcut } to focus · Tab to insert
 clear-history = Clear command history
 history-cleared = History cleared.
 from-history = History
 from-snippet = Snippet
 from-builtin = Built-in
+
+nav-templates = Templates
+templates-empty-title = No workspace templates yet
+templates-empty-body = Save the open tabs and splits under a name to reopen them later.
+template-new = New workspace template
+template-save = Save workspace as template
+template-no-tabs = Open at least one terminal or file tab first.
+template-tabs = Saved layout
+template-tab-count = { $count ->
+    [one] { $count } tab
+   *[other] { $count } tabs
+}
+template-pane-count = { $count ->
+    [one] { $count } pane
+   *[other] { $count } panes
+}
+template-skipped-hosts = { $count ->
+    [one] Skipped { $count } deleted host.
+   *[other] Skipped { $count } deleted hosts.
+}
+template-all-missing = { $count ->
+    [one] Nothing could be opened because { $count } host was deleted.
+   *[other] Nothing could be opened because all { $count } hosts were deleted.
+}
+template-empty = This template has no tabs.
+template-split-horizontal = Side by side
+template-split-vertical = Stacked
+template-tab-heading = Tab { $index }
+
+shortcuts = Keyboard shortcuts
+shortcuts-hint = Click a shortcut and press a new key combination. Press Escape to cancel.
+shortcuts-customize = Customize shortcuts
+shortcuts-workspace = Workspace
+shortcuts-terminal = Terminal
+shortcut-press = Press keys…
+shortcut-reset = Reset to default
+shortcut-reset-all = Reset all
+shortcut-unusable = That key combination cannot be used as a shortcut. Use Ctrl, Alt, Cmd, a function key, or Shift with a navigation key.
+shortcut-conflicts = Some shortcuts use the same key combination.
+shortcut-conflicts-with = Conflicts with: { $other }
+shortcut-next-pane = Next terminal in the tab
+shortcut-toggle-panel = Show or hide the side panel
+shortcut-copy = Copy
+shortcut-paste = Paste
+shortcut-focus-suggestions = Focus autocomplete suggestions
+shortcut-page-up = Scroll up a page
+shortcut-page-down = Scroll down a page

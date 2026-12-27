@@ -26,7 +26,10 @@ mod question;
 mod recording;
 mod settings;
 mod settings_page;
+mod shortcuts;
+mod shortcuts_page;
 mod store;
+mod templates;
 mod terminal_view;
 #[cfg(test)]
 mod tests;
@@ -67,8 +70,7 @@ fn main() {
             theme::init(cx);
             store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
             tunnels::init(cx);
-            terminal_view::init(cx);
-            workspace::init(cx);
+            shortcuts::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

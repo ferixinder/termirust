@@ -12,6 +12,7 @@ use super::{TerminalView, Typed};
 use crate::i18n::{i18n, t};
 use crate::pane::Source;
 use crate::settings::settings;
+use crate::shortcuts::{self, ShortcutAction};
 use crate::store::{data, store};
 
 #[derive(Default)]
@@ -248,7 +249,11 @@ impl TerminalView {
                         .px_2()
                         .py_1()
                         .text_color(theme.muted_foreground)
-                        .child(t(Msg::CompletionFocus, cx)),
+                        .child(i18n(cx).text_with(
+                            Msg::CompletionFocus,
+                            "shortcut",
+                            shortcuts::display(ShortcutAction::FocusSuggestions, cx),
+                        )),
                 )
                 .test_support()
                 .into_any_element(),

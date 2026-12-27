@@ -1,5 +1,6 @@
 //! Preferences of this device. Nothing here is secret, so it is a plain JSON file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::*;
@@ -14,6 +15,8 @@ pub struct Settings {
     pub disable_completion: bool,
     /// A language tag. `None` follows the system.
     pub language: Option<String>,
+    /// Custom keyboard shortcuts, keyed by action id. Missing entries use defaults.
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 struct Current {

@@ -6,7 +6,7 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
     Error, ForwardId, GroupId, HostId, IdentityId, KeyId, KnownHostId, LogId, ProxyId, Result,
-    SnippetId, Writer,
+    SnippetId, TemplateId, Writer,
 };
 
 use crate::i18n::{i18n, t};
@@ -24,6 +24,7 @@ pub enum Item {
     Forward(ForwardId),
     Proxy(ProxyId),
     Log(LogId),
+    Template(TemplateId),
 }
 
 pub enum EditorEvent {
@@ -34,6 +35,8 @@ pub enum EditorEvent {
     Files(HostId),
     /// Types a snippet into the terminal used last.
     Run(SnippetId),
+    /// Opens the saved tabs and splits of a template.
+    OpenTemplate(TemplateId),
 }
 
 pub trait Editor: Render + EventEmitter<EditorEvent> {

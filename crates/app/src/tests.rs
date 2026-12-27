@@ -8,13 +8,14 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
 use termirust_files::Policy;
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
     IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, Settings, Snippet, SnippetId,
-    Writer,
+    WorkspaceTemplate, Writer,
 };
 use zeroize::Zeroizing;
 
@@ -23,7 +24,7 @@ use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::Server;
 use crate::workspace::Workspace;
-use crate::{i18n, settings, store, terminal_view, theme, tunnels, workspace};
+use crate::{i18n, settings, shortcuts, store, theme, tunnels, workspace};
 
 #[derive(Default)]
 struct MemoryKeys(Mutex<HashMap<String, Vec<u8>>>);
@@ -62,8 +63,7 @@ fn open(cx: &mut TestAppContext) -> Window {
         theme::init(cx);
         store::init(Arc::new(MemoryKeys::default()), cx);
         tunnels::init(cx);
-        terminal_view::init(cx);
-        workspace::init(cx);
+        shortcuts::init(cx);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));
             *slot.lock().expect("lock") = Some(workspace.clone());
@@ -792,4 +792,191 @@ fn snippet_completion_cannot_submit_a_trailing_newline(cx: &mut TestAppContext) 
     assert!(!window.shows("completion-menu", cx));
     window.press("enter", cx);
     cx.read(|cx| assert!(data(cx).history.is_empty()));
+}
+
+#[gpui_kit::test]
+fn workspace_templates_save_restore_rename_skip_deleted_and_delete(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host_a = known_host(&server, cx, |_| {});
+    let host_b = known_host(&server, cx, |_| {});
+
+    // Tab 1: host_a split right and then down (3 panes). Tab 2: host_b (1 pane).
+    window.connect(host_a, cx);
+    window.wait_for_shells(1, cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(2, cx);
+    window.click("split-down", cx);
+    window.wait_for_shells(3, cx);
+    window.connect(host_b, cx);
+    window.wait_for_shells(4, cx);
+    assert_eq!(window.tabs(cx), 2);
+    cx.read(|cx| assert_eq!(window.workspace.read(cx).pane_count(), 4));
+
+    // Save the current workspace under a name as an encrypted vault record.
+    window.click("save-template", cx);
+    window.input("OpsTemplateSecret", cx);
+    window.click("save", cx);
+    let id = cx.read(|cx| {
+        assert_eq!(data(cx).templates.len(), 1);
+        assert_eq!(data(cx).templates[0].label, "OpsTemplateSecret");
+        assert_eq!(data(cx).templates[0].tabs.len(), 2);
+        data(cx).templates[0].id
+    });
+    let bytes = std::fs::read(window.dir.path().join("vault.db")).expect("vault");
+    assert!(
+        !bytes
+            .windows(b"OpsTemplateSecret".len())
+            .any(|w| w == b"OpsTemplateSecret")
+    );
+
+    // Rename the saved template.
+    window.press("secondary-a", cx);
+    window.input("Renamed Ops", cx);
+    window.click("save", cx);
+    cx.read(|cx| assert_eq!(data(cx).templates[0].label, "Renamed Ops"));
+
+    // Close everything, then reopen the template and verify splits and tabs come back.
+    window.act(cx, |w, cx| {
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.close_all_tabs(w, cx));
+    });
+    assert_eq!(window.tabs(cx), 0);
+    window.click("open-template", cx);
+    window.wait_for_shells(4, cx);
+    assert_eq!(window.tabs(cx), 2);
+    cx.read(|cx| assert_eq!(window.workspace.read(cx).pane_count(), 4));
+
+    // Delete host_b, close tabs, reopen: host_a's 3-pane split opens and host_b is skipped with a message.
+    change(cx, move |w| w.delete::<Host>(host_b.uuid()));
+    let mut before_notes = 0;
+    window.act(cx, |w, cx| {
+        before_notes = w.notifications(cx).len();
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.close_all_tabs(w, cx));
+    });
+    window.act(cx, |w, cx| {
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.open_template(id, w, cx));
+    });
+    window.wait_for_shells(3, cx);
+    assert_eq!(window.tabs(cx), 1);
+    cx.read(|cx| assert_eq!(window.workspace.read(cx).pane_count(), 3));
+    let mut after_notes = 0;
+    window.act(cx, |w, cx| after_notes = w.notifications(cx).len());
+    assert_eq!(after_notes, before_notes + 1);
+
+    // Delete host_a too: reopening opens no tabs and pushes a warning notification.
+    change(cx, move |w| w.delete::<Host>(host_a.uuid()));
+    window.act(cx, |w, cx| {
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.close_all_tabs(w, cx));
+        before_notes = w.notifications(cx).len();
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.open_template(id, w, cx));
+    });
+    assert_eq!(window.tabs(cx), 0);
+    window.act(cx, |w, cx| after_notes = w.notifications(cx).len());
+    assert_eq!(after_notes, before_notes + 1);
+
+    // Delete the template record.
+    change(cx, move |w| w.delete::<WorkspaceTemplate>(id.uuid()));
+    cx.read(|cx| assert!(data(cx).templates.is_empty()));
+}
+
+#[gpui_kit::test]
+fn custom_shortcuts_rebind_conflicts_refuse_unusable_and_reset(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+
+    // Open the custom shortcuts page.
+    window.click("shortcuts", cx);
+    window.wait_for("shortcut-new_terminal", cx);
+
+    // Unusable combinations (plain letters, Shift+letter, Tab, Enter) are refused.
+    window.click("shortcut-new_terminal", cx);
+    for bad in ["a", "shift-a", "tab", "enter"] {
+        window.press(bad, cx);
+        assert!(window.shows("form-error", cx), "expected error for {bad}");
+        cx.read(|cx| {
+            assert!(
+                !shortcuts::current(cx).is_custom(shortcuts::ShortcutAction::NewTerminal),
+                "{bad} must not be accepted"
+            );
+        });
+    }
+    window.press("escape", cx);
+
+    // Rebind NewTerminal to alt-t.
+    window.click("shortcut-new_terminal", cx);
+    window.press("alt-t", cx);
+    assert!(!window.shows("form-error", cx));
+    cx.read(|cx| {
+        assert_eq!(
+            shortcuts::current(cx).binding_str(shortcuts::ShortcutAction::NewTerminal),
+            "alt-t"
+        );
+        assert_eq!(
+            settings::settings(cx)
+                .shortcuts
+                .get("new_terminal")
+                .map(String::as_str),
+            Some("alt-t")
+        );
+    });
+
+    // Switch back to the SSH terminal: unassigned keys (including old default) still reach the shell.
+    window.act(cx, |w, cx| {
+        window
+            .workspace
+            .update(cx, |ws, cx| ws.activate_first_tab(w, cx));
+    });
+    window.input("z", cx);
+    window.wait("plain letter", cx, |_| server.typed() == "z");
+    window.press("ctrl-c", cx);
+    window.wait("ctrl-c", cx, |_| server.typed() == "z\x03");
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.press("ctrl-shift-t", cx);
+        window.wait("old default sent to shell", cx, |_| {
+            server.typed() == "z\x03\x14"
+        });
+        assert_eq!(window.tabs(cx), 1);
+    }
+
+    // The newly bound shortcut triggers NewTerminal.
+    window.press("alt-t", cx);
+    assert_eq!(window.tabs(cx), 2);
+
+    // Assigning the same key to another action shows conflicts on both rows.
+    window.click("shortcuts", cx);
+    window.click("shortcut-copy", cx);
+    window.press("alt-t", cx);
+    cx.read(|cx| assert!(shortcuts::current(cx).has_conflicts()));
+    assert!(window.shows("shortcut-conflicts", cx));
+    assert!(window.shows("conflict-copy", cx));
+    assert!(window.shows("conflict-new_terminal", cx));
+
+    // Resetting one shortcut resolves the conflict and leaves the other custom binding intact.
+    window.click("reset-copy", cx);
+    cx.read(|cx| {
+        assert!(!shortcuts::current(cx).has_conflicts());
+        assert!(!shortcuts::current(cx).is_custom(shortcuts::ShortcutAction::Copy));
+        assert!(shortcuts::current(cx).is_custom(shortcuts::ShortcutAction::NewTerminal));
+    });
+    assert!(!window.shows("shortcut-conflicts", cx));
+
+    // Resetting all shortcuts restores every binding to its default.
+    window.click("reset-all-shortcuts", cx);
+    cx.read(|cx| assert!(!shortcuts::current(cx).has_custom()));
 }

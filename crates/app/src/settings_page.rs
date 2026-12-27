@@ -18,6 +18,7 @@ use crate::theme::{self, ThemeChoice};
 
 pub enum SettingsEvent {
     Import(Source),
+    Shortcuts,
 }
 
 pub struct SettingsPage {
@@ -246,6 +247,16 @@ impl Render for SettingsPage {
                 .into_any_element(),
             section(Msg::SettingsLanguage, None, cx)
                 .child(h_flex().gap_2().children(languages))
+                .into_any_element(),
+            section(Msg::Shortcuts, None, cx)
+                .child(
+                    h_flex().child(
+                        Button::new("open-shortcuts")
+                            .outline()
+                            .label(t(Msg::ShortcutsCustomize, cx))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Shortcuts))),
+                    ),
+                )
                 .into_any_element(),
         ];
         if matches!(store(cx).read(cx).state, State::Open(_)) {

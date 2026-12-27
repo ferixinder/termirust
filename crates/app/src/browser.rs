@@ -292,6 +292,10 @@ impl Browser {
         }
     }
 
+    pub fn source(&self) -> Option<Source> {
+        self.source
+    }
+
     fn shows(&self, spot: &Spot) -> bool {
         self.visit == spot.visit && self.path == spot.directory
     }

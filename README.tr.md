@@ -78,6 +78,13 @@ sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın
 
 ![Üç terminale bölünmüş bir sekme; hostname ve uptime komutları hepsine birden yazılmış](docs/images/split.tr.png)
 
+### Çalışma alanı şablonları
+
+Açık sekmelerini ve bölünmüş düzenini bir adla şifreli kasa kaydı olarak sakla. Şablonlar
+yalnızca sunucu kimliklerini tutar; parola veya terminal içeriği saklamaz. Şablonları
+**Şablonlar** bölümünden veya komut paletinden yeniden aç, adlandır ya da sil. Silinmiş
+sunucular şablon açılırken uyarı gösterilerek atlanır.
+
 ### Dosyalar
 
 - Yan yana iki panel; her birinde bu bilgisayar veya bir sunucu açılabilir. Dosya ve klasörleri
@@ -129,7 +136,6 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 
 ## Planlananlar
 
-- Çalışma alanı şablonları ve özel kısayollar
 - Windows Hello ve Secure Enclave anahtarları
 - Kendi sunucunda barındırabileceğin, uçtan uca şifreli, isteğe bağlı eşitleme
 - Yetkilendirmeli ortak kasalar
@@ -157,7 +163,8 @@ Korumanın sınırları:
 - Ana parola yoksa sistemdeki kullanıcı hesabına erişebilen herkes kasayı açabilir.
 - Kasa dosyasını değiştirebilen biri kayıt silebilir veya dosyanın eski bir kopyasını geri
   koyabilir; ama anahtar olmadan kayıtları okuyamaz ve sahte kayıt üretemez.
-- Tema, dil ve otomatik tamamlama tercihi şifrelenmeden `settings.json` dosyasında durur.
+- Tema, dil, otomatik tamamlama tercihi ve özel kısayollar şifrelenmeden `settings.json`
+  dosyasında durur.
 
 Ayrıntılar [`crates/vault`](crates/vault/src) içinde.
 
@@ -238,6 +245,11 @@ termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
 
 ## Klavye kısayolları
 
+Herhangi bir kısayolu sol çubuktaki **Klavye kısayolları** sayfasından, **Ayarlar**
+içinden veya komut paletinden değiştirebilirsin. Çakışmalar gösterilir, atanmamış tuşların
+terminale ulaşması için tek harf gibi kullanılamayan birleşimler reddedilir ve tek bir
+kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
+
 | İşlem | Windows / Linux | macOS |
 |---|---|---|
 | Komut paleti | Ctrl+Shift+P | Cmd+K |
@@ -249,10 +261,11 @@ termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
 | Yan paneli göster / gizle | Ctrl+Shift+B | Cmd+B |
 | Ayarlar | Ctrl+, | Cmd+, |
 | Kopyala / yapıştır | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Otomatik tamamlama önerilerine odaklan | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Bir sayfa kaydır | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 
-Çift tıklama bir sunucuya bağlanır, komut parçasını çalıştırır veya port yönlendirmesini
-başlatıp durdurur.
+Çift tıklama bir sunucuya bağlanır, şablonu açar, komut parçasını çalıştırır veya port
+yönlendirmesini başlatıp durdurur.
 
 ## Geliştirme
 
