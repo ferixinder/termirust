@@ -478,6 +478,30 @@ fn slots_are_scoped_single_use_and_expire_at_five_minutes() -> Test {
 }
 
 #[test]
+fn retired_slots_survive_until_a_day_after_scheduled_expiry() -> Test {
+    let (_dir, mut db) = database();
+    let c = Client::new(&mut db)?;
+    let t = c.login(&mut db, &c.owner)?;
+    db.pairs(c.a, &t, &slot(1), 1)?;
+    db.batches(c.a, &t, &upload(&c.batch()?).encode_batch()?, 2)?;
+    db.pairs(c.a, &t, &slot(2), 2)?;
+
+    let cutoff = 301 + 86400;
+    let proof = c.proof(&mut db, &c.owner, cutoff - 1)?;
+    let t = *db.session(c.a, &proof, cutoff - 1)?.0;
+    db.pairs(c.a, &t, &slot(3), cutoff - 1)?;
+    assert_eq!(db.commitment(c.a, [1; 16], cutoff - 1), Err(Error::Gone));
+    db.pairs(c.a, &t, &slot(4), cutoff)?;
+    assert_eq!(db.commitment(c.a, [1; 16], cutoff), Err(Error::Missing));
+    assert_eq!(db.commitment(c.a, [2; 16], cutoff), Err(Error::Gone));
+    let count: u32 = db
+        .db
+        .query_row("SELECT count(*) FROM slots", [], |r| r.get(0))?;
+    assert_eq!(count, 3);
+    Ok(())
+}
+
+#[test]
 fn signed_history_reserve_and_independent_journal_limit() -> Test {
     let (_dir, mut db) = database();
     let mut c = Client::new(&mut db)?;
