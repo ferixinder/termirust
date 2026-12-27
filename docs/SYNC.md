@@ -283,17 +283,22 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 ### Sign-in with a password
 
 Not built yet. A new computer needs only the address of the server, a user name and a
-password, and gets everything without another computer. The relay still cannot read content.
+password, and gets everything without another computer. The relay can read content only by
+guessing the password offline, one run of Argon2id per guess.
 
 - Use OPAQUE ([RFC 9807](https://www.rfc-editor.org/rfc/rfc9807)) with ristretto255, SHA-512,
-  3DH and Argon2id (64 MiB, 3 passes, 4 lanes) as fixed parameters. The relay cannot choose
-  weaker ones. The password and anything that allows cheap guesses never leave the client.
-  Context is `"termirust-sync sign-in" || u16(1)`, client identity the user name.
+  3DH and Argon2id (256 MiB, 3 passes, 4 lanes) as fixed parameters. The relay cannot choose
+  weaker ones. Pass them explicitly for registration and login, the library has weaker
+  defaults, and pin them with a test vector. The password and anything that allows cheap
+  guesses never leave the client. Context is `"termirust-sync sign-in" || u16(1)`, client
+  identity and credential identifier the folded user name and nothing else, server identity the
+  default, its public key.
 - A user name is 3 to 32 bytes of `a-z 0-9 . _ -`. Fold ASCII capitals and refuse anything
   else, on both sides. It is unique on the relay. A password is taken as typed, then NFC, then
-  UTF-8. Count Unicode scalar values after NFC: 12 to 256. Refuse it when, ignoring case, it
-  contains the user name, has fewer than five different characters, or is on the list that
-  ships with the client. Only the client can check any of this, and only when it is set.
+  UTF-8. Count Unicode scalar values after NFC: 12 to 256. The app offers a generated one of
+  seven words from the BIP 39 list, 77 bits. For a typed one ask zxcvbn, with the user name and
+  the address as known words, and require 10^12 guesses. Only the client can check any of this,
+  and only when it is set.
 - The **sign-in device** S is a normal member of the roster that no computer is. Its two
   secrets exist only in the locker, and while it is made or used. So the history rules,
   signatures and envelopes stay the same, and 0.2 clients keep working. It takes one of the 16
@@ -304,7 +309,8 @@ password, and gets everything without another computer. The relay still cannot r
 - Locker `N || Seal'`, where the plaintext is `u16(1) || P || genesisHash || pin || D_S ||
   signing:32 || wrapping:32`, the pin is one that lists S, and the key is
   `HKDF(export_key, "termirust-sync locker" || u16(1) || B(name))`, XChaCha20-Poly1305 with a
-  random nonce N and the user name as AAD.
+  random nonce N and the user name as AAD. HKDF in this section is HKDF-SHA256 with an empty
+  salt and 32 bytes of output, because P is not known yet.
 
 **Setting it.** Any device in the roster can, because it could add a computer anyway. Say so
 in the app. On the first computer it follows the setup code.
@@ -316,7 +322,8 @@ in the app. On the first computer it follows the setup code.
    before, the new D_S, the record and the locker in one request. In one transaction the relay
    requires the new D_S in the current roster, the entry to be the one from before and the name
    to be free, and replaces the entry. Otherwise 409.
-3. Sign in once with the typed password, up to opening the locker, to prove that it works.
+3. Sign in once with the typed password over the pinned connection, up to opening the locker,
+   to prove that it works.
 4. Remove the S from before with action 2. Only when the verified history shows that, report
    success and erase the pending state. Until then say that the old password may still work.
 
@@ -326,15 +333,23 @@ still the head, or else drop S and begin again. S listed, but not the entry: ask
 password again and go on at 2, or remove S. S is the entry: go on at 4. Another S is the entry:
 somebody else was faster, so remove only our own and say so. Never add an S again that has left.
 
-Changing the password always means a new S, so the old password and an old locker are worth
-nothing once the change is complete. Turning it off is action 2 for S and nothing else.
+Changing the password always means a new S. That protects what is written after the change is
+complete. Whoever has the old password and an old copy of the relay's data can read
+everything up to it, so never use a password again that this sign-in had before, also not
+after turning it off. Turning it off is action 2 for S and nothing else.
+
+**Removing a computer.** The same dialog asks for a new password, chosen by default. The pin of
+the new locker comes after the removal, so the relay cannot hide it from a new computer. Whoever
+declines is told that a dishonest relay could. The signed history shows which device added
+S. When that one is removed, remove S in the same action 2: a stolen computer may have set a
+password of its own.
 
 **Signing in.**
 
 1. Take the address as typed, add `https://`, refuse any other scheme. Connect with TLS 1.3.
    A self-signed certificate cannot be checked yet, so accept it for the two OPAQUE messages
    only. Send no token or other secret on this connection, and take nothing from it that is
-   not authenticated in step 2. Remember the hash of the server's key.
+   not authenticated in step 2. Somebody in between does see the user name.
 2. OPAQUE authenticates both sides. The last answer is `B(E) || B(locker) || tag`, with
    `tag = HMAC-SHA256(HKDF(session_key, "termirust-sync answer"), B(E) || B(locker))`. Check it
    before use. Somebody in between gets one guess for each attempt of the user, nothing to
@@ -355,11 +370,14 @@ nothing once the change is complete. Turning it off is action 2 for S and nothin
 Records that are already on the computer are kept and sent, as after pairing. All other
 computers announce the new one.
 
-**On the relay.** One table holds account, name, D_S, record and locker. The OPAQUE server setup
-is one row that is made once. Both are part of backups. Without the setup every password
-has to be set again from a connected computer. When S leaves the roster, by action 2 or 4, the
-same transaction deletes the entry, and the sessions of S end like all others. Disable keeps
-the entry but refuses it like an unknown name. Delete purges it.
+**On the relay.** One table holds account, name, D_S, record and locker. The OPAQUE server
+setup is made once and lives outside of the database in a file of its own, readable only by its
+owner: the table alone allows no offline guesses. A backup writes it as a separate file, and
+the guides say to keep the two apart. Without it every password has to be set again from a
+connected computer. Set `secure_delete`, so that nothing of a deleted entry stays behind. When
+S leaves the roster, by action 2 or 4, the same transaction deletes the entry, and the sessions
+of S end like all others. Disable keeps the entry but refuses it like an unknown name. Delete
+purges it.
 
 - An unknown or disabled name gets a well-formed answer from the same setup, the same status
   and about the same time. Finish answers every failure with the same 401.
@@ -367,13 +385,16 @@ the entry but refuses it like an unknown name. Delete purges it.
   At finish read it again, and refuse when it has changed. Keep at most 256, 3 per IP. When full
   answer 429, never drop another one.
 - Per rolling minute allow 5 starts per IP and 10 per name, and 5 registrations per account.
-  Failed logins per name: 100 in 24 hours, in a table of at most 4096 names that never drops a
-  live one. Use the existing limits for the number of requests, time and proxy addresses. All
-  are charged before any curve operation. Argon2id only ever runs on the client.
+  The client learns from the first answer whether the password is wrong and need not come
+  back. So every start counts as a failed login of its name until its finish succeeds: 100 in
+  24 hours, the same for unknown names, in a table of at most 4096 names that never drops a
+  live one. Use the existing limits for the number of requests, time and proxy addresses.
+  All are charged before any curve operation. Argon2id only ever runs on the client.
 - Bodies follow from the OPAQUE suite and are checked for the exact length: a name of at most
   32 and a locker of at most 512 bytes. Everything else is 400.
-- Others can use up the limits of a name to keep a new computer out. Connected computers do not
-  notice, and pairing still works.
+- Others can use up the limits of a name, or of all, to keep a new computer out. Connected
+  computers do not notice, and pairing still works. Accounts on the same relay can find out
+  by the 409 which names are taken.
 
 | Method and path | Request → response |
 | --- | --- |
@@ -383,13 +404,15 @@ the entry but refuses it like an unknown name. Delete purges it.
 | POST a/signin | B(name) \|\| D_before \|\| D_S \|\| B(record) \|\| B(locker) → 204, also on retry |
 | GET a/signin | → B(name) \|\| D_S, 404 when it is not set |
 
-**What it costs.** Whoever takes the relay's database can guess the password offline at the
-price of Argon2id and, when it is found, read everything. A long password is the only protection
-from that, and the app says so. Whoever learns the password can read everything and add
-computers until the change is complete. Removing a computer does not change the password: ask
-about it in the same dialog. A first sign-in cannot tell whether the relay hides what happened
-after the locker's pin, for example a removal. A forgotten password can be set again on any
-connected computer. Without one only the recovery code helps.
+**What it costs.** Whoever takes the relay's database and its setup file, or runs the relay,
+can guess the password offline at the price of Argon2id and, when it is found, read everything.
+A long password is the only protection from that, and the app says so. Whoever learns the
+password can read everything and add computers until the change is complete. Removing a
+computer does not change the password: ask about it in the same dialog. A first sign-in cannot
+tell whether the relay hides what happened after the locker's pin. If that was a removal, the
+new computer would join a fork in which the removed one can still read, and send its own
+records there. A forgotten password can be set again on any connected computer. Without one
+only the recovery code helps.
 
 ### Relay API
 
