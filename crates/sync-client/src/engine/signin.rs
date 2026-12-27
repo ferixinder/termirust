@@ -21,9 +21,8 @@ use crate::{Error, Result};
 /// set a password of its own.
 pub(super) fn foreign(writer: &Writer<'_>, account: &Account) -> Result<BTreeSet<Uuid>> {
     let signins = SignIns::load(writer)?;
-    let draft = signins.draft;
     let mut found: BTreeSet<Uuid> = account.signins().map(outer).collect();
-    found.retain(|id| Some(*id) != signins.mine && Some(*id) != draft);
+    found.retain(|id| Some(*id) != signins.mine && !signins.drafts.contains_key(id));
     Ok(found)
 }
 
@@ -82,8 +81,8 @@ impl Run<'_> {
     pub(super) fn name_signin(&mut self) -> Result<()> {
         let signins = self.write(SignIns::load)?;
         let known = signins.current.map(|(_, id)| id);
-        let draft = signins.draft;
-        let is_new = |id: Uuid| Some(id) != known && Some(id) != draft;
+        let drafts = signins.drafts;
+        let is_new = |id: Uuid| Some(id) != known && !drafts.contains_key(&id);
         let has_new = self.account.signins().map(outer).any(is_new);
         if has_new {
             self.ask_signin()?;
@@ -95,20 +94,29 @@ impl Run<'_> {
         self.account.signins().any(|signin| signin == id)
     }
 
-    /// Removes the sign-in device of a password that the server cannot get any more.
-    fn drop_draft(&mut self) -> Result<()> {
+    fn note_draft(&self, id: Id, is_sent: bool) -> Result<()> {
+        self.write(|w| {
+            let mut signins = SignIns::load(w)?;
+            signins.drafts.insert(outer(id), is_sent);
+            signins.save(w)
+        })
+    }
+
+    /// Removes the sign-in devices of passwords that the server cannot get any more.
+    fn drop_drafts(&mut self) -> Result<()> {
         let is_left = self.write(|w| {
             let mut signins = SignIns::load(w)?;
-            let draft = signins.draft.take();
+            let unsent = signins.drafts.extract_if(.., |_, is_sent| !*is_sent);
+            let unsent: BTreeSet<Uuid> = unsent.map(|(id, _)| id).collect();
             signins.save(w)?;
-            let mut listed = self.account.signins().map(outer);
-            let Some(id) = listed.find(|id| Some(*id) == draft) else {
-                return Ok(false);
-            };
             let mut wishes = Wishes::load(w)?;
-            wishes.remove.insert(id);
+            let count = wishes.remove.len();
+            let listed = self.account.signins().map(outer);
+            wishes
+                .remove
+                .extend(listed.filter(|id| unsent.contains(id)));
             wishes.save(w)?;
-            Ok(true)
+            Ok(wishes.remove.len() > count)
         })?;
         if is_left {
             self.sync()?;
@@ -126,18 +134,11 @@ impl Run<'_> {
         }
         // One that was sent can still arrive and replace the one before. So it only goes once
         // the new one works. Its keys are never used again either way.
-        if !self.write(SignIns::load)?.is_sent {
-            self.drop_draft()?;
-        }
+        self.drop_drafts()?;
         // Before the new device is listed. See `keep_only`.
         let before = self.ask_signin()?.map(|(_, id)| id);
         let device = NewDeviceKeys::signin()?;
-        self.write(|w| {
-            let mut signins = SignIns::load(w)?;
-            signins.draft = Some(outer(device.id));
-            signins.is_sent = false;
-            signins.save(w)
-        })?;
+        self.note_draft(device.id, false)?;
         let (id, bundle) = (device.id, device.keys()?.bundle());
         for _ in 0..3 {
             if self.lists(id) {
@@ -182,18 +183,15 @@ impl Run<'_> {
             locker: sealed,
         };
         let old: Vec<Id> = self.account.signins().filter(|old| *old != id).collect();
-        self.write(|w| {
-            let mut signins = SignIns::load(w)?;
-            signins.is_sent = true;
-            signins.save(w)
-        })?;
+        self.note_draft(id, true)?;
         match self.remote.signin_set(&self.keys, &entry.encode()?) {
             Err(Error::Refused(409)) => {
+                // This was the answer, so it cannot arrive later.
+                self.note_draft(id, false)?;
                 self.pull_all()?;
                 let now = self.ask_signin()?.map(|(_, id)| id);
                 let is_taken = now == before && self.lists(id);
-                // This was the answer, so it cannot arrive later.
-                self.drop_draft()?;
+                self.drop_drafts()?;
                 return Err(match is_taken {
                     true => Error::NameTaken,
                     // Another computer came first.
@@ -235,8 +233,7 @@ impl Run<'_> {
             wishes.save(w)?;
             let mut signins = SignIns::load(w)?;
             signins.mine = Some(outer(id));
-            signins.draft = None;
-            signins.is_sent = false;
+            signins.drafts.clear();
             signins.save(w)
         })?;
         self.sync()?;
