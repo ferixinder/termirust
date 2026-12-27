@@ -794,3 +794,5 @@ fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
     assert_eq!(db.head(c.a, &t, 3)?, c.chain.pin());
     Ok(())
 }
+
+mod transport;
