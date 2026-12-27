@@ -646,6 +646,48 @@ fn full_database_rolls_back_the_entire_write() -> Test {
 }
 
 #[test]
+fn batches_skip_retirements_and_epochs_probe_individual_credentials() -> Test {
+    let (_dir, mut db) = database();
+    let mut c = Client::new(&mut db)?;
+    let t = c.login(&mut db, &c.owner)?;
+    db.db
+        .execute_batch("ALTER TABLE retired RENAME TO hidden")?;
+    let batch = c.batch()?;
+    db.batches(c.a, &t, &upload(&batch).encode_batch()?, 2)?;
+    c.chain.verify_batch(&batch.header)?;
+    db.db
+        .execute_batch("ALTER TABLE hidden RENAME TO retired")?;
+
+    let fresh = device()?.bundle();
+    let recover = c.epoch(Action::Recover, vec![fresh])?;
+    let body = upload(&recover).encode_epoch()?;
+    let r = c.login(&mut db, &c.recovery)?;
+    let bytes = fresh.encode();
+    for value in [&bytes[..16], &bytes[16..48], &bytes[48..]] {
+        db.db.execute(
+            "INSERT INTO retired VALUES(?,?)",
+            params![c.a.bytes(), value],
+        )?;
+        assert_eq!(db.epochs(c.a, &r, &body, 2), Err(Error::InvalidObject));
+        db.db.execute("DELETE FROM retired", [])?;
+    }
+    db.db.execute_batch(
+        "INSERT INTO retired SELECT id, randomblob(16) FROM accounts;
+         INSERT INTO retired SELECT id, randomblob(32) FROM accounts;
+         INSERT INTO retired SELECT id, randomblob(32) FROM accounts;
+         CREATE TRIGGER no_reinsert BEFORE INSERT ON retired
+         WHEN EXISTS(SELECT 1 FROM retired WHERE account=NEW.account AND value=NEW.value)
+         BEGIN SELECT RAISE(ABORT,'duplicate retirement'); END;",
+    )?;
+    c.advance(&mut db, &r, &recover)?;
+    let count: u32 = db
+        .db
+        .query_row("SELECT count(*) FROM retired", [], |r| r.get(0))?;
+    assert_eq!(count, 6);
+    Ok(())
+}
+
+#[test]
 fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
     let (dir, mut db) = database();
     let mut c = Client::new(&mut db)?;
