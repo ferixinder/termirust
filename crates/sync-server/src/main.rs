@@ -28,14 +28,14 @@ Usage: termirust-sync [--config FILE] [COMMAND]
   accounts           List the accounts
   disable ACCOUNT    Lock an account out and keep its data
   enable ACCOUNT     Let it in again
-  delete ACCOUNT --yes
+  delete ACCOUNT [--yes]
                      Delete an account and its data for good
   endpoint           Print the code that tells devices the address and key of this server
   endpoint --apply   Take a new origin or tls mode from the configuration first
   endpoint --new-key Replace the key, for example after it was stolen
-  backup DIRECTORY   Write a copy into a new directory. Works while the server runs
+  backup FILE        Write an online SQLite backup to a new file
   backup DIRECTORY --replace
-                     The same, in place of an older copy
+                     Create or replace a directory with the database and server key
   health             Check for an HTTP response on the listener
 
 Every setting can also come from the environment, such as TERMIRUST_SYNC_ORIGIN.";
@@ -79,31 +79,57 @@ fn command() -> Result<()> {
             let mut relay = open(&settings)?.relay;
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let code = relay.create_enrollment(i64::try_from(now)?)?;
-            print_code(code.encode()?.as_str())
+            print_code(code.encode()?.as_str())?;
+            eprintln!("Share this setup code privately. It expires in 15 minutes.");
+            Ok(())
         }
         ["endpoint"] => print_code(open(&settings)?.relay.config()?.encode()?.as_str()),
         ["endpoint", "--apply"] => change_endpoint(&settings, false),
         ["endpoint", "--new-key"] => change_endpoint(&settings, true),
         ["accounts"] => {
             for account in reopen(&settings)?.accounts()? {
-                let bytes = u64::from(account.history)
-                    + u64::from(account.snapshot)
-                    + u64::from(account.journal);
+                let mib = (f64::from(account.history)
+                    + f64::from(account.snapshot)
+                    + f64::from(account.journal))
+                    / 1_048_576.0;
                 let state = if account.disabled {
                     "disabled"
                 } else {
                     "enabled"
                 };
-                println!("{} {state} {} KiB", name(account.id), bytes.div_ceil(1024));
+                println!("{} {state} {mib:.3} MiB", name(account.id));
             }
             Ok(())
         }
         ["disable", account] => Ok(reopen(&settings)?.disable(id(account)?)?),
         ["enable", account] => Ok(reopen(&settings)?.enable(id(account)?)?),
-        ["delete", account, "--yes"] => Ok(reopen(&settings)?.delete(id(account)?)?),
-        ["delete", _] => bail!("add --yes to delete the account and its data for good"),
-        ["backup", directory] => backup(&settings, Path::new(directory), false),
-        ["backup", directory, "--replace"] => backup(&settings, Path::new(directory), true),
+        ["delete", account] | ["delete", account, "--yes"] => {
+            let account_id = id(account)?;
+            if args.len() == 2 {
+                eprintln!("Type the account ID again to delete it permanently, or use --yes.");
+                let mut input = String::new();
+                std::io::stdin().read_line(&mut input)?;
+                ensure!(
+                    input.trim_end_matches(['\r', '\n']) == account,
+                    "deletion cancelled"
+                );
+            }
+            Ok(reopen(&settings)?.delete(account_id)?)
+        }
+        ["backup", file] => {
+            let _lock = lock(&settings)?;
+            ensure!(!Path::new(file).try_exists()?, "backup file already exists");
+            reopen(&settings)?
+                .backup(file)
+                .context("cannot create a new backup file")?;
+            eprintln!("Back up the TLS key and configuration separately.");
+            Ok(())
+        }
+        ["backup", directory, "--replace"] => {
+            backup_directory(&settings, Path::new(directory))?;
+            eprintln!("Keep the configuration and any external TLS files with the backup.");
+            Ok(())
+        }
         ["health"] => health::check(&settings),
         _ => bail!("unknown command or arguments, see termirust-sync --help"),
     }
@@ -119,7 +145,7 @@ fn name(account: Id) -> String {
 
 fn id(text: &str) -> Result<Id> {
     let number = u128::from_str_radix(text, 16).ok();
-    let number = number.filter(|_| text.len() == 32);
+    let number = number.filter(|_| text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()));
     let number = number.context("not an account, see \"termirust-sync accounts\"")?;
     Ok(Id::new(number.to_be_bytes())?)
 }
@@ -258,45 +284,62 @@ async fn stopped() -> Result<()> {
 
 /// The copy can be used as the data directory of another server. It gets its name when it
 /// is complete.
-fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
-    // Not the text as it is: with a slash at the end, the draft would be inside the old copy.
-    let name = to.file_name().context("the directory needs a name")?;
-    let beside = |end: &str| {
-        let mut name = name.to_owned();
-        name.push(end);
-        to.with_file_name(name)
-    };
-    let (to, draft, old) = (&beside(""), beside(".new"), beside(".old"));
+fn backup_directory(settings: &Settings, to: &Path) -> Result<()> {
+    let name = to
+        .file_name()
+        .context("the backup directory needs a name")?;
+    let to = to.with_file_name(name);
     let _lock = lock(settings)?;
     let relay = reopen(settings)?;
-    let at = || format!("cannot write to {}", to.display());
-    let is_old = to.try_exists().with_context(at)?;
-    if is_old {
-        ensure!(replace, "{} exists, add --replace", to.display());
-        let data = settings.data.canonicalize()?;
+    let parent = to.parent().context("missing backup parent")?;
+    let existing = to.try_exists()?;
+    if existing {
         ensure!(
-            to.join("relay.db").try_exists()? && !data.starts_with(to.canonicalize()?),
-            "{} is not an older backup",
-            to.display()
+            !to.is_symlink()
+                && to.join("relay.db").is_file()
+                && !settings
+                    .data
+                    .canonicalize()?
+                    .starts_with(to.canonicalize()?),
+            "the destination must be an older backup"
         );
+        for entry in std::fs::read_dir(&to)? {
+            let entry = entry?;
+            ensure!(
+                entry.file_type()?.is_file()
+                    && matches!(entry.file_name().to_str(), Some("relay.db" | tls::KEY)),
+                "backup directory contains other files"
+            );
+        }
     }
-    if draft.try_exists().with_context(at)? {
-        std::fs::remove_dir_all(&draft).with_context(at)?;
-    }
-    private_directory().create(&draft).with_context(at)?;
-    relay.backup(draft.join("relay.db")).with_context(at)?;
+    let draft = tempfile::Builder::new()
+        .prefix(".sync-backup-")
+        .tempdir_in(parent)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        draft.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    relay.backup(draft.path().join("relay.db"))?;
     let key = settings.data.join(tls::KEY);
     if key.try_exists()? {
-        std::fs::copy(key, draft.join(tls::KEY)).with_context(at)?;
+        std::fs::copy(key, draft.path().join(tls::KEY))?;
     }
-    if !is_old {
-        return std::fs::rename(&draft, to).with_context(at);
+    if !existing {
+        return Ok(std::fs::rename(draft.path(), to)?);
     }
-    // There is a complete copy at any time.
-    if old.try_exists().with_context(at)? {
-        std::fs::remove_dir_all(&old).with_context(at)?;
+    let mut old = name.to_owned();
+    old.push(".old");
+    let old = to.with_file_name(old);
+    ensure!(
+        !old.try_exists()?,
+        "move the previous .old backup before replacing this one"
+    );
+    std::fs::rename(&to, &old)?;
+    if let Err(error) = std::fs::rename(draft.path(), &to) {
+        std::fs::rename(&old, &to).context("restore the previous backup from .old")?;
+        return Err(error.into());
     }
-    std::fs::rename(to, &old).with_context(at)?;
-    std::fs::rename(&draft, to).with_context(at)?;
-    std::fs::remove_dir_all(&old).with_context(at)
+    std::fs::remove_dir_all(old)?;
+    Ok(())
 }

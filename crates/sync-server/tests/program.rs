@@ -180,7 +180,19 @@ fn a_backup_is_a_whole_server() {
     let copy = admin.dir.path().join("copy");
     let path = copy.display().to_string();
     let running = admin.serve();
-    admin.ok(&["backup", &path]);
+    let file = admin.dir.path().join("snapshot.db");
+    let destination = file.to_str().expect("path");
+    let output = admin.run(&["backup", destination]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TLS key"));
+    admin.fails(&["backup", destination]);
+    let copy_db = termirust_sync_server::Relay::reopen(&file).expect("restore");
+    assert_eq!(copy_db.config().expect("endpoint"), change(&old));
+    admin.ok(&["backup", &path, "--replace"]);
     // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
     admin.ok(&["backup", &path, "--replace"]);

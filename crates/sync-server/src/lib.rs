@@ -250,14 +250,27 @@ impl Relay {
     /// or halfway through anything there.
     pub fn backup(&self, to: impl AsRef<Path>) -> Result<()> {
         let to = to.as_ref();
-        let name = to.to_str().ok_or(Error::Invalid)?;
-        self.db.execute("VACUUM INTO ?", [name])?;
-        let copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let parent = to.parent().ok_or(Error::Invalid)?;
+        let draft = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Unavailable)?;
+        let mut copy =
+            Connection::open_with_flags(draft.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        rusqlite::backup::Backup::new(&self.db, &mut copy)?.run_to_completion(
+            128,
+            Duration::from_millis(10),
+            None,
+        )?;
         copy.execute_batch(
             "PRAGMA secure_delete=ON; BEGIN IMMEDIATE;
              DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots;
              DELETE FROM enrollments; COMMIT;",
         )?;
+        copy.close().map_err(|_| Error::Unavailable)?;
+        draft
+            .persist_noclobber(to)
+            .map_err(|error| match error.error.kind() {
+                std::io::ErrorKind::AlreadyExists => Error::Conflict,
+                _ => Error::Unavailable,
+            })?;
         Ok(())
     }
 

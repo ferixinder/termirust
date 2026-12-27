@@ -94,11 +94,13 @@ that only your user can open.
 | --- | --- |
 | `accounts` | Lists the accounts and how much space they take |
 | `disable ACCOUNT` | Locks an account out and keeps its data; `enable` lets it in again |
-| `delete ACCOUNT --yes` | Deletes an account and its data for good |
-| `backup DIRECTORY` | Writes a copy into a new directory while the server runs. `--replace` replaces an older one |
-| `health` | Succeeds if the server accepts connections |
+| `delete ACCOUNT` | Deletes the account after you repeat its ID. Use `--yes` for unattended deletion |
+| `backup FILE` | Copies the live SQLite database to a new file. Existing files are refused |
+| `backup DIRECTORY --replace` | Creates or replaces a directory containing the database and the self-signed key |
+| `health` | Checks for an HTTP response from the local listener |
 
-**Backups.** The copy holds the database and the TLS key. The records in it are encrypted, but
+**Backups.** Save your configuration and TLS key alongside the database. The directory
+example below includes the self-signed key. Save external PEM files separately. The records are encrypted, but
 whoever has the key can pretend to be your server, so keep it private. With Docker, in the
 directory `deploy`:
 
@@ -146,3 +148,5 @@ restart. Data from older versions is taken over.
   A VPN is safer than an open port.
 - Another proxy than Caddy must allow TLS 1.3 only, turn early data off, overwrite the header
   with the client's address and allow bodies of 24 MiB.
+- In proxy mode, bind to loopback. Only set `private_network = true` for an isolated
+  container network where the proxy needs to reach the listener from another container.

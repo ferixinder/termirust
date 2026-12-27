@@ -96,11 +96,13 @@ kullanıcının açabildiği bir yere koy.
 | --- | --- |
 | `accounts` | Hesapları ve kapladıkları yeri listeler |
 | `disable HESAP` | Hesabı kilitler, verisini saklar; `enable` yeniden açar |
-| `delete HESAP --yes` | Hesabı ve verisini kalıcı olarak siler |
-| `backup KLASÖR` | Sunucu çalışırken yeni bir klasöre kopya yazar. `--replace` eski kopyanın yerine yazar |
-| `health` | Sunucu bağlantı kabul ediyorsa başarılı olur |
+| `delete HESAP` | Hesap kimliğini tekrar girdiğinde hesabı kalıcı olarak siler. Onay istemeden silmek için `--yes` ekle |
+| `backup DOSYA` | Çalışan SQLite veritabanını yeni bir dosyaya yedekler. Var olan dosyanın üzerine yazmaz |
+| `backup KLASÖR --replace` | Veritabanı ve sunucunun ürettiği TLS anahtarı için yedek klasörü oluşturur veya eski yedeği değiştirir |
+| `health` | Yerel sunucunun HTTP yanıtı verdiğini denetler |
 
-**Yedekler.** Kopyada veritabanı ve TLS anahtarı bulunur. İçindeki kayıtlar şifrelidir, ama
+**Yedekler.** Yapılandırmayı ve TLS anahtarını veritabanıyla birlikte sakla. Aşağıdaki klasör
+yedeği sunucunun ürettiği anahtarı içerir. Harici PEM dosyalarını ayrıca yedekle. Kayıtlar şifrelidir, ama
 anahtarı ele geçiren biri kendini senin sunucun gibi gösterebilir. Bu yüzden yedeği gizli tut.
 Docker ile, `deploy` klasöründe:
 
@@ -149,3 +151,5 @@ sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.
   porttan daha güvenlidir.
 - Caddy dışında bir vekil sunucu kullanıyorsan yalnızca TLS 1.3'e izin vermeli, early data'yı
   kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a kadar gövdeleri kabul etmeli.
+- Vekil sunucu modunda yerel geri döngü adresini dinle. Yalnızca vekil sunucunun başka bir
+  konteynerden bağlandığı yalıtılmış bir ağda `private_network = true` ayarını kullan.
