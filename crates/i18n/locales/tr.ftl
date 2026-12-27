@@ -389,6 +389,7 @@ sync-join-hint = Eşitlenen bir bilgisayarda bu ayarları aç, “Bilgisayar ekl
 sync-invitation = Diğer bilgisayardaki kod
 sync-recover-hint = Hiçbir bilgisayarın kalmadıysa bunu kullan. Çalışan bir bilgisayarın varsa onun üzerinden katıl.
 sync-recovery-code = Kurtarma kodu
+sync-recover-moved = Yalnızca kurtarma kodunu sakladığından beri sunucunun adresi veya anahtarı değiştiyse gerekir. Sunucuda “termirust-sync endpoint” komutunu çalıştır ve verdiği kodu buraya gir.
 sync-endpoint = Sunucu adresini değiştir
 sync-endpoint-hint = Sunucunda “termirust-sync endpoint” komutunu çalıştır ve verdiği kodu buraya gir.
 sync-endpoint-code = Adres kodu

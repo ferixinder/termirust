@@ -153,6 +153,9 @@ docker compose run --rm sync endpoint --apply
 docker compose up -d
 ```
 
+Bu kodu kurtarma koduyla birlikte sakla. Kurtarma kodu eski adresi gösterir, bu yüzden bütün
+bilgisayarlarını kaybedersen ikisi de gerekir. `endpoint` komutu onu istediğin zaman yeniden verir.
+
 **Çalınan anahtar.** Sunucunun anahtarı veya eski bir yedeği başkasının eline geçmiş olabilirse
 aynı şekilde `endpoint --new-key` çalıştır.
 

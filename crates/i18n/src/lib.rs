@@ -116,6 +116,7 @@ messages! {
     SyncInvitation => "sync-invitation",
     SyncRecoverHint => "sync-recover-hint",
     SyncRecoveryCode => "sync-recovery-code",
+    SyncRecoverMoved => "sync-recover-moved",
     SyncEndpoint => "sync-endpoint",
     SyncEndpointHint => "sync-endpoint-hint",
     SyncEndpointCode => "sync-endpoint-code",
