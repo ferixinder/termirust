@@ -66,6 +66,9 @@ pub struct TerminalView {
     session: Session,
     completion: Completion,
     has_output: bool,
+    /// Recordings and programs that ended take no input.
+    live: bool,
+    recording: bool,
     cursor_low: bool,
     palette: Palette,
     title: Option<SharedString>,
@@ -107,6 +110,8 @@ impl TerminalView {
         Self {
             completion: Completion::new(source),
             has_output: false,
+            live: source.is_some(),
+            recording: source.is_none(),
             cursor_low: false,
             session,
             palette,
@@ -146,7 +151,10 @@ impl TerminalView {
                 cx.emit(TerminalEvent::TitleChanged);
             }
             SessionEvent::Bell => return,
-            SessionEvent::Exited(code) => cx.emit(TerminalEvent::Ended(code)),
+            SessionEvent::Exited(code) => {
+                self.live = false;
+                cx.emit(TerminalEvent::Ended(code));
+            }
         }
         cx.notify();
     }
@@ -157,6 +165,9 @@ impl TerminalView {
 
     /// Returns `false` when a key produces plain text instead, which arrives separately.
     fn enter(&mut self, typed: Typed, cx: &mut Context<Self>) -> bool {
+        if !self.live {
+            return false;
+        }
         match &typed {
             Typed::Key(key, mods) => {
                 let Some(bytes) = self.session.key_bytes(key, *mods) else {
@@ -229,10 +240,14 @@ impl TerminalView {
         }
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.session.selected_text() {
+    /// Returns `false` when nothing is selected.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let text = self.session.selected_text();
+        let copied = text.is_some();
+        if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+        copied
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -263,12 +278,12 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window, cx);
+        self.selecting = false;
         if settings(cx).right_click_menu || event.modifiers.shift {
             return;
         }
         cx.stop_propagation();
-        if self.session.selected_text().is_some() {
-            self.copy(&Copy, window, cx);
+        if self.copy_selection(cx) {
             // The next click pastes.
             self.session.clear_selection();
             cx.notify();
@@ -290,21 +305,26 @@ impl TerminalView {
             let this = this.clone();
             PopupMenuItem::new(t(Msg::SelectAll, cx)).on_click(move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
+                    this.selecting = false;
                     this.session.select_all();
                     cx.notify();
                 });
             })
         };
-        menu.action_context(view.focus.clone())
+        let paste = PopupMenuItem::new(t(Msg::ShortcutPaste, cx))
+            .icon(IconName::ClipboardPaste)
+            .disabled(!view.live)
+            .action(Box::new(Paste));
+        let menu = menu
+            .action_context(view.focus.clone())
             .item(copy)
-            .menu_with_icon(
-                t(Msg::ShortcutPaste, cx),
-                IconName::ClipboardPaste,
-                Box::new(Paste),
-            )
+            .item(paste)
             .separator()
-            .item(select_all)
-            .separator()
+            .item(select_all);
+        if view.recording {
+            return menu;
+        }
+        menu.separator()
             .menu_with_icon(
                 t(Msg::SplitRight, cx),
                 IconName::Columns2,
@@ -645,7 +665,9 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &FocusSuggestions, _, cx| this.focus_menu(cx)))
-            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                this.copy_selection(cx);
+            }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                 if !this.menu_key("tab", cx) {
@@ -678,7 +700,9 @@ impl Render for TerminalView {
                     )
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .child(grid)
-                    .context_menu(move |menu, _, cx| Self::context_menu(menu, &this, cx)),
+                    .context_menu(move |menu, _, cx| Self::context_menu(menu, &this, cx))
+                    // Closing the menu with a right click must not paste.
+                    .occlude(!settings(cx).right_click_menu),
             )
             .children(menu)
     }

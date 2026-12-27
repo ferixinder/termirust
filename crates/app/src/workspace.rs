@@ -716,6 +716,14 @@ impl Workspace {
             PaneEvent::Closed => this.close_pane(pane, window, cx),
         })
         .detach();
+        let focus = pane.read(cx).container().clone();
+        let weak = pane.downgrade();
+        cx.on_focus_in(&focus, window, move |this, _, cx| {
+            if let Some(pane) = weak.upgrade() {
+                this.on_pane_focus(pane, cx);
+            }
+        })
+        .detach();
         pane
     }
 
@@ -727,6 +735,17 @@ impl Workspace {
         };
         for pane in panes.iter().filter(|pane| *pane != from) {
             pane.update(cx, |pane, cx| pane.receive(typed, cx));
+        }
+    }
+
+    /// Splitting, closing and snippets must act on the pane that also gets the keys.
+    fn on_pane_focus(&mut self, pane: Entity<Pane>, cx: &mut Context<Self>) {
+        let mut terminals = self.tabs.iter_mut().filter_map(Tab::terminals_mut);
+        if let Some(terminals) = terminals.find(|t| t.root.leaves().contains(&pane))
+            && terminals.focused != pane
+        {
+            terminals.focused = pane;
+            cx.notify();
         }
     }
 
@@ -892,6 +911,14 @@ impl Workspace {
         let terminals = self.tabs.iter().filter_map(Tab::terminals);
         let panes = terminals.flat_map(|terminals| terminals.root.leaves());
         panes.filter(|pane| pane.read(cx).is_running()).count()
+    }
+
+    /// The place of the pane in use among those of the active tab.
+    #[cfg(test)]
+    pub fn focused_pane(&self) -> Option<usize> {
+        let terminals = self.active_tab()?.terminals()?;
+        let panes = terminals.root.leaves();
+        panes.iter().position(|pane| *pane == terminals.focused)
     }
 
     fn active_tab(&self) -> Option<&Tab> {

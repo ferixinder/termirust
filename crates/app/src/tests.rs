@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::test::{ClickOptions, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, Modifiers, MouseButton, TestAppContext,
-    WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton,
+    TestAppContext, WindowOptions, point, px,
 };
 use termirust_files::Policy;
 use termirust_vault::{
@@ -395,6 +395,59 @@ fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     window.input("exit", cx);
     window.press("enter", cx);
     window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+}
+
+/// Right clicks into a terminal of a split, counted from the left.
+fn right_click_pane(window: &Window, index: usize, cx: &mut TestAppContext) {
+    window.act(cx, |window, cx| {
+        let place = window.find_all("terminal")[index].bounds().center();
+        window.pointer_down(place, MouseButton::Right, cx);
+        window.pointer_up(place, MouseButton::Right, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_right_click_uses_the_pane_below_the_pointer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    // Focus events need an active window.
+    window.act(cx, |window, _| window.activate_window());
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.input("a", cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(2, cx);
+    window.input("b", cx);
+    window.wait("both terminals", cx, |cx| !window.shows("connecting", cx));
+    let focused = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).focused_pane());
+    assert_eq!(focused(cx), Some(1));
+    let item = ClipboardItem::new_string("paste".into());
+    cx.update(|cx| cx.write_to_clipboard(item));
+    right_click_pane(&window, 0, cx);
+    window.wait("pasted text", cx, |_| server.typed() == "abpaste");
+    window.wait("focus", cx, |cx| {
+        window.act(cx, |_, _| ());
+        focused(cx) == Some(0)
+    });
+
+    // One that ended takes nothing, and does not pass it on either.
+    window.click("broadcast", cx);
+    window.input("crash", cx);
+    window.click("broadcast", cx);
+    window.press("enter", cx);
+    window.wait_for_shells(1, cx);
+    window.click("broadcast", cx);
+    let before = server.typed();
+    right_click_pane(&window, 0, cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(server.typed(), before);
+
+    // Enter still connects again.
+    window.press("enter", cx);
+    window.wait_for_shells(2, cx);
 }
 
 #[gpui_kit::test]
@@ -784,7 +837,12 @@ fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
     window.act(cx, |window, cx| {
         window.click_with_options("terminal", menu(true), cx);
     });
-    window.press("escape", cx);
+    // Closing the menu this way does not paste either.
+    window.act(cx, |window, cx| {
+        let corner = window.find("terminal").bounds().origin + point(px(4.), px(4.));
+        window.pointer_down(corner, MouseButton::Right, cx);
+        window.pointer_up(corner, MouseButton::Right, cx);
+    });
     cx.update(|cx| settings::update(cx, |s| s.right_click_menu = true));
     window.act(cx, |window, cx| {
         window.click_with_options("terminal", menu(false), cx);

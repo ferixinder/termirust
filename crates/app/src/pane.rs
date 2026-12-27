@@ -77,8 +77,8 @@ pub struct Pane {
     /// Why the connection ended.
     lost: Option<Msg>,
     silent: bool,
-    /// Whether the server has not shown anything yet.
-    waiting: bool,
+    /// Runs out while the server has not shown anything yet.
+    waiting: Option<Task<()>>,
     /// Only serial lines have it.
     break_signal: Option<Arc<Break>>,
     focus: FocusHandle,
@@ -111,7 +111,7 @@ impl Pane {
             state: State::Starting,
             lost: None,
             silent: false,
-            waiting: false,
+            waiting: None,
             break_signal: None,
             focus: cx.focus_handle(),
             _task: Task::ready(()),
@@ -122,6 +122,11 @@ impl Pane {
 
     pub fn source(&self) -> Source {
         self.source
+    }
+
+    /// Has the focus while anything in this pane has it.
+    pub fn container(&self) -> &FocusHandle {
+        &self.focus
     }
 
     fn terminal(&self) -> Option<&Entity<TerminalView>> {
@@ -139,9 +144,10 @@ impl Pane {
     }
 
     /// Takes input that was typed into another pane.
-    pub fn receive(&self, typed: &Typed, cx: &mut Context<Self>) {
+    pub fn receive(&mut self, typed: &Typed, cx: &mut Context<Self>) {
         if let Some(terminal) = self.terminal() {
             terminal.update(cx, |terminal, cx| terminal.receive(typed, cx));
+            self.show_terminal(cx);
         }
     }
 
@@ -173,7 +179,7 @@ impl Pane {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lost = None;
         self.silent = false;
-        self.waiting = false;
+        self.waiting = None;
         self.break_signal = None;
         let line = match self.source {
             Source::Local => None,
@@ -506,17 +512,15 @@ impl Pane {
 
     /// Keeps the progress on screen instead of an empty terminal.
     fn wait_for_output(&mut self, cx: &mut Context<Self>) {
-        self.waiting = true;
-        cx.spawn(async move |this, cx| {
+        self.waiting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_OUTPUT_TIMEOUT).await;
             let _ = this.update(cx, |this, cx| this.show_terminal(cx));
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn show_terminal(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.waiting) {
+        if self.waiting.take().is_some() {
             cx.notify();
         }
     }
@@ -527,7 +531,7 @@ impl Pane {
             .outline()
             .label(t(Msg::Cancel, cx))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Closed)));
-        progress(self.name.clone(), Step::Open, None, close, cx)
+        progress(self.name.clone(), Step::Open, Step::Open, None, close, cx)
     }
 
     fn on_end(&mut self, code: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,7 +540,7 @@ impl Pane {
             (None, Some(msg)) => t(*msg, cx),
             (None, None) => t(Msg::TerminalExitedUnknown, cx),
         };
-        self.waiting = false;
+        self.waiting = None;
         let focused = has_focus(&self.focus, window, cx);
         if let State::Running { ended, .. } = &mut self.state {
             *ended = Some(text);
@@ -559,11 +563,17 @@ impl Pane {
         cx.notify();
     }
 
-    fn is_over(&self) -> bool {
-        matches!(
-            self.state,
-            State::Failed(_) | State::Running { ended: Some(_), .. }
-        )
+    /// Whether Enter starts again. The last output can have the focus too.
+    fn enter_starts(&self, window: &Window, cx: &App) -> bool {
+        match &self.state {
+            State::Failed(_) => self.focus.is_focused(window),
+            State::Running {
+                view,
+                ended: Some(_),
+                ..
+            } => self.focus.is_focused(window) || view.focus_handle(cx).is_focused(window),
+            _ => false,
+        }
     }
 
     fn render_buttons(&self, cx: &mut Context<Self>) -> Div {
@@ -651,7 +661,7 @@ impl Render for Pane {
                             .min_h_0()
                             .w_full()
                             .child(view.clone())
-                            .when(self.waiting, |this| {
+                            .when(self.waiting.is_some(), |this| {
                                 let view = view.clone();
                                 this.child(
                                     self.render_opening(cx)
@@ -662,7 +672,6 @@ impl Render for Pane {
                                         // What is typed goes to the terminal below.
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             view.focus_handle(cx).focus(window, cx);
-                                            cx.stop_propagation();
                                         }),
                                 )
                             }),
@@ -699,7 +708,7 @@ impl Render for Pane {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let enter = event.keystroke.key == "enter";
-                if enter && this.is_over() && this.focus.is_focused(window) {
+                if enter && this.enter_starts(window, cx) {
                     this.start(window, cx);
                 }
             }))

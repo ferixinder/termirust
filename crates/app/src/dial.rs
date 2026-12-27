@@ -139,10 +139,12 @@ pub enum Step {
     Open,
 }
 
-/// Shows how far a connection is. `status` says what is happening in the current step.
+/// Shows how far a connection is. `status` says what is happening in the current step, and
+/// `last` is the final step: files and port forwards need no terminal.
 pub fn progress(
     name: SharedString,
     step: Step,
+    last: Step,
     status: Option<SharedString>,
     close: Button,
     cx: &App,
@@ -153,6 +155,8 @@ pub fn progress(
         (Step::SignIn, Msg::StepSignIn),
         (Step::Open, Msg::StepOpen),
     ]
+    .into_iter()
+    .filter(|(each, _)| *each <= last)
     .map(|(each, label)| {
         let mark = match each.cmp(&step) {
             Ordering::Less => Icon::new(IconName::CircleCheck)
@@ -416,7 +420,9 @@ impl Render for Dial {
         let content = match &self.state {
             State::Asking { view, .. } => div().size_full().child(view.clone()),
             State::Working => {
-                progress(self.name.clone(), self.step, self.status.clone(), close, cx)
+                let last = if self.bulk { Step::SignIn } else { Step::Open };
+                let status = self.status.clone();
+                progress(self.name.clone(), self.step, last, status, close, cx)
             }
             State::Failed(error) => {
                 let again = Button::new("again")
