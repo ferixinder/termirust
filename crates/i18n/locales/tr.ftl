@@ -399,6 +399,7 @@ sync-last = son eşitleme { $time }
 sync-recovery-hint = Tüm bilgisayarlarını kaybedersen verilerine yalnızca bu kurtarma koduyla ulaşabilirsin. Parola yöneticinde sakla veya yazdır. Bir daha gösterilmez.
 sync-recovery-repeat = Kurtarma kodunu sakladığın yerden alıp gir
 sync-start = Eşitlemeyi başlat
+sync-details = Parola veya notlar gibi başka ayrıntıları farklı.
 sync-found = Sunucudaki kayıt sayısı: { $count }
 sync-found-unreadable = Sunucuda bu hesaba ait içerik var ama okunamıyor.
 sync-found-replaced = Devam edersen yerine bu bilgisayardakiler konur. Yalnızca sunucuda olanlar kaybolur.

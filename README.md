@@ -37,7 +37,8 @@ subscription SSH clients that stays entirely on their machine.
 ## Principles
 
 - **Local first.** Everything works without a server or an account. The app connects only
-  to the hosts, proxies and the sync server that you set up.
+  to the hosts, proxies and the sync server that you set up. It also asks GitHub once a day for
+  a new version, unless you turn that off.
 - **Performance.** The UI is drawn on the GPU, and network, disk and parsing work stays off
   the UI thread. The [roadmap](docs/ROADMAP.md#targets) lists the targets.
 - **Security.** Everything you save about a server is encrypted, including its name and

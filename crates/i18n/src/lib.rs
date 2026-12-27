@@ -126,6 +126,7 @@ messages! {
     SyncRecoveryHint => "sync-recovery-hint",
     SyncRecoveryRepeat => "sync-recovery-repeat",
     SyncStart => "sync-start",
+    SyncDetails => "sync-details",
     SyncFound => "sync-found",
     SyncFoundUnreadable => "sync-found-unreadable",
     SyncFoundReplaced => "sync-found-replaced",

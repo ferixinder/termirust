@@ -183,6 +183,8 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.on_store(window, cx);
+        // The answer can come before there is a window to show it.
+        cx.defer_in(window, |_, window, cx| announce(window, cx));
         this
     }
 

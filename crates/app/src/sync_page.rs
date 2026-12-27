@@ -605,10 +605,15 @@ fn render_conflict(index: usize, conflict: &Conflict, cx: &App) -> Div {
             .child(small(t(label, cx), cx).w(px(110.)))
             .child(div().text_sm().child(describe(value, cx)))
     };
+    let (mine, theirs) = (conflict.mine.as_ref(), conflict.theirs.as_ref());
+    let looks_same = describe(mine, cx) == describe(theirs, cx);
     card(cx)
         .child(small(t(kind, cx), cx))
-        .child(side(Msg::SyncMine, conflict.mine.as_ref()))
-        .child(side(Msg::SyncTheirs, conflict.theirs.as_ref()))
+        .when(looks_same, |this| {
+            this.child(small(t(Msg::SyncDetails, cx), cx))
+        })
+        .child(side(Msg::SyncMine, mine))
+        .child(side(Msg::SyncTheirs, theirs))
         .child(h_flex().flex_wrap().gap_2().children(buttons))
 }
 

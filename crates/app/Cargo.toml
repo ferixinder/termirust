@@ -31,6 +31,8 @@ termirust-vault.workspace = true
 ureq = { version = "3", default-features = false, features = [
     "platform-verifier",
     "rustls-no-provider",
+    # Without it, a SOCKS proxy from the environment would be skipped silently.
+    "socks-proxy",
     "win-system-proxy",
 ] }
 zeroize.workspace = true

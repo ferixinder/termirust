@@ -37,7 +37,8 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 ## İlkeler
 
 - **Önce yerel.** Her şey sunucu veya hesap olmadan çalışır. Uygulama yalnızca senin
-  tanımladığın sunuculara, vekil sunuculara ve varsa kendi eşitleme sunucuna bağlanır.
+  tanımladığın sunuculara, vekil sunuculara ve varsa kendi eşitleme sunucuna bağlanır. Bir de
+  kapatmadığın sürece günde bir kez GitHub'a yeni sürüm olup olmadığını sorar.
 - **Performans.** Arayüzü ekran kartı çizer; ağ, disk ve ayrıştırma işleri arayüzü
   bekletmeden ayrı yürür. Hedefler [yol haritasında](docs/ROADMAP.md#targets).
 - **Güvenlik.** Bir sunucu hakkında kaydettiğin her şey, adı ve adresi dahil şifrelenir.

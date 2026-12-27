@@ -438,6 +438,7 @@ sync-last = last synced at { $time }
 sync-recovery-hint = This recovery code is the only way back when all your computers are lost. Keep it in a password manager or print it. It is not shown again.
 sync-recovery-repeat = Enter the recovery code from where you saved it
 sync-start = Start syncing
+sync-details = They differ in other details, such as a password or the notes.
 sync-found = Records on the server: { $count }
 sync-found-unreadable = The server has content for this account, but it cannot be read.
 sync-found-replaced = If you go on, it is replaced with what is on this computer. What only the server has is lost.
