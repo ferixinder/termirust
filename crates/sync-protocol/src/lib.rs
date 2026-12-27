@@ -1,0 +1,29 @@
+//! Personal vault sync v1. See docs/SYNC.md.
+
+mod keys;
+mod wire;
+
+pub use keys::{Bundle, Keys, Secret, hash};
+pub use wire::{Context, Decoder, Encoder, Endpoint, Id, MAX_COUNTER, Pin};
+
+pub const MAX_HEADER: usize = 8 * 1024;
+pub const MAX_BATCH: usize = 2 * 1024 * 1024;
+pub const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
+pub type Hash = [u8; 32];
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("invalid framing, key or size")]
+    Framing,
+    #[error("unsupported protocol version")]
+    UnsupportedVersion,
+    #[error("invalid signature, chain or blob digest")]
+    InvalidChain,
+    #[error("forbidden action")]
+    Forbidden,
+    #[error("unusable encrypted content")]
+    Unusable,
+    #[error("secure randomness unavailable")]
+    Random,
+}
