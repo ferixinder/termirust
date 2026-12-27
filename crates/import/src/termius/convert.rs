@@ -883,5 +883,15 @@ mod tests {
         let again = import(&profile(), KEY).and_then(|i| Ok(i.save(&vault)?));
         assert_eq!(again.expect("saved"), crate::Added::default());
         assert_eq!(vault.get::<Host>(host.id.uuid()).expect("host"), host);
+
+        let mut incoming = Import::default();
+        for (port, key) in [(22, "unexpected"), (2222, "a"), (2222, "b")] {
+            incoming
+                .known_hosts
+                .push(common::known_host("A.EXAMPLE", port, key.into()));
+        }
+        assert_eq!(incoming.save(&vault).expect("saved").known_hosts, 2);
+        let keys = vault.list::<KnownHost>().expect("keys");
+        assert!(keys.iter().all(|h| h.key != "unexpected"));
     }
 }
