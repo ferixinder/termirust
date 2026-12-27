@@ -25,7 +25,9 @@ use crate::layout::Node;
 use crate::network_editors::{ForwardEditor, ProxyEditor};
 use crate::pane::{Pane, PaneEvent, Source};
 use crate::recording::{self, LogView};
+use crate::settings::settings;
 use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::setup::{Done, Setup};
 use crate::shortcuts_page::ShortcutsPage;
 use crate::store::{State, data, store};
 use crate::templates::{self, ResolvedTab, TemplateEditor};
@@ -130,6 +132,8 @@ pub struct Workspace {
     next_id: usize,
     /// Shown instead of everything else while the vault is not open.
     unlock: Option<Entity<Unlock>>,
+    /// Until the first start is finished.
+    setup: Option<Entity<Setup>>,
     importing: bool,
     focus: FocusHandle,
     _subscriptions: [Subscription; 4],
@@ -161,12 +165,30 @@ impl Workspace {
             last: None,
             next_id: 0,
             unlock: Some(cx.new(|cx| Unlock::new(window, cx))),
+            setup: None,
             importing: false,
             focus,
             _subscriptions: subscriptions,
         };
         this.on_store(window, cx);
         this
+    }
+
+    fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setup = cx.new(|cx| Setup::new(window, cx));
+        cx.subscribe_in(&setup, window, |this, _, _: &Done, window, cx| {
+            this.setup = None;
+            this.activate(this.active, window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.setup = Some(setup);
+        cx.notify();
+    }
+
+    /// Whether another page hides the tabs, so that nothing behind it may react.
+    fn is_covered(&self) -> bool {
+        self.unlock.is_some() || self.setup.is_some()
     }
 
     fn on_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,7 +198,11 @@ impl Workspace {
         }
         if open {
             self.unlock = None;
-            self.activate(self.active, window, cx);
+            if settings(cx).setup_pending {
+                self.show_setup(window, cx);
+            } else {
+                self.activate(self.active, window, cx);
+            }
         } else {
             // Pages hold decrypted secrets.
             self.detail = None;
@@ -350,7 +376,7 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let page = cx.new(|cx| SettingsPage::new(window, cx));
@@ -370,7 +396,7 @@ impl Workspace {
     }
 
     pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let page = cx.new(|cx| ShortcutsPage::new(window, cx));
@@ -402,7 +428,7 @@ impl Workspace {
     }
 
     pub fn save_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let captured = self.capture_tabs(cx);
@@ -421,7 +447,7 @@ impl Workspace {
     }
 
     pub fn open_template(&mut self, id: TemplateId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let Some(template) = data(cx).template(id).cloned() else {
@@ -531,7 +557,7 @@ impl Workspace {
             let result = imported.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.importing = false;
-                if this.unlock.is_none()
+                if !this.is_covered()
                     && let Some(result) = result
                 {
                     window.push_notification(imports::notification(result, cx).autohide(false), cx);
@@ -542,7 +568,7 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() || window.has_active_dialog(cx) {
+        if self.is_covered() || window.has_active_dialog(cx) {
             return;
         }
         let mut entries: Vec<_> = data(cx)
@@ -669,7 +695,7 @@ impl Workspace {
     }
 
     fn add_tab(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let pane = self.new_pane(source, window, cx);
@@ -688,7 +714,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let files = cx.new(|cx| FilesView::new(host.map(Source::Host), window, cx));
@@ -809,7 +835,7 @@ impl Workspace {
         self.active = id;
         self.last = id.or(self.last);
         // The password field keeps the focus while the vault is locked.
-        if self.unlock.is_none() {
+        if !self.is_covered() {
             match self.active_tab().map(|tab| &tab.content) {
                 Some(Content::Terminals(t)) => t.focused.focus_handle(cx).focus(window, cx),
                 Some(Content::Files(files)) => files.focus_handle(cx).focus(window, cx),
@@ -925,7 +951,7 @@ impl Workspace {
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = TitleBar::new();
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return bar;
         }
         let tabs: Vec<_> = self
@@ -1268,9 +1294,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.unlock {
-            Some(unlock) => unlock.clone().into_any_element(),
-            None => h_flex()
+        let content = match (&self.unlock, &self.setup) {
+            (Some(unlock), _) => unlock.clone().into_any_element(),
+            (None, Some(setup)) => setup.clone().into_any_element(),
+            (None, None) => h_flex()
                 .size_full()
                 .items_start()
                 .child(self.render_rail(cx))
@@ -1293,7 +1320,7 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             // Nothing behind the lock screen can be reached.
-            .when(self.unlock.is_none(), |this| Self::on_actions(this, cx))
+            .when(!self.is_covered(), |this| Self::on_actions(this, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))

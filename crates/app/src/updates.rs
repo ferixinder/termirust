@@ -114,9 +114,7 @@ pub fn init(fetch: Fetch, cx: &mut App) {
         _daily: cx.spawn(async move |this, cx| {
             loop {
                 let checked = this.update(cx, |this: &mut Updates, cx| {
-                    if !settings(cx).disable_update_check {
-                        this.check(cx);
-                    }
+                    this.check_if_wanted(cx);
                 });
                 if checked.is_err() {
                     return;
@@ -137,6 +135,13 @@ pub fn updates(cx: &App) -> Entity<Updates> {
 }
 
 impl Updates {
+    pub fn check_if_wanted(&mut self, cx: &mut Context<Self>) {
+        let settings = settings(cx);
+        if !settings.disable_update_check && !settings.setup_pending {
+            self.check(cx);
+        }
+    }
+
     pub fn check(&mut self, cx: &mut Context<Self>) {
         if self.status == Status::Checking {
             return;
