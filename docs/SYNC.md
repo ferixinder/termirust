@@ -296,9 +296,9 @@ guessing the password offline, one run of Argon2id per guess.
 - A user name is 3 to 32 bytes of `a-z 0-9 . _ -`. Fold ASCII capitals and refuse anything
   else, on both sides. It is unique on the relay. A password is taken as typed, then NFC, then
   UTF-8. Count Unicode scalar values after NFC: 12 to 256. The app offers a generated one of
-  seven words from the BIP 39 list, 77 bits. For a typed one ask zxcvbn, with the user name and
-  the address as known words, and require 10^12 guesses. Only the client can check any of this,
-  and only when it is set.
+  seven words from the BIP 39 list, 77 bits, in lower case with single spaces and shown exactly
+  like that. For a typed one ask zxcvbn, with the user name and the address as known words, and
+  require 10^12 guesses. Only the client can check any of this, and only when it is set.
 - The **sign-in device** S is a normal member of the roster that no computer is. Its two
   secrets exist only in the locker, and while it is made or used. So the history rules,
   signatures and envelopes stay the same, and 0.2 clients keep working. It takes one of the 16
@@ -338,11 +338,12 @@ complete. Whoever has the old password and an old copy of the relay's data can r
 everything up to it, so never use a password again that this sign-in had before, also not
 after turning it off. Turning it off is action 2 for S and nothing else.
 
-**Removing a computer.** The same dialog asks for a new password, chosen by default. The pin of
-the new locker comes after the removal, so the relay cannot hide it from a new computer. Whoever
-declines is told that a dishonest relay could. The signed history shows which device added
-S. When that one is removed, remove S in the same action 2: a stolen computer may have set a
-password of its own.
+**Removing a computer.** The same dialog asks for a new password, chosen by default. First sign
+the action 2, then set the password as above. Once that is complete, the pin of the only locker
+comes after the removal, so the relay cannot hide it from a new computer. Whoever declines is
+told that a dishonest relay could. The signed history shows which device added S. When that one
+is removed, remove S in the same action 2: a stolen computer may have set a password of its
+own.
 
 **Signing in.**
 
@@ -374,10 +375,10 @@ computers announce the new one.
 setup is made once and lives outside of the database in a file of its own, readable only by its
 owner: the table alone allows no offline guesses. A backup writes it as a separate file, and
 the guides say to keep the two apart. Without it every password has to be set again from a
-connected computer. Set `secure_delete`, so that nothing of a deleted entry stays behind. When
-S leaves the roster, by action 2 or 4, the same transaction deletes the entry, and the sessions
-of S end like all others. Disable keeps the entry but refuses it like an unknown name. Delete
-purges it.
+connected computer. Set `secure_delete` and checkpoint after deleting an entry. Backups keep it
+until they expire. When S leaves the roster, by action 2 or 4, the same transaction deletes the
+entry, and the sessions of S end like all others. Disable keeps the entry but refuses it like
+an unknown name. Delete purges it.
 
 - An unknown or disabled name gets a well-formed answer from the same setup, the same status
   and about the same time. Finish answers every failure with the same 401.
@@ -409,10 +410,10 @@ can guess the password offline at the price of Argon2id and, when it is found, r
 A long password is the only protection from that, and the app says so. Whoever learns the
 password can read everything and add computers until the change is complete. Removing a
 computer does not change the password: ask about it in the same dialog. A first sign-in cannot
-tell whether the relay hides what happened after the locker's pin. If that was a removal, the
-new computer would join a fork in which the removed one can still read, and send its own
-records there. A forgotten password can be set again on any connected computer. Without one
-only the recovery code helps.
+tell whether the relay hides what happened after the locker's pin. If that was a removal, and
+the password was not changed after it, the new computer would join a fork in which the removed
+one can still read, and send its own records there. A forgotten password can be set again on
+any connected computer. Without one only the recovery code helps.
 
 ### Relay API
 
