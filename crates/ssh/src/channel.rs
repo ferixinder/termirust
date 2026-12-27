@@ -485,7 +485,9 @@ mod tests {
         let queue = requests.0.clone();
         let (result, done) = std::sync::mpsc::channel();
         std::thread::spawn(move || result.send(ShellWriter(sender).write(b"late")));
+        let started = std::time::Instant::now();
         while queue.is_empty() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
             std::thread::yield_now();
         }
         drop(requests);

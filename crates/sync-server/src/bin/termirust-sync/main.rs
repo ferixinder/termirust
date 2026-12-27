@@ -268,12 +268,15 @@ async fn stopped() -> Result<()> {
 fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
     // Not the text as it is: with a slash at the end, the draft would be inside the old copy.
     let name = to.file_name().context("the directory needs a name")?;
+    // Names that nobody else uses: a folder that is only called like them stays.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let beside = |end: &str| {
         let mut name = name.to_owned();
-        name.push(end);
+        name.push(format!(".{end}-{now}"));
         to.with_file_name(name)
     };
-    let (to, draft, old) = (&beside(""), beside(".new"), beside(".old"));
+    let (draft, old) = (beside("new"), beside("old"));
+    let to = &to.with_file_name(name);
     let _lock = lock(settings)?;
     let relay = reopen(settings)?;
     let at = || format!("cannot write to {}", to.display());
@@ -287,25 +290,41 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
             to.display()
         );
     }
-    if draft.try_exists().with_context(at)? {
-        std::fs::remove_dir_all(&draft).with_context(at)?;
-    }
     private_directory().create(&draft).with_context(at)?;
-    relay.backup(draft.join("relay.db")).with_context(at)?;
-    let key = settings.data.join(tls::KEY);
-    if key.try_exists()? {
-        std::fs::copy(key, draft.join(tls::KEY)).with_context(at)?;
+    if let Err(err) = copy(settings, &relay, &draft) {
+        let _ = std::fs::remove_dir_all(&draft);
+        return Err(err.context(at()));
     }
     if !is_old {
         return std::fs::rename(&draft, to).with_context(at);
     }
     // There is a complete copy at any time.
-    if old.try_exists().with_context(at)? {
-        std::fs::remove_dir_all(&old).with_context(at)?;
-    }
     std::fs::rename(to, &old).with_context(at)?;
-    std::fs::rename(&draft, to).with_context(at)?;
+    if let Err(err) = std::fs::rename(&draft, to) {
+        std::fs::rename(&old, to)
+            .with_context(|| format!("the older copy is now {}", old.display()))?;
+        return Err(err).with_context(at);
+    }
     std::fs::remove_dir_all(&old).with_context(at)
+}
+
+/// Everything that another server needs. Without the key that the devices know, the copy
+/// would be useless, and could replace one that still has it.
+fn copy(settings: &Settings, relay: &Relay, to: &Path) -> Result<()> {
+    relay.backup(to.join("relay.db"))?;
+    let key = settings.data.join(tls::KEY);
+    let copied = to.join(tls::KEY);
+    if key.try_exists()? {
+        std::fs::copy(&key, &copied)?;
+    }
+    // The copy is checked and not the original, which could change in between.
+    let known = relay.config()?.endpoint.fingerprint;
+    ensure!(
+        known == [0; 32] || copied.try_exists()? && tls::fingerprint(&copied)? == known,
+        "{} is not the key that the devices know",
+        key.display()
+    );
+    Ok(())
 }
 
 fn health(listen: SocketAddr) -> Result<()> {

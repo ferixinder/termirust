@@ -145,4 +145,5 @@ restart. Data from older versions is taken over.
 - Open the port in the firewall, and forward it in your router if you want to sync from outside.
   A VPN is safer than an open port.
 - Another proxy than Caddy must allow TLS 1.3 only, turn early data off, overwrite the header
-  with the client's address and allow bodies of 24 MiB.
+  with the client's address and allow bodies of 24 MiB. The way from the proxy to the server is
+  not encrypted, so keep both on one machine or in a network that is only theirs.
