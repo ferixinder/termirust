@@ -9,11 +9,13 @@ use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui::component::notification::Notification;
+use gpui::component::tooltip::Tooltip;
 use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{Error, ForwardId, GroupId, HostId, Protocol, SnippetId, TemplateId};
+use uuid::Uuid;
 
 use crate::deletion;
 use crate::editor::{Item, vault_error};
@@ -22,6 +24,7 @@ use crate::network_editors::{forward_summary, proxy_name};
 use crate::recording::{local_time, log_dir};
 use crate::store::{Data, data, store};
 use crate::sync::sync;
+use crate::sync_page::ask;
 use crate::templates;
 use crate::tunnels::{Status, status, tunnels};
 
@@ -186,7 +189,7 @@ pub struct Explorer {
     anchor: Option<Item>,
     rows: Vec<Row>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
@@ -197,6 +200,7 @@ impl Explorer {
         let subscriptions = [
             cx.observe(&store(cx), |this, _, cx| this.rebuild(cx)),
             cx.observe(&tunnels(cx), |_, _, cx| cx.notify()),
+            cx.observe(&sync(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event, cx| match event {
                 InputEvent::Change => this.rebuild(cx),
                 InputEvent::PressEnter { .. } => this.open_first(cx),
@@ -456,6 +460,28 @@ impl Explorer {
         .detach();
     }
 
+    /// The selected hosts and groups with what is in them. First those that stay on this
+    /// computer, then those that are synced. Empty while syncing is off.
+    fn places(&self, cx: &App) -> [Vec<Uuid>; 2] {
+        let Some(status) = &sync(cx).read(cx).status else {
+            return [Vec::new(), Vec::new()];
+        };
+        let chosen = self.chosen().into_iter().collect();
+        let items = deletion::with_content(&chosen, data(cx)).into_iter();
+        let ids = items.filter_map(|item| match item {
+            Item::Host(id) => {
+                let host = data(cx).host(id)?;
+                // Others do not have the same ports.
+                let is_serial = matches!(host.protocol, Protocol::Serial(_));
+                (!is_serial).then(|| id.uuid())
+            }
+            Item::Group(id) => Some(id.uuid()),
+            _ => None,
+        });
+        let (here, synced) = ids.partition(|id| status.here.contains(id));
+        [here, synced]
+    }
+
     /// The menu for the selected entries, and for the section below that.
     fn menu(&self, menu: PopupMenu, this: &WeakEntity<Self>, cx: &App) -> PopupMenu {
         let event = |msg: Msg, icon, event: fn(Item) -> Option<ExplorerEvent>, item: Item| {
@@ -554,6 +580,38 @@ impl Explorer {
                     .icon(IconName::Pencil)
                     .on_click(move |_, _, cx| {
                         let _ = this.update(cx, |this, cx| this.open(item, cx));
+                    }),
+            );
+        }
+        let [here, synced] = self.places(cx);
+        // A chosen group counts as a whole, also for what comes into it later.
+        let ids: Vec<Uuid> = chosen.iter().filter_map(place).collect();
+        if !here.is_empty() {
+            let ids = ids.clone();
+            menu = menu.item(
+                PopupMenuItem::new(t(Msg::SyncShare, cx))
+                    .icon(IconName::RefreshCw)
+                    .on_click(move |_, _, cx| {
+                        sync(cx).update(cx, |sync, cx| sync.share(ids.clone(), cx));
+                    }),
+            );
+        }
+        if !synced.is_empty() {
+            menu = menu.item(
+                PopupMenuItem::new(t(Msg::SyncHere, cx))
+                    .icon(IconName::CloudOff)
+                    .on_click(move |_, window, cx| {
+                        let ids = ids.clone();
+                        ask(
+                            Msg::SyncHereQuestion,
+                            Msg::SyncHereHint,
+                            move |_, cx| {
+                                let ids = ids.clone();
+                                sync(cx).update(cx, |sync, cx| sync.keep_here(ids, cx));
+                            },
+                            window,
+                            cx,
+                        );
                     }),
             );
         }
@@ -693,6 +751,10 @@ impl Explorer {
                         .into_any_element();
                 };
                 let selected = self.selected.contains(&item);
+                let account = sync(cx).read(cx).status.as_ref();
+                let is_here = account
+                    .zip(place(&item))
+                    .is_some_and(|(account, id)| account.here.contains(&id));
                 let icon = match item {
                     Item::Host(_) => IconName::Server,
                     Item::Group(_) if row.expanded == Some(true) => IconName::FolderOpen,
@@ -758,6 +820,18 @@ impl Explorer {
                             .text_color(muted)
                             .child(row.detail),
                     )
+                    .when(is_here, |this| {
+                        this.child(
+                            div()
+                                .id(("here", index))
+                                .test_support()
+                                .flex_shrink_0()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new(t(Msg::SyncHere, cx)).build(window, cx)
+                                })
+                                .child(Icon::new(IconName::CloudOff).xsmall().text_color(muted)),
+                        )
+                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.focus.focus(window, cx);
                         this.on_click(item, event, cx);
@@ -885,6 +959,15 @@ impl Render for Explorer {
             .child(self.render_header(cx))
             .child(list)
             .children(selection)
+    }
+}
+
+/// Of a host or a group, about which the user decides whether it is synced.
+fn place(item: &Item) -> Option<Uuid> {
+    match item {
+        Item::Host(id) => Some(id.uuid()),
+        Item::Group(id) => Some(id.uuid()),
+        _ => None,
     }
 }
 

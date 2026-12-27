@@ -477,3 +477,97 @@ fn a_first_start_takes_everything_from_the_server(cx: &mut TestAppContext) {
     window.click("setup-done", cx);
     window.wait("start", cx, |cx| !window.shows("setup-done", cx));
 }
+
+#[gpui_kit::test]
+fn hosts_are_kept_here_and_synced_with_the_menu(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let window = open_with(&service, cx);
+    add_host("first", cx);
+    set_up(&window, &service, cx);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let other = add_computer(&window, &service, &dir, cx);
+    let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
+    let mut hosts_there = |count: usize, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(3));
+        window.wait("other computer", cx, |_| {
+            engine.sync().expect("synced");
+            other.list::<Host>().expect("read").len() == count
+        });
+    };
+    hosts_there(1, cx);
+    let here = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let status = sync(cx).read(cx).status.as_ref();
+            status.map_or(0, |status| status.here.len())
+        })
+    };
+    // Connect, files, edit, only here.
+    let choose = |cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
+        for key in ["down", "down", "down", "down", "enter"] {
+            window.press(key, cx);
+        }
+    };
+    choose(cx);
+    assert_eq!(here(cx), 0);
+    window.click("ok", cx);
+    window.wait("mark", cx, |cx| here(cx) == 1);
+    hosts_there(0, cx);
+    cx.read(|cx| assert_eq!(data(cx).hosts.len(), 1));
+
+    // The same place in the menu syncs it again.
+    choose(cx);
+    window.wait("no mark", cx, |cx| here(cx) == 0);
+    hosts_there(1, cx);
+
+    // New ones wait until they are chosen, or until all are.
+    window.click(("sync-scope", 1usize), cx);
+    window.wait("choice", cx, |cx| {
+        cx.read(|cx| sync(cx).read(cx).status.as_ref().is_some_and(|s| s.picked))
+    });
+    add_host("second", cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    window.wait("mark", cx, |cx| here(cx) == 1);
+    hosts_there(1, cx);
+    window.click(("sync-scope", 0usize), cx);
+    window.click("ok", cx);
+    window.wait("no mark", cx, |cx| here(cx) == 0);
+    hosts_there(2, cx);
+}
+
+#[gpui_kit::test]
+fn a_new_computer_can_keep_its_hosts_to_itself(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let other_dir = tempfile::tempdir().expect("temp dir");
+    let other = vault(&other_dir);
+    other.write(|w| w.put(&labeled("there"))).expect("written");
+    let draft = Draft::new(&service.setup_code(), true).expect("draft");
+    let code = draft.recovery_code().to_owned();
+    draft.confirm(&code, &other).expect("confirmed");
+    let mut engine = Engine::new(other.clone(), service.wire(), "desktop");
+    engine.set_password("ferit", PASSWORD).expect("set");
+
+    let window = open_with(&service, cx);
+    add_host("mine", cx);
+    window.click("sync-sign-in", cx);
+    window.input("sync.example", cx);
+    window.press("tab", cx);
+    window.input("ferit", cx);
+    window.press("tab", cx);
+    window.input(PASSWORD, cx);
+    window.click(("sync-scope", 1usize), cx);
+    window.click("sign-in-submit", cx);
+    window.wait("hosts", cx, |cx| cx.read(|cx| data(cx).hosts.len()) == 2);
+    window.wait("mark", cx, |cx| {
+        cx.read(|cx| {
+            let status = sync(cx).read(cx).status.as_ref();
+            status.is_some_and(|status| status.here.len() == 1)
+        })
+    });
+    window.click("sync-now", cx);
+    window.wait("round", cx, |cx| {
+        cx.read(|cx| sync(cx).read(cx).synced.is_some())
+    });
+    engine.sync().expect("synced");
+    assert_eq!(other.list::<Host>().expect("read").len(), 1);
+}

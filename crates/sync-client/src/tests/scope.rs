@@ -171,6 +171,17 @@ fn what_is_kept_here_goes_everywhere_else() {
     assert_eq!(b.labels(), ["elsewhere", "gate"]);
     assert!(b.all::<Identity>().is_empty());
 
+    // Without the group they still stay.
+    let mut alone = host("alone");
+    alone.group = Some(below.id);
+    a.put(&alone);
+    a.sync(&mut account);
+    alone.group = None;
+    a.put(&alone);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.labels(), ["elsewhere", "gate"]);
+
     // And back again.
     a.share(&[folder.id.uuid()]);
     a.sync(&mut account);

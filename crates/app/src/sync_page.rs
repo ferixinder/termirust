@@ -15,7 +15,7 @@ use crate::form::{field, input, password, password_input, section, text, value};
 use crate::i18n::{i18n, t};
 use crate::recording::local_time;
 use crate::sign_in::{Outcome, Purpose, SignInForm};
-use crate::store::store;
+use crate::store::{data, store};
 use crate::sync::{Command, Found, Pairing, Sync, error_text, news_text, send, sync};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -247,6 +247,9 @@ impl SyncPage {
                 let hint = small(t(Msg::SyncRecoverMoved, cx), cx);
                 this.child(password_input(Msg::SyncEndpointCode, &form.address, cx).child(hint))
             })
+            .when(form.way != Way::Endpoint, |this| {
+                this.children(scope_choice(cx))
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -394,6 +397,7 @@ impl SyncPage {
                 field(Msg::SyncSecrets, h_flex().gap_2().children(secrets), cx)
                     .child(small(t(Msg::SyncSecretsHint, cx), cx)),
             )
+            .child(render_scope(status, state, cx))
             .child(self.render_password(status, state, cx))
             .child(field(
                 Msg::SyncDevices,
@@ -598,7 +602,58 @@ fn code_box(code: String, cx: &App) -> Div {
         .children(lines)
 }
 
-fn ask(
+fn scope_buttons(picked: bool, then: fn(bool, &mut Window, &mut App)) -> impl Fn(&App) -> Div {
+    move |cx| {
+        let buttons = [(false, Msg::SyncScopeAll), (true, Msg::SyncScopePicked)];
+        let buttons = buttons.map(|(value, label)| {
+            Button::new(("sync-scope", usize::from(value)))
+                .outline()
+                .label(t(label, cx))
+                .selected(picked == value)
+                .on_click(move |_, window, cx| then(value, window, cx))
+        });
+        field(
+            Msg::SyncScope,
+            h_flex().flex_wrap().gap_2().children(buttons),
+            cx,
+        )
+        .child(small(t(Msg::SyncScopeHint, cx), cx))
+    }
+}
+
+/// What happens with the hosts that are here already, before this computer connects.
+pub fn scope_choice(cx: &App) -> Option<Div> {
+    let picked = sync(cx).read(cx).picked;
+    let pick = |picked, _: &mut Window, cx: &mut App| {
+        sync(cx).update(cx, |sync, cx| sync.pick(picked, cx));
+    };
+    (!data(cx).hosts.is_empty()).then(|| scope_buttons(picked, pick)(cx))
+}
+
+fn render_scope(status: &Status, state: &Sync, cx: &App) -> Div {
+    let hosts = data(cx).hosts.iter();
+    let count = hosts
+        .filter(|host| status.here.contains(&host.id.uuid()))
+        .count();
+    let pick = |picked: bool, window: &mut Window, cx: &mut App| {
+        if picked {
+            return sync(cx).update(cx, |sync, cx| sync.pick(true, cx));
+        }
+        if sync(cx).read(cx).picked {
+            let then = |_: &mut Window, cx: &mut App| {
+                sync(cx).update(cx, |sync, cx| sync.pick(false, cx));
+            };
+            let (question, hint) = (Msg::SyncScopeQuestion, Msg::SyncScopeAllHint);
+            ask(question, hint, then, window, cx);
+        }
+    };
+    scope_buttons(state.picked, pick)(cx).when(count > 0, |this| {
+        let text = i18n(cx).text_with(Msg::SyncHereCount, "count", count);
+        this.child(div().text_sm().child(text))
+    })
+}
+
+pub fn ask(
     title: Msg,
     hint: Msg,
     then: impl Fn(&mut Window, &mut App) + Clone + 'static,

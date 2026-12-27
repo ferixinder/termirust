@@ -35,6 +35,7 @@ ureq = { version = "3", default-features = false, features = [
     "socks-proxy",
     "win-system-proxy",
 ] }
+uuid = { version = "1", features = ["serde", "v7"] }
 zeroize.workspace = true
 
 [build-dependencies]

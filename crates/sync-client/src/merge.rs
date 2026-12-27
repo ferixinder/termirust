@@ -114,7 +114,9 @@ impl<'a> View<'a> {
         for (local, wire) in &links.ids {
             names.insert(inner(*wire)?, *local);
         }
-        let staying = staying(&locals, &links.ids, &Scope::load(writer)?);
+        let mut scope = Scope::load(writer)?;
+        let staying = staying(&locals, &links.ids, &scope);
+        scope.note(writer, &locals, &staying)?;
         for (id, local) in &locals {
             if links.ids.contains_key(id) || staying.contains(id) || !local.is_synced() {
                 continue;

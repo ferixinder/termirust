@@ -10,6 +10,8 @@ follow [Semantic Versioning](https://semver.org/).
 - Sign in on a new computer with the address of your server, a user name and a password. Hosts,
   logins and passwords arrive at once, also at the first start. Set the password in the settings
   of a connected computer. The server has to be updated first.
+- Decide which hosts are synced: all of them, or only the ones you choose. A right click on a
+  host or group keeps it only on this computer or syncs it again.
 - Select several entries in the side panel with Ctrl or Cmd and Shift, and delete them together.
 - A right click in the side panel opens a menu, for example to connect, edit or delete. A group
   can be deleted with everything inside it.

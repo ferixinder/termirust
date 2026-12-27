@@ -33,6 +33,29 @@ impl Scope {
     fn save(&self, writer: &Writer<'_>) -> Result<()> {
         Ok(writer.put_sync_part("scope", self)?)
     }
+
+    /// Marks the hosts that stay because of a group or a jump host. They must not go out only
+    /// because that one is deleted.
+    pub fn note(
+        &mut self,
+        writer: &Writer<'_>,
+        locals: &Locals,
+        staying: &BTreeSet<Uuid>,
+    ) -> Result<()> {
+        // Then the user has not said anything about them.
+        if self.picked {
+            return Ok(());
+        }
+        let count = self.kept.len();
+        let hosts = staying
+            .iter()
+            .filter(|id| locals.get(id).is_some_and(is_host));
+        self.kept.extend(hosts);
+        match self.kept.len() == count {
+            true => Ok(()),
+            false => self.save(writer),
+        }
+    }
 }
 
 /// Forgets everything about syncing but what should stay here.
@@ -210,6 +233,10 @@ impl Status {
             }
             Ok(())
         })
+    }
+
+    pub fn is_picked(vault: &Vault) -> Result<bool> {
+        vault.try_write(|w| Ok(Scope::load(w)?.picked))
     }
 
     /// Hosts and groups that are no longer synced. They stay here and go everywhere else.
