@@ -13,9 +13,10 @@ use jiff::Timestamp;
 use termirust_i18n::Msg;
 use termirust_sync_client::{
     Choice, Compare, Engine, Error, Fault, Hash, Id, News, Problem, Recovery, Report, Result,
-    Status, Transport, join,
+    SignIn, Status, Transport, join,
 };
 use termirust_vault::Vault;
+use zeroize::Zeroizing;
 
 use crate::editor::vault_error;
 use crate::i18n::{i18n, t};
@@ -30,6 +31,8 @@ const INTERVAL: Duration = Duration::from_secs(50);
 /// While another computer is on its way. The server allows 20 logins a minute.
 const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 4000 });
 const LONGEST_RETRY: Duration = Duration::from_secs(300);
+/// Nobody may be there any more.
+const LONGEST_QUESTION: Duration = Duration::from_secs(300);
 /// Also when the server says that it can be asked again at once.
 const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
 
@@ -55,6 +58,18 @@ pub enum Command {
     Restore(u64, bool),
     /// Drops what the recovery code has opened.
     Forget,
+    /// Makes this computer a part of the account that the password opens.
+    SignIn {
+        address: String,
+        name: String,
+        password: Zeroizing<String>,
+    },
+    /// Sets the password for new computers.
+    SetPassword {
+        name: String,
+        password: Zeroizing<String>,
+    },
+    NoPassword,
 }
 
 /// Two computers on the way to know each other.
@@ -65,6 +80,8 @@ pub enum Pairing {
     Code(String),
     /// To compare on both.
     Digits(String),
+    /// The server says that it is at another address than the one the user entered.
+    Elsewhere(String),
 }
 
 #[derive(Clone, Copy)]
@@ -478,6 +495,12 @@ impl User {
         }
     }
 
+    /// Whether the user agrees to another address.
+    fn goes_to(&self, origin: &str) -> bool {
+        self.show(Pairing::Elsewhere(origin.to_owned()));
+        self.answer(LONGEST_QUESTION).unwrap_or(false)
+    }
+
     fn show(&self, pairing: Pairing) {
         // Nobody is there any more when the app is closing.
         let _ = self.events.send_blocking(Event::Pairing(pairing));
@@ -584,7 +607,12 @@ fn work(
         let is_held = !left.is_zero()
             && matches!(
                 command,
-                Command::Sync | Command::Repair | Command::Accept | Command::Invite
+                Command::Sync
+                    | Command::Repair
+                    | Command::Accept
+                    | Command::Invite
+                    | Command::SetPassword { .. }
+                    | Command::NoPassword
             );
         let is_round = !matches!(command, Command::Recover(..));
         let result = match command {
@@ -633,6 +661,27 @@ fn work(
                     engine.sync()
                 })
             }
+            Command::SignIn {
+                address,
+                name,
+                password,
+            } => {
+                let mut wire = connect();
+                let opened = SignIn::open(vault, &mut wire, &address, &name, &password);
+                opened
+                    .and_then(|opened| {
+                        if opened.is_elsewhere() && !user.goes_to(opened.origin()) {
+                            return Err(Error::Cancelled);
+                        }
+                        opened.finish(vault, &mut wire)
+                    })
+                    .and_then(|()| {
+                        is_other = true;
+                        engine.sync()
+                    })
+            }
+            Command::SetPassword { name, password } => engine.set_password(&name, &password),
+            Command::NoPassword => engine.turn_off_password(),
             Command::Forget => {
                 recovery = None;
                 continue;

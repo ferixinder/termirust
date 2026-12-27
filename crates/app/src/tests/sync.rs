@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use termirust_sync_client::{
-    Answer, Ask, Compare, Endpoint, Engine, Error, Status, Transport, join,
+    Answer, Ask, Compare, Draft, Endpoint, Engine, Error, SignIn, Status, Transport, join,
 };
+use termirust_sync_protocol::signin::Setup;
 use termirust_sync_server::{Relay, http};
 use termirust_vault::{Opened, Vault};
 
@@ -41,6 +42,7 @@ impl Service {
         let clock = AtomicU64::new(1_000_000);
         let options = http::Options {
             clock: Arc::new(move || Duration::from_secs(clock.fetch_add(1, Ordering::Relaxed))),
+            signin: Some(Arc::new(Setup::generate().expect("setup"))),
             ..http::Options::default()
         };
         runtime.spawn(http::serve(listener, path.clone(), 8, options));
@@ -165,6 +167,9 @@ fn set_up(window: &Window, service: &Service, cx: &mut TestAppContext) -> String
     window.wait("first round", cx, |cx| {
         cx.read(|cx| sync(cx).read(cx).synced.is_some())
     });
+    // The password for other computers can wait.
+    window.wait_for("sign-in-cancel", cx);
+    window.click("sign-in-cancel", cx);
     code
 }
 
@@ -356,4 +361,120 @@ fn the_recovery_code_restores_in_the_settings(cx: &mut TestAppContext) {
     window.wait("status", cx, |cx| {
         cx.read(|cx| sync(cx).read(cx).status.is_some())
     });
+}
+
+const PASSWORD: &str = "violet kettle ocean drum";
+
+fn sign_in(service: &Service, vault: &Vault, password: &str) -> Result<(), Error> {
+    let mut wire = service.wire();
+    let opened = SignIn::open(vault, &mut wire, "sync.example", "ferit", password)?;
+    opened.finish(vault, &mut wire)
+}
+
+fn user_name(cx: &mut TestAppContext) -> Option<String> {
+    cx.read(|cx| {
+        let status = sync(cx).read(cx).status.as_ref();
+        Some(status?.signin.as_ref()?.name.clone())
+    })
+}
+
+#[gpui_kit::test]
+fn a_password_is_set_changed_and_turned_off_in_the_settings(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let window = open_with(&service, cx);
+    add_host("first", cx);
+    set_up(&window, &service, cx);
+    window.click("password-set", cx);
+    window.input("Ferit", cx);
+    window.press("tab", cx);
+    window.input("password1234", cx);
+    window.click("sign-in-submit", cx);
+    assert!(window.shows("sign-in-error", cx));
+    window.click("sign-in-suggest", cx);
+    window.click("sign-in-copy", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    let password = copied.expect("a password");
+    window.click("sign-in-submit", cx);
+    window.wait("password", cx, |cx| {
+        user_name(cx).as_deref() == Some("ferit")
+    });
+    window.wait_for("password-off", cx);
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let other = vault(&dir);
+    sign_in(&service, &other, &password).expect("signed in");
+    assert_eq!(other.list::<Host>().expect("read").len(), 1);
+    window.click("sync-now", cx);
+    window.wait("second computer", cx, |cx| devices(cx) == 3);
+    // It says its name, so nothing takes it for the device of a password.
+    let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
+    engine.sync().expect("synced");
+    window.click("sync-now", cx);
+    let index = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let status = sync(cx).read(cx).status.as_ref()?;
+            let mut devices = status.devices.iter();
+            devices.position(|device| device.name == "laptop")
+        })
+    };
+    window.wait("name", cx, |cx| index(cx).is_some());
+
+    // Whoever goes may know the password, so there is a new one.
+    let index = index(cx).expect("listed");
+    window.click(("sync-remove", index), cx);
+    window.click("ok", cx);
+    window.wait_for("sign-in-submit", cx);
+    window.wait("removal", cx, |cx| devices(cx) == 2);
+    window.input(PASSWORD, cx);
+    window.press("enter", cx);
+    window.wait_for("password-off", cx);
+    assert!(matches!(engine.sync(), Err(Error::Left)));
+    let old = sign_in(&service, &other, &password);
+    assert!(matches!(old, Err(Error::WrongPassword)));
+
+    window.click("password-off", cx);
+    window.click("ok", cx);
+    window.wait("nothing left", cx, |cx| devices(cx) == 1);
+    let old = sign_in(&service, &other, PASSWORD);
+    assert!(matches!(old, Err(Error::WrongPassword)));
+}
+
+#[gpui_kit::test]
+fn a_first_start_takes_everything_from_the_server(cx: &mut TestAppContext) {
+    let service = Service::start();
+    let other_dir = tempfile::tempdir().expect("temp dir");
+    let other = vault(&other_dir);
+    other.write(|w| w.put(&labeled("first"))).expect("written");
+    let draft = Draft::new(&service.setup_code(), true).expect("draft");
+    let code = draft.recovery_code().to_owned();
+    draft.confirm(&code, &other).expect("confirmed");
+    let mut engine = Engine::new(other, service.wire(), "desktop");
+    engine.set_password("ferit", PASSWORD).expect("set");
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let offline: updates::Fetch = Arc::new(|| anyhow::bail!("offline"));
+    let window = open_new(dir, offline, service.connect(), cx);
+    cx.simulate_window_resize(window.handle, gpui_kit::size(px(1200.), px(4000.)));
+    window.wait_for("setup-server", cx);
+    window.click("setup-server", cx);
+    window.input("sync.example", cx);
+    window.press("tab", cx);
+    window.input("ferit", cx);
+    window.press("tab", cx);
+    window.input("not the right one", cx);
+    window.press("enter", cx);
+    window.wait_for("sign-in-error", cx);
+    cx.read(|cx| {
+        let error = &sync(cx).read(cx).error;
+        assert!(matches!(error, Some(Error::WrongPassword)));
+    });
+    window.press("secondary-a", cx);
+    window.input(PASSWORD, cx);
+    window.press("enter", cx);
+    window.wait("host", cx, |cx| cx.read(|cx| data(cx).hosts.len()) == 1);
+    window.wait("form to go", cx, |cx| !window.shows("sign-in-submit", cx));
+    assert!(!window.shows("setup-server", cx));
+    window.click("setup-done", cx);
+    window.wait("start", cx, |cx| !window.shows("setup-done", cx));
 }

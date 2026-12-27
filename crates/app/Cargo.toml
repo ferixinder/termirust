@@ -46,6 +46,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 rand = "0.10"
 russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 tempfile = "3"
+termirust-sync-protocol = { path = "../sync-protocol" }
 termirust-sync-server = { path = "../sync-server" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 

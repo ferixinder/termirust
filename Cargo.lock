@@ -8757,6 +8757,7 @@ dependencies = [
  "termirust-mosh",
  "termirust-ssh",
  "termirust-sync-client",
+ "termirust-sync-protocol",
  "termirust-sync-server",
  "termirust-terminal",
  "termirust-vault",
