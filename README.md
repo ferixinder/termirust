@@ -6,7 +6,8 @@
 
 termirust is an open-source SSH client for Windows, macOS and Linux, written in Rust with
 [GPUI](https://gpui.rs). It keeps hosts, logins and keys in an encrypted vault on your own
-computer. There is no account, no cloud service and no telemetry. It asks GitHub at start
+computer. There is no cloud service and no telemetry. To keep
+several computers the same, you can run a small sync server of your own. It asks GitHub at start
 and once a day whether there is a new version; you can turn that off in the settings.
 
 It is for people who work on several servers every day and want an alternative to
@@ -36,7 +37,7 @@ subscription SSH clients that stays entirely on their machine.
 ## Principles
 
 - **Local first.** Everything works without a server or an account. The app connects only
-  to the hosts and proxies you set up.
+  to the hosts, proxies and the sync server that you set up.
 - **Performance.** The UI is drawn on the GPU, and network, disk and parsing work stays off
   the UI thread. The [roadmap](docs/ROADMAP.md#targets) lists the targets.
 - **Security.** Everything you save about a server is encrypted, including its name and
@@ -110,6 +111,20 @@ which of them are active.
   run automatically after connecting.
 - Record sessions per host or group. Recording is off by default, and the logs are encrypted.
 
+### Sync through your own server
+
+Keep hosts, logins, snippets and everything else in the vault the same on all your computers.
+You run the server yourself, on a VPS, at home or on a NAS, with or without a domain. It is off
+until you set it up in the settings.
+
+- Everything is encrypted before it leaves your computer. The server cannot read it.
+- Passwords and private keys are only synced if you want that.
+- A new computer is added with a code, and you compare a short code on both screens.
+- When a record was changed on two computers at once, you choose which version stays.
+- Remove a lost computer at any time. A recovery code brings everything back when none is left.
+
+The guide [Run your own sync server](docs/SELF-HOSTING.md) shows how to set it up.
+
 ### Local autocomplete
 
 When a command is visibly echoed, suggestions come from local history, single-line
@@ -139,7 +154,6 @@ Light, dark and system themes. The interface is available in English and Turkish
 ## What is planned
 
 - Windows Hello and Secure Enclave keys
-- Optional sync through a server you host yourself, with end-to-end encryption
 - Shared vaults with permissions
 
 See the [roadmap](docs/ROADMAP.md) for all phases.
@@ -154,6 +168,9 @@ See the [roadmap](docs/ROADMAP.md) for all phases.
   and the keychain alone can no longer open the vault. You can lock the vault at any time.
   Changing the password also replaces the vault key and encrypts all entries again.
 - **Session logs** are separate files, each with a key of its own that is stored in the vault.
+- **Synced data** is encrypted and signed with keys that only your computers have. A changed,
+  missing or replaced record is noticed. The server sees device counts, sizes, times and IP
+  addresses. [`docs/SYNC.md`](docs/SYNC.md) describes the protocol.
 - **Terminal output is not trusted.** Programs on a server cannot read or write your
   clipboard, and control characters are removed from text you paste.
 
@@ -282,6 +299,9 @@ port forward.
 | [`crates/complete`](crates/complete) | Local suggestions and command history |
 | [`crates/mosh`](crates/mosh) | Mosh over UDP |
 | [`crates/console`](crates/console) | Serial and Telnet connections |
+| [`crates/sync-protocol`](crates/sync-protocol) | Encryption, signatures and record formats of the sync |
+| [`crates/sync-client`](crates/sync-client) | Merges the vault with what other computers changed |
+| [`crates/sync-server`](crates/sync-server) | The sync server `termirust-sync` |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
 
 ### Tests and checks

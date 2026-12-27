@@ -6,8 +6,8 @@
 
 termirust; Windows, macOS ve Linux için Rust ve [GPUI](https://gpui.rs) ile yazılmış açık
 kaynaklı bir SSH istemcisi. Sunucularını, giriş bilgilerini ve anahtarlarını kendi
-bilgisayarındaki şifreli bir kasada saklar. Hesap açman gerekmez; bulut hizmeti ve telemetri
-yoktur. Açılışta ve günde bir kez GitHub'a yeni sürüm olup olmadığını sorar; bunu
+bilgisayarındaki şifreli bir kasada saklar. Bulut hizmeti ve telemetri yoktur. Birkaç bilgisayarını
+aynı tutmak istersen kendi küçük eşitleme sunucunu çalıştırabilirsin. Açılışta ve günde bir kez GitHub'a yeni sürüm olup olmadığını sorar; bunu
 ayarlardan kapatabilirsin.
 
 Her gün birden çok sunucuda çalışan ve abonelikli SSH istemcilerine, tamamen kendi
@@ -37,7 +37,7 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 ## İlkeler
 
 - **Önce yerel.** Her şey sunucu veya hesap olmadan çalışır. Uygulama yalnızca senin
-  tanımladığın sunuculara ve vekil sunuculara bağlanır.
+  tanımladığın sunuculara, vekil sunuculara ve varsa kendi eşitleme sunucuna bağlanır.
 - **Performans.** Arayüzü ekran kartı çizer; ağ, disk ve ayrıştırma işleri arayüzü
   bekletmeden ayrı yürür. Hedefler [yol haritasında](docs/ROADMAP.md#targets).
 - **Güvenlik.** Bir sunucu hakkında kaydettiğin her şey, adı ve adresi dahil şifrelenir.
@@ -112,6 +112,21 @@ olduğunu listede görürsün.
   bağlanınca kendiliğinden çalışsın.
 - Oturumları sunucu veya grup bazında kaydet. Kayıt başta kapalıdır, kayıtlar şifrelenir.
 
+### Kendi sunucunla eşitleme
+
+Sunucuların, giriş bilgilerin, komut parçaların ve kasadaki diğer her şey tüm bilgisayarlarında
+aynı kalır. Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
+çalıştırırsın. Ayarlardan kurana kadar kapalıdır.
+
+- Her şey bilgisayarından çıkmadan şifrelenir. Sunucu içeriği okuyamaz.
+- Parolalar ve özel anahtarlar yalnızca istersen eşitlenir.
+- Yeni bilgisayar bir kodla eklenir ve iki ekrandaki kısa kodu karşılaştırırsın.
+- Bir kayıt iki bilgisayarda birden değiştiyse hangisinin kalacağını sen seçersin.
+- Kaybolan bir bilgisayarı istediğin an çıkarabilirsin. Hiç bilgisayarın kalmazsa kurtarma kodu
+  her şeyi geri getirir.
+
+Kurulum için [Kendi eşitleme sunucunu çalıştır](docs/SELF-HOSTING.tr.md) rehberine bak.
+
 ### Yerel otomatik tamamlama
 
 Komut ekranda göründüğünde geçmişten, tek satırlık komut parçalarından ve yerleşik
@@ -142,7 +157,6 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 ## Planlananlar
 
 - Windows Hello ve Secure Enclave anahtarları
-- Kendi sunucunda barındırabileceğin, uçtan uca şifreli, isteğe bağlı eşitleme
 - Yetkilendirmeli ortak kasalar
 
 Tüm aşamalar [yol haritasında](docs/ROADMAP.md) (İngilizce).
@@ -159,6 +173,10 @@ Tüm aşamalar [yol haritasında](docs/ROADMAP.md) (İngilizce).
   Parola değiştiğinde kasanın anahtarı da yenilenir ve bütün kayıtlar yeniden şifrelenir.
 - **Oturum kayıtları** ayrı dosyalardır. Her birinin kendi anahtarı vardır ve bu anahtar
   kasada durur.
+- **Eşitlenen veriler** yalnızca bilgisayarlarında bulunan anahtarlarla şifrelenir ve imzalanır.
+  Değiştirilen, eksilen veya başkasıyla değiştirilen bir kayıt fark edilir. Sunucu; cihaz
+  sayısını, boyutları, zamanları ve IP adreslerini görür. Protokolün ayrıntıları
+  [`docs/SYNC.md`](docs/SYNC.md) dosyasında (İngilizce).
 - **Terminal çıktısına güvenilmez.** Sunucudaki programlar panonu okuyamaz ve değiştiremez.
   Yapıştırdığın metindeki kontrol karakterleri temizlenir.
 
@@ -289,6 +307,9 @@ yönlendirmesini başlatıp durdurur.
 | [`crates/complete`](crates/complete) | Yerel öneriler ve komut geçmişi |
 | [`crates/mosh`](crates/mosh) | UDP üzerinden Mosh |
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
+| [`crates/sync-protocol`](crates/sync-protocol) | Eşitlemenin şifreleme, imza ve kayıt biçimleri |
+| [`crates/sync-client`](crates/sync-client) | Kasayı diğer bilgisayarlarla birleştiren istemci |
+| [`crates/sync-server`](crates/sync-server) | Eşitleme sunucusu `termirust-sync` |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
 
 ### Testler ve denetimler

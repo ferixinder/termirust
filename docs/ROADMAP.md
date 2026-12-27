@@ -12,6 +12,9 @@
 
 Phase 1C now includes serial, Telnet, Mosh, autocomplete, encrypted backups, all four import sources, workspace templates and custom shortcuts in the app.
 
+In phase 2, one person can sync several computers through a server of their own. Shared vaults
+for teams come next.
+
 ## Principles
 
 - **Local first.** Everything works without a server or an account. There is no telemetry.

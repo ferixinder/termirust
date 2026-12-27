@@ -22,6 +22,8 @@ follow [Semantic Versioning](https://semver.org/).
 - An icon for the Windows program.
 - A first start page for language, theme, right click, suggestions and update checks.
 - A check for new versions on GitHub, which can be turned off.
+- Encrypted sync between computers through a server of your own, `termirust-sync`, with a
+  recovery code and a choice about passwords and private keys.
 
 ## [0.1.0] - 2026-12-27
 
