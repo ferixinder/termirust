@@ -1,0 +1,156 @@
+use rusqlite::{Connection, OptionalExtension, params};
+use termirust_sync_protocol::{
+    Bundle, Context, Hash, Id, Login, Pin, Secret, SetupCode, hash, relay,
+};
+
+use crate::{Error, Relay, Result, config, limit};
+
+pub(crate) struct Access {
+    pub device: Option<Id>,
+    pub pin: Pin,
+}
+
+impl Access {
+    pub fn owner(&self) -> Result<Id> {
+        self.device.ok_or(Error::Forbidden)
+    }
+}
+
+pub(crate) fn authorize(db: &Connection, account: Id, bearer: &[u8], now: i64) -> Result<Access> {
+    let token = Secret::decode(bearer).map_err(|_| Error::Unauthorized)?;
+    let (device, manifest, pin): ([u8; 16], Hash, Vec<u8>) = db
+        .query_row(
+            "SELECT s.device,s.manifest,a.pin FROM sessions s
+         JOIN accounts a ON a.id=s.account
+         JOIN members m ON m.account=s.account AND m.device=s.device
+         WHERE s.account=? AND s.hash=? AND s.expires>? AND NOT a.disabled",
+            params![account.bytes(), hash(token.0.as_ref()), now],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::Unauthorized)?;
+    let pin = Pin::decode(&pin).map_err(|_| Error::Unavailable)?;
+    if pin.manifest != manifest {
+        return Err(Error::Unauthorized);
+    }
+    Ok(Access {
+        device: relay::read_challenge_request(&device)?,
+        pin,
+    })
+}
+
+impl Relay {
+    pub fn create_enrollment(&mut self, now: i64) -> Result<SetupCode> {
+        let tx = self.write()?;
+        let cfg = config(&tx)?;
+        let token = Secret::generate()?;
+        tx.execute("DELETE FROM enrollments WHERE expires<=?", [now])?;
+        tx.execute(
+            "INSERT INTO enrollments(hash,expires) VALUES(?,?)",
+            params![hash(token.0.as_ref()), now.saturating_add(900)],
+        )?;
+        tx.commit()?;
+        Ok(SetupCode {
+            instance: cfg.instance,
+            endpoint: cfg.endpoint,
+            token,
+        })
+    }
+
+    pub fn challenge(&mut self, account: Id, body: &[u8], now: i64) -> Result<Hash> {
+        limit(body, relay::MAX_CONTROL)?;
+        let device = relay::read_challenge_request(body)?;
+        let challenge = *Secret::generate()?.0;
+        let tx = self.write()?;
+        tx.execute("DELETE FROM challenges WHERE expires<=?", [now])?;
+        let pin: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT pin FROM accounts JOIN members ON account=id
+             WHERE id=? AND device=? AND NOT disabled",
+                params![account.bytes(), relay::challenge_request(device)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(bytes) = pin {
+            tx.execute(
+                "INSERT INTO challenges VALUES(?,?,?,?,?)",
+                params![
+                    challenge,
+                    account.bytes(),
+                    body,
+                    Pin::decode(&bytes)?.manifest,
+                    now.saturating_add(60)
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(challenge)
+    }
+
+    pub fn session(&mut self, account: Id, body: &[u8], now: i64) -> Result<Secret> {
+        // Always run Login::verify, including for unknown principals and malformed requests.
+        let mut padded = [0; 112];
+        let len = body.len().min(padded.len());
+        padded[..len].copy_from_slice(&body[..len]);
+        let login = Login::decode(&padded)?;
+        let device = relay::challenge_request(login.device());
+        let dummy = self.dummy;
+        let tx = self.write()?;
+        let cfg = config(&tx)?;
+        let row = tx
+            .query_row(
+                "SELECT vault,bundle,pin FROM accounts JOIN members ON account=id
+             WHERE id=? AND device=? AND NOT disabled",
+                params![account.bytes(), device],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, [u8; 80]>(1)?,
+                        r.get::<_, [u8; 80]>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let listed = row.is_some();
+        let (vault, bundle, pin) = row.unwrap_or((account.bytes(), dummy, [0; 80]));
+        let ctx = Context {
+            instance: cfg.instance,
+            account,
+            vault: Id::new(vault)?,
+        };
+        let manifest = Pin::decode(&pin)?.manifest;
+        let valid: bool = tx
+            .query_row(
+                "DELETE FROM challenges WHERE challenge=?
+             RETURNING account=? AND device=? AND manifest=? AND expires>?",
+                params![login.challenge(), account.bytes(), device, manifest, now],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let verified = login.verify(
+            ctx,
+            &cfg.endpoint,
+            Bundle::decode(&bundle)?,
+            login.challenge(),
+        );
+        if !listed || !valid || verified.is_err() || body.len() != padded.len() {
+            tx.commit()?;
+            return Err(Error::Unauthorized);
+        }
+        let token = Secret::generate()?;
+        tx.execute("DELETE FROM sessions WHERE expires<=?", [now])?;
+        tx.execute(
+            "INSERT INTO sessions VALUES(?,?,?,?,?)",
+            params![
+                hash(token.0.as_ref()),
+                account.bytes(),
+                device,
+                manifest,
+                now.saturating_add(900)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(token)
+    }
+}
