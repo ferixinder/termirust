@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton,
-    TestAppContext, WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, ElementId, Entity, Modifiers,
+    MouseButton, TestAppContext, WindowOptions, point, px,
 };
 use termirust_files::Policy;
 use termirust_vault::{
@@ -62,6 +62,15 @@ fn open(cx: &mut TestAppContext) -> Window {
 }
 
 fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
+    let settings = dir.path().join("settings.json");
+    if !settings.exists() {
+        // Otherwise it is the first start.
+        std::fs::write(settings, "{}").expect("settings");
+    }
+    open_new(dir, newest, cx)
+}
+
+fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
     let path = dir.path().to_owned();
     let created = Arc::new(Mutex::new(None));
     let slot = created.clone();
@@ -92,7 +101,7 @@ fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppConte
 }
 
 impl Window {
-    fn click(&self, id: &'static str, cx: &mut TestAppContext) {
+    fn click(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) {
         self.act(cx, |window, cx| window.click(id, cx));
     }
 
@@ -900,6 +909,42 @@ fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
         asked.load(Ordering::SeqCst) == 2 && status != updates::Status::Checking
     });
     assert!(!window.shows("open-release", cx));
+}
+
+#[gpui_kit::test]
+fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().to_owned();
+    let window = open_new(dir, release("v0.0.1", &asked), cx);
+    window.wait_for("setup-done", cx);
+    // Shortcuts of the tabs do nothing yet.
+    window.act(cx, |window, cx| {
+        window.dispatch_action(Box::new(workspace::NewTerminal), cx)
+    });
+    assert_eq!(window.tabs(cx), 0);
+    window.click(("right-click", 1usize), cx);
+    window.click(("theme", 2usize), cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let stored = || std::fs::read_to_string(path.join("settings.json")).expect("settings");
+    assert!(stored().contains(r#""setup_pending": true"#));
+
+    window.click("setup-done", cx);
+    window.wait_for("start-host", cx);
+    window.wait("update check", cx, |_| asked.load(Ordering::SeqCst) == 1);
+    window.wait("stored settings", cx, |_| {
+        let stored = stored();
+        [
+            r#""setup_pending": false"#,
+            r#""right_click_menu": true"#,
+            r#""theme": "dark""#,
+        ]
+        .iter()
+        .all(|part| stored.contains(part))
+    });
 }
 
 #[gpui_kit::test]

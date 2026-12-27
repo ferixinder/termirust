@@ -2,19 +2,19 @@
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::InputState;
-use gpui::component::{ActiveTheme as _, Disableable as _, Selectable as _, h_flex};
+use gpui::component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use termirust_i18n::{Locale, Msg};
+use termirust_i18n::Msg;
 use termirust_vault::{Error, Secret};
 
 use crate::backups::Backups;
+use crate::choices;
 use crate::editor::vault_error;
 use crate::form::{page, password, password_input, row, section};
-use crate::i18n::{i18n, set_locale, t};
+use crate::i18n::{i18n, t};
 use crate::imports::Source;
 use crate::store::{State, data, store};
-use crate::theme::{self, ThemeChoice};
 use crate::updates::{Status, updates};
 
 pub enum SettingsEvent {
@@ -119,38 +119,7 @@ impl SettingsPage {
         .detach();
     }
 
-    fn render_right_click(&self, cx: &mut Context<Self>) -> Div {
-        let current = crate::settings::settings(cx).right_click_menu;
-        let choices = [
-            (false, Msg::RightClickCopyPaste),
-            (true, Msg::RightClickMenu),
-        ]
-        .map(|(menu, label)| {
-            Button::new(("right-click", usize::from(menu)))
-                .outline()
-                .label(t(label, cx))
-                .selected(current == menu)
-                .on_click(move |_, _, cx| {
-                    crate::settings::update(cx, |s| s.right_click_menu = menu);
-                    cx.refresh_windows();
-                })
-        });
-        section(Msg::RightClick, Some(Msg::RightClickHint), cx)
-            .child(h_flex().flex_wrap().gap_2().children(choices))
-    }
-
     fn render_completion(&self, cx: &mut Context<Self>) -> Div {
-        let disabled = crate::settings::settings(cx).disable_completion;
-        let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
-            Button::new(("completion", usize::from(off)))
-                .outline()
-                .label(t(label, cx))
-                .selected(disabled == off)
-                .on_click(move |_, _, cx| {
-                    crate::settings::update(cx, |s| s.disable_completion = off);
-                    cx.refresh_windows();
-                })
-        });
         let clear = Button::new("clear-history")
             .ghost()
             .label(t(Msg::ClearHistory, cx))
@@ -170,24 +139,10 @@ impl SettingsPage {
                 .detach();
             }));
         section(Msg::Autocomplete, Some(Msg::CompletionHint), cx)
-            .child(h_flex().flex_wrap().gap_2().children(toggles).child(clear))
+            .child(choices::completion(cx).child(clear))
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> Div {
-        let disabled = crate::settings::settings(cx).disable_update_check;
-        let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
-            Button::new(("update-check", usize::from(off)))
-                .outline()
-                .label(t(label, cx))
-                .selected(disabled == off)
-                .on_click(move |_, _, cx| {
-                    crate::settings::update(cx, |s| s.disable_update_check = off);
-                    if !off {
-                        updates(cx).update(cx, |updates, cx| updates.check(cx));
-                    }
-                    cx.refresh_windows();
-                })
-        });
         let status = updates(cx).read(cx).status;
         let check = Button::new("check-updates")
             .ghost()
@@ -220,14 +175,7 @@ impl SettingsPage {
         }
         section(Msg::Updates, Some(Msg::UpdatesHint), cx)
             .child(div().text_sm().child(text))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(toggles)
-                    .child(check)
-                    .children(open),
-            )
+            .child(choices::update_check(cx).child(check).children(open))
     }
 
     fn render_security(&self, cx: &mut Context<Self>) -> Div {
@@ -297,36 +245,15 @@ fn store_task(
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let choice = theme::choice(cx);
-        let themes = [
-            (ThemeChoice::System, Msg::ThemeSystem),
-            (ThemeChoice::Light, Msg::ThemeLight),
-            (ThemeChoice::Dark, Msg::ThemeDark),
-        ]
-        .map(|(value, label)| {
-            Button::new(("theme", value as usize))
-                .outline()
-                .label(t(label, cx))
-                .selected(choice == value)
-                .on_click(move |_, _, cx| theme::set_choice(value, cx))
-        });
-        let locale = i18n(cx).locale();
-        let languages = Locale::ALL.map(|value| {
-            Button::new(("language", value as usize))
-                .outline()
-                .label(value.name())
-                .selected(locale == value)
-                .on_click(move |_, _, cx| set_locale(value, cx))
-        });
         let mut content = vec![
             // The line below the heading is enough.
             section(Msg::SettingsAppearance, None, cx)
                 .border_t_0()
                 .pt_0()
-                .child(h_flex().gap_2().children(themes))
+                .child(choices::themes(cx))
                 .into_any_element(),
             section(Msg::SettingsLanguage, None, cx)
-                .child(h_flex().gap_2().children(languages))
+                .child(choices::languages(cx))
                 .into_any_element(),
             section(Msg::Shortcuts, None, cx)
                 .child(
@@ -339,7 +266,12 @@ impl Render for SettingsPage {
                 )
                 .into_any_element(),
         ];
-        content.push(self.render_right_click(cx).into_any_element());
+        let right_click = section(Msg::RightClick, Some(Msg::RightClickHint), cx);
+        content.push(
+            right_click
+                .child(choices::right_click(cx))
+                .into_any_element(),
+        );
         content.push(self.render_updates(cx).into_any_element());
         if matches!(store(cx).read(cx).state, State::Open(_)) {
             content.push(self.render_completion(cx).into_any_element());
