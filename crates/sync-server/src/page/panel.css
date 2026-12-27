@@ -96,3 +96,10 @@ li > div { flex: 1; min-width: 0; }
 .title { overflow-wrap: anywhere; font-weight: 600; }
 .mark { margin-left: 8px; color: var(--bad); font-size: 13px; font-weight: 400; }
 .mark.good { color: var(--muted); }
+#code { margin-top: 16px; }
+
+@media (max-width: 480px) {
+  header { gap: 4px; padding: 10px 12px; }
+  button.plain { padding: 6px 8px; }
+  .card { padding: 16px; }
+}
