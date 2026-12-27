@@ -134,7 +134,7 @@ impl Relay {
             Bundle::decode(&bundle)?,
             login.challenge(),
         );
-        if !listed || !valid || verified.is_err() || body.len() != padded.len() {
+        if verified.is_err() || !listed || !valid || body.len() != padded.len() {
             tx.commit()?;
             return Err(Error::Unauthorized);
         }
