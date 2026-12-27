@@ -418,19 +418,18 @@ impl Explorer {
                     }
                     deletion::delete(w, &items).map(Some)
                 })?;
-                let logs = deleted.iter().flat_map(|deleted| &deleted.logs);
-                for (log, dir) in logs.zip(dir.iter().cycle()) {
-                    // Without its key the file is worthless, so a leftover does no harm.
-                    let _ = log.delete(dir);
-                }
-                Ok::<_, Error>(deleted.map(|deleted| deleted.kept))
+                Ok::<_, Error>(deleted.map(|deleted| {
+                    let logs = deleted.logs.iter().zip(dir.iter().cycle());
+                    let left = logs.filter(|(log, dir)| log.delete(dir).is_err());
+                    (deleted.kept, left.count())
+                }))
             })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let kept = match result {
-                    Ok(Some(kept)) => kept,
+                let (kept, left) = match result {
+                    Ok(Some(counts)) => counts,
                     Ok(None) => return this.delete(true, window, cx),
                     Err(err) => {
                         let text = vault_error(&err, cx);
@@ -439,6 +438,10 @@ impl Explorer {
                 };
                 if kept > 0 {
                     let text = i18n(cx).text_with(Msg::DeleteKept, "count", kept);
+                    window.push_notification(Notification::warning(text), cx);
+                }
+                if left > 0 {
+                    let text = i18n(cx).text_with(Msg::DeleteFilesLeft, "count", left);
                     window.push_notification(Notification::warning(text), cx);
                 }
                 let is_there = |item: &Item| data(cx).contains(*item);

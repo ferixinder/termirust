@@ -22,11 +22,15 @@ delete-many-question = { $count ->
    *[other] Delete { $count } entries?
 }
 delete-group-content = Delete with its content
-delete-group-hint = Hosts and groups inside a deleted group are kept and move out of it.
+delete-group-hint = Hosts and groups inside a deleted group that are not selected are kept and move out of it.
 delete-synced-hint = They also go away on your other synced computers.
 delete-kept = { $count ->
     [one] { $count } entry is still used by others and was kept.
    *[other] { $count } entries are still used by others and were kept.
+}
+delete-files-left = { $count ->
+    [one] The file of { $count } session log could not be removed from the disk. Without its deleted key, it cannot be read.
+   *[other] The files of { $count } session logs could not be removed from the disk. Without their deleted keys, they cannot be read.
 }
 selected = { $count } selected
 edit = Edit

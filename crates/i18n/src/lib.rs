@@ -222,6 +222,7 @@ messages! {
     DeleteGroupHint => "delete-group-hint",
     DeleteSyncedHint => "delete-synced-hint",
     DeleteKept => "delete-kept",
+    DeleteFilesLeft => "delete-files-left",
     Selected => "selected",
     Edit => "edit",
     DeleteHint => "delete-hint",

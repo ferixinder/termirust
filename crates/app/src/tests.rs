@@ -20,13 +20,14 @@ use termirust_files::Policy;
 use termirust_sync_client::{Answer, Ask, Endpoint, Error, Transport};
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
-    IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, Settings, Snippet, SnippetId,
-    WorkspaceTemplate, Writer,
+    IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, SessionLog, Settings, Snippet,
+    SnippetId, WorkspaceTemplate, Writer,
 };
 use zeroize::Zeroizing;
 
 use crate::deletion;
 use crate::editor::Item;
+use crate::explorer::Section;
 use crate::files_view::FilesView;
 use crate::pane::Source;
 use crate::store::{State, data, store};
@@ -408,6 +409,32 @@ fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) 
     window.click("ok", cx);
     assert_eq!(host_labels(cx), ["leaves"]);
     cx.read(|cx| assert!(data(cx).groups.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_log_file_that_cannot_be_removed_is_reported(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let logs = ["held", "free"].map(|name| SessionLog::new(&place(name, None)).expect("log"));
+    // A folder in the place of the file cannot be removed like one.
+    let held = window.dir.path().join("logs");
+    let held = held.join(format!("{}.log", logs[0].id.uuid()));
+    std::fs::create_dir_all(&held).expect("folder");
+    change(cx, move |w| logs.iter().try_for_each(|log| w.put(log)));
+    window.click(("section", Section::Logs as usize), cx);
+    window.click(("row", 0usize), cx);
+    cx.run_until_parked();
+    for notes in [0, 1] {
+        // Only one of the two has something to tell, in whatever order they are shown.
+        window.click(("row", 0usize), cx);
+        window.press("delete", cx);
+        window.click("ok", cx);
+        let left = cx.read(|cx| data(cx).logs.len());
+        assert_eq!(left, 1 - notes);
+    }
+    let mut notes = 0;
+    window.act(cx, |w, cx| notes = w.notifications(cx).len());
+    assert_eq!(notes, 1);
+    assert!(held.exists());
 }
 
 #[gpui_kit::test]
