@@ -10,6 +10,8 @@
 | **3. Optional** | AI assistance, cloud provider imports, live session sharing |
 | **Later** | Mobile |
 
+Phase 1C now includes serial, Telnet and all four import sources in the app.
+
 ## Principles
 
 - **Local first.** Everything works without a server or an account. There is no telemetry.

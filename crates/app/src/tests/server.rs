@@ -27,6 +27,8 @@ impl Server {
         let public = key.public_key().to_openssh().expect("public key");
         let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
         let mut config = server::Config::default();
+        // Never ask the developer's SSH agent for identities.
+        config.methods = russh::MethodSet::from(&[russh::MethodKind::Password][..]);
         config.keys = vec![key];
         let config = Arc::new(config);
         let typed = Arc::new(Mutex::new(Vec::new()));

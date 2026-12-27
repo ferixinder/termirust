@@ -119,7 +119,6 @@ ancak arayüzü eksik.
 **Üzerinde çalışılanlar**
 
 - Mosh bağlantıları
-- OpenSSH, PuTTY ve CSV dosyalarından içe aktarma
 - Kasanın şifreli yedekleri
 
 **Daha sonra**
@@ -202,6 +201,13 @@ biraz uzun sürer.
 termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
 klasör ver.
 
+## Diğer kaynaklardan aktarma
+
+**Ayarlar** sayfasından yerel yapılandırma ve bilinen sunucular için OpenSSH'yi, kayıtlı
+oturumlar için PuTTY'yi veya bir UTF-8 CSV dosyasını seç. CSV'de `address` sütunu zorunlu,
+`name`, `port`, `username`, `password`, `group` ve `tags` isteğe bağlıdır. Aktarma sonrası
+atlanan kayıt sayılarını kontrol et. Parola içeren CSV dosyalarını gizli tut.
+
 ## Termius'tan aktarma
 
 Termius masaüstü uygulaması aynı bilgisayarda kurulu ve oturumun açıksa
@@ -251,7 +257,7 @@ başlatıp durdurur.
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
 
-Yedekler ve Termius dışındaki içe aktarmalar henüz uygulamaya bağlı değil.
+Yedekler henüz uygulamaya bağlı değil.
 
 ### Testler ve denetimler
 

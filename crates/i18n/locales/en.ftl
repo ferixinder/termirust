@@ -120,8 +120,8 @@ unlock = Unlock
 unlock-title = termirust is locked
 
 import-termius = Import from Termius
-import-termius-hint = Reads hosts, groups, logins, keys, port forwards and snippets of the Termius app on this computer. Termius is not changed, and nothing leaves this computer.
-import-running = Reading Termius data…
+import-termius-hint = Add new entries from a local profile or CSV file. Existing entries stay unchanged.
+import-running = Reading data…
 import-done = Import finished
 import-failed = Import failed
 import-not-installed = No Termius data was found on this computer.
@@ -134,18 +134,12 @@ imported-groups = { $count ->
     [one] { $count } new group
    *[other] { $count } new groups
 }
-imported-logins = { $count ->
-    [one] { $count } new login or key
-   *[other] { $count } new logins and keys
-}
+imported-logins = New logins: { $count }
 imported-snippets = { $count ->
     [one] { $count } new snippet
    *[other] { $count } new snippets
 }
-import-skipped = { $count ->
-    [one] { $count } entry was left out
-   *[other] { $count } entries were left out
-}
+import-skipped = Unreadable entries skipped: { $count }
 
 vault-failed = Your data could not be opened
 vault-error-locked = termirust is locked.
@@ -303,3 +297,21 @@ parity-odd = Odd
 flow-control = Flow control
 telnet-hint = Telnet encrypts nothing. Everything you type can be read on the way, passwords too.
 send-break = Send break signal
+
+import-openssh = Import from OpenSSH
+import-putty = Import from PuTTY
+import-csv = Choose CSV file…
+import-missing = No data found for this source.
+import-io = Could not read the data. Check its format and permissions.
+import-large = The data is too large or too deeply nested.
+import-encoding = Save the file as UTF-8 text and try again.
+import-address = The CSV header needs an address, host, hostname or ip column.
+file-picker-failed = Could not open the file picker.
+imported-keys = New keys: { $count }
+imported-known = New known hosts: { $count }
+imported-proxies = New proxies: { $count }
+imported-forwards = New port forwards: { $count }
+skipped-known = Skipped known host keys: { $count }
+skipped-protocols = Unsupported protocols skipped: { $count }
+skipped-match = Skipped Match blocks: { $count }
+skipped-proxies = Hosts skipped due to proxy or jump settings: { $count }

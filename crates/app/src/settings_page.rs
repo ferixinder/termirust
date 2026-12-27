@@ -11,11 +11,12 @@ use termirust_vault::{Error, Secret};
 use crate::editor::vault_error;
 use crate::form::{page, password, password_input, row, section};
 use crate::i18n::{i18n, set_locale, t};
+use crate::imports::Source;
 use crate::store::{State, data, store};
 use crate::theme::{self, ThemeChoice};
 
 pub enum SettingsEvent {
-    ImportTermius,
+    Import(Source),
 }
 
 pub struct SettingsPage {
@@ -212,13 +213,23 @@ impl Render for SettingsPage {
         ];
         if matches!(store(cx).read(cx).state, State::Open(_)) {
             content.push(self.render_security(cx).into_any_element());
-            let import = Button::new("import-termius")
-                .outline()
-                .label(t(Msg::ImportTermius, cx))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTermius)));
+            let imports = [
+                (Source::Termius, Msg::ImportTermius),
+                (Source::OpenSsh, Msg::ImportOpenssh),
+                (Source::Putty, Msg::ImportPutty),
+                (Source::Csv, Msg::ImportCsv),
+            ]
+            .map(|(source, label)| {
+                Button::new(("import", source as usize))
+                    .outline()
+                    .label(t(label, cx))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Import(source))),
+                    )
+            });
             content.push(
                 section(Msg::SettingsImport, Some(Msg::ImportTermiusHint), cx)
-                    .child(h_flex().child(import))
+                    .child(h_flex().flex_wrap().gap_2().children(imports))
                     .into_any_element(),
             );
         }

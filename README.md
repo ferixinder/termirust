@@ -117,7 +117,6 @@ in the repository, but the interface for it is missing.
 **In progress**
 
 - Mosh connections
-- Import from OpenSSH, PuTTY and CSV files
 - Encrypted backups of the vault
 
 **Later**
@@ -197,6 +196,13 @@ build takes a while.
 
 Set `TERMIRUST_DIR` to another folder to try termirust with a separate, empty profile.
 
+## Other imports
+
+In **Settings**, choose OpenSSH for the local config and known hosts, PuTTY for saved
+sessions, or a UTF-8 CSV file. Use an `address` column and optionally `name`, `port`,
+`username`, `password`, `group` and `tags`. Check the skipped counts after importing.
+Keep CSV files with passwords private.
+
 ## Import from Termius
 
 If the Termius desktop app is installed and signed in on the same computer, choose
@@ -244,7 +250,7 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
 
-The backups and all imports except Termius are not connected to the app yet.
+Backups are not connected to the app yet.
 
 ### Tests and checks
 

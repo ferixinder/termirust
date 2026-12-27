@@ -15,6 +15,7 @@ mod files_view;
 mod form;
 mod host_editor;
 mod i18n;
+mod imports;
 mod layout;
 mod line;
 mod network_editors;

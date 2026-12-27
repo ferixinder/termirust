@@ -19,7 +19,8 @@ use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
 use crate::files_view::FilesView;
 use crate::host_editor::HostEditor;
-use crate::i18n::{i18n, t};
+use crate::i18n::t;
+use crate::imports;
 use crate::layout::Node;
 use crate::network_editors::{ForwardEditor, ProxyEditor};
 use crate::pane::{Pane, PaneEvent, Source};
@@ -239,7 +240,7 @@ impl Workspace {
                 tunnels(cx).update(cx, |tunnels, cx| tunnels.toggle(forward, window, cx));
             }
             ExplorerEvent::New(new) => self.create(new, window, cx),
-            ExplorerEvent::ImportTermius => self.import_termius(window, cx),
+            ExplorerEvent::ImportTermius => self.import(imports::Source::Termius, window, cx),
         }
     }
 
@@ -384,7 +385,7 @@ impl Workspace {
         }
         let page = cx.new(|cx| SettingsPage::new(window, cx));
         let events = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
-            SettingsEvent::ImportTermius => this.import_termius(window, cx),
+            SettingsEvent::Import(source) => this.import(*source, window, cx),
         });
         self.explorer
             .update(cx, |explorer, cx| explorer.select(None, cx));
@@ -412,43 +413,20 @@ impl Workspace {
         self.add_tab(Source::Host(host), window, cx);
     }
 
-    fn import_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn import(&mut self, source: imports::Source, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.importing, true) {
             return;
         }
-        window.push_notification(Notification::info(t(Msg::ImportRunning, cx)), cx);
-        let imported = store(cx).update(cx, |store, cx| store.import_termius(cx));
+        let imported = imports::start(source, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            use termirust_import::termius::Error;
             let result = imported.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.importing = false;
-                let note = match result {
-                    Ok((added, skipped)) => {
-                        let logins = added.identities + added.keys;
-                        let left_out = skipped.unreadable + skipped.known_hosts;
-                        let mut lines = vec![
-                            i18n(cx).text_with(Msg::ImportedHosts, "count", added.hosts),
-                            i18n(cx).text_with(Msg::ImportedGroups, "count", added.groups),
-                            i18n(cx).text_with(Msg::ImportedLogins, "count", logins),
-                            i18n(cx).text_with(Msg::ImportedSnippets, "count", added.snippets),
-                        ];
-                        if left_out > 0 {
-                            lines.push(i18n(cx).text_with(Msg::ImportSkipped, "count", left_out));
-                        }
-                        Notification::success(lines.join("\n")).title(t(Msg::ImportDone, cx))
-                    }
-                    Err(err) => {
-                        let reason = match &err {
-                            Error::NotInstalled => t(Msg::ImportNotInstalled, cx),
-                            Error::KeyMissing | Error::WrongKey => t(Msg::ImportNoKey, cx),
-                            Error::Keychain(err) => vault_error(err, cx),
-                            err => err.to_string().into(),
-                        };
-                        Notification::error(reason).title(t(Msg::ImportFailed, cx))
-                    }
-                };
-                window.push_notification(note.autohide(false), cx);
+                if this.unlock.is_none()
+                    && let Some(result) = result
+                {
+                    window.push_notification(imports::notification(result, cx).autohide(false), cx);
+                }
             });
         })
         .detach();
@@ -542,7 +520,7 @@ impl Workspace {
                 }
             }
             Choice::Settings => self.open_settings(window, cx),
-            Choice::Import => self.import_termius(window, cx),
+            Choice::Import => self.import(imports::Source::Termius, window, cx),
             Choice::Lock => {
                 let locked = store(cx).update(cx, |store, cx| store.lock(cx));
                 cx.spawn_in(window, async move |_, cx| {

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui::*;
 use termirust_vault::{
     DeviceKeys, Error, Forward, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId,
-    KnownHost, LockedVault, Opened, OsKeychain, Protocol, Proxy, ProxyId, Result, Secret,
-    SessionLog, Settings, Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
+    KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result, Secret, SessionLog, Settings,
+    Snippet, SnippetId, SshKey, Vault, Writer, group_chain,
 };
 
 use crate::settings;
@@ -205,16 +205,16 @@ impl Store {
     }
 
     /// Runs `work` with the vault in the background, then shows the new content.
-    fn with_vault<R: Send + 'static>(
+    pub fn with_vault<R: Send + 'static, E: From<Error> + Send + 'static>(
         &self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&Vault) -> Result<R> + Send + 'static,
-    ) -> Task<Result<R>> {
+        work: impl FnOnce(&Vault) -> Result<R, E> + Send + 'static,
+    ) -> Task<Result<R, E>> {
         let vault = self.vault();
         let work = cx.background_spawn(async move {
             let vault = vault?;
             let result = work(&vault)?;
-            Ok::<_, Error>((result, Data::load(&vault)?))
+            Ok::<_, E>((result, Data::load(&vault)?))
         });
         cx.spawn(async move |this, cx| {
             let (result, data) = work.await?;
@@ -236,33 +236,6 @@ impl Store {
         change: impl FnOnce(&Writer<'_>) -> Result<R> + Send + 'static,
     ) -> Task<Result<R>> {
         self.with_vault(cx, |vault| vault.write(change))
-    }
-
-    pub fn import_termius(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Task<
-        Result<
-            (termirust_import::Added, termirust_import::Skipped),
-            termirust_import::termius::Error,
-        >,
-    > {
-        use termirust_import::termius;
-        let read = cx.background_spawn(async {
-            let dir = termius::find().ok_or(termius::Error::NotInstalled)?;
-            let keychain = OsKeychain::default();
-            termius::read(&dir, |service| keychain.foreign(service, termius::ACCOUNT))
-        });
-        cx.spawn(async move |this, cx| {
-            let import = read.await?;
-            let skipped = import.skipped;
-            let saved = this
-                .update(cx, |this, cx| {
-                    this.with_vault(cx, move |vault| import.save(vault))
-                })
-                .map_err(|_| Error::Locked)?;
-            Ok((saved.await?, skipped))
-        })
     }
 
     pub fn is_open(&self) -> bool {

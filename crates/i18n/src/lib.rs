@@ -76,6 +76,23 @@ macro_rules! messages {
 }
 
 messages! {
+    ImportOpenssh => "import-openssh",
+    ImportPutty => "import-putty",
+    ImportCsv => "import-csv",
+    ImportMissing => "import-missing",
+    ImportIo => "import-io",
+    ImportLarge => "import-large",
+    ImportEncoding => "import-encoding",
+    ImportAddress => "import-address",
+    FilePickerFailed => "file-picker-failed",
+    ImportedKeys => "imported-keys",
+    ImportedKnown => "imported-known",
+    ImportedProxies => "imported-proxies",
+    ImportedForwards => "imported-forwards",
+    SkippedKnown => "skipped-known",
+    SkippedProtocols => "skipped-protocols",
+    SkippedMatch => "skipped-match",
+    SkippedProxies => "skipped-proxies",
     NavCredentials => "nav-credentials",
     NavHosts => "nav-hosts",
     NavSnippets => "nav-snippets",
