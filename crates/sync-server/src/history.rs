@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use termirust_sync_protocol::{
     Action, Bundle, Chain, Context, Decoder, Hash, Id, MAX_HEADER, Pin, Roster, hash,
@@ -198,8 +196,11 @@ impl Relay {
         drop(lookup);
         let mut chain = resume(&tx, account, access.pin)?;
         let (author, digest, action) = if epoch {
+            let mut retired = tx.prepare("SELECT 1 FROM retired WHERE account=? AND value=?")?;
             let m = chain
-                .verify_manifest_at_head(upload.header)?
+                .verify_manifest_at_head(upload.header, |value| -> Result<bool> {
+                    Ok(retired.exists(params![account.bytes(), value])?)
+                })?
                 .ok_or(Error::Conflict)?;
             m.check_blob(upload.blob)?;
             (m.author(), m.digest(), Some(m.action()))
@@ -232,31 +233,12 @@ fn resume(db: &Connection, account: Id, pin: Pin) -> Result<Chain> {
             recovery = Some(bundle);
         }
     }
-    let mut retired_ids = BTreeSet::new();
-    let mut retired_keys = BTreeSet::new();
-    let mut retired = db.prepare("SELECT value FROM retired WHERE account=?")?;
-    let mut rows = retired.query([account.bytes()])?;
-    while let Some(row) = rows.next()? {
-        match row
-            .get_ref(0)?
-            .as_blob()
-            .map_err(|_| Error::Unavailable)?
-            .len()
-        {
-            16 => {
-                retired_ids.insert(Id::new(row.get(0)?)?);
-            }
-            32 => {
-                retired_keys.insert(row.get(0)?);
-            }
-            _ => return Err(Error::Unavailable),
-        }
-    }
     let roster = Roster {
         recovery: recovery.ok_or(Error::Unavailable)?,
         devices,
-        retired_ids,
-        retired_keys,
+        // The index is queried during manifest verification. Install collects only new retirements.
+        retired_ids: Default::default(),
+        retired_keys: Default::default(),
     };
     Chain::resume(context(db, account)?, pin, roster).map_err(|_| Error::Unavailable)
 }
@@ -331,7 +313,7 @@ fn append(
             )?;
         }
         if matches!(action, Action::Remove | Action::Recover) {
-            let mut insert = tx.prepare("INSERT OR IGNORE INTO retired VALUES(?,?)")?;
+            let mut insert = tx.prepare("INSERT INTO retired VALUES(?,?)")?;
             for id in &roster.retired_ids {
                 insert.execute(params![account.bytes(), id.bytes()])?;
             }
