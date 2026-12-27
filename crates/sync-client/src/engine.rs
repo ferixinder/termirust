@@ -91,13 +91,18 @@ impl Status {
                     false => format!("{name} ({short})"),
                 })
             };
+            let signins = SignIns::load(w)?;
+            let current = signins.current.as_ref();
+            let user = |device: Uuid| current.filter(|now| now.1 == device).map(|now| &now.0);
             let news = news(w)?.into_iter().map(|news| {
                 Ok(match news {
+                    News::Added(id) if let Some(user) = user(id) => News::SignIn(user.clone()),
                     News::Added(id) => News::Added(named(id)?),
                     News::Removed(id) => News::Removed(named(id)?),
+                    News::SignIn(id) => News::SignIn(named(id)?),
                 })
             });
-            let signins = SignIns::load(w)?;
+            let news = news.collect::<Result<_>>()?;
             let devices = account.devices();
             let signin = signins.current.map(|(name, id)| {
                 let device = inner(id)?;
@@ -111,7 +116,7 @@ impl Status {
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
                 devices,
-                news: news.collect::<Result<_>>()?,
+                news,
                 conflicts,
             }))
         })
@@ -222,6 +227,7 @@ impl<T: Transport> Engine<T> {
         self.run(|run| {
             run.resume_signin()?;
             run.sync()?;
+            run.name_signin()?;
             Ok(run.report())
         })
     }

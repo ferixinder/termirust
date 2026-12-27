@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{Change, Engine, Report, Run};
 use crate::account::{Account, SignInDraft, SignIns, StoredKeys, Wishes};
 use crate::join::NewDeviceKeys;
-use crate::merge::outer;
+use crate::merge::{inner, outer};
 use crate::remote::Transport;
 use crate::signin::{prove, strong};
 use crate::{Error, Result};
@@ -38,11 +38,6 @@ pub(super) fn doubtful(writer: &Writer<'_>, account: &Account) -> Result<BTreeSe
 }
 
 impl<T: Transport> Engine<T> {
-    /// Asks the server for the user name and the sign-in device, for [`super::Status`].
-    pub fn ask_signin(&mut self) -> Result<()> {
-        self.run(|run| run.ask_signin().map(|_| ()))
-    }
-
     /// From now on a new computer gets everything with this user name and password, and not
     /// with the ones before. Can be repeated after any failure. Takes a few seconds.
     pub fn set_password(&mut self, name: &str, password: &str) -> Result<Report> {
@@ -94,6 +89,23 @@ impl Run<'_> {
             signins.save(w)
         })?;
         Ok(current)
+    }
+
+    /// Asks what a new device without a name is, for [`super::Status`].
+    pub(super) fn name_signin(&mut self) -> Result<()> {
+        let current = self.write(|w| Ok(SignIns::load(w)?.current))?;
+        let current = current.map(|(_, id)| id);
+        // Only one device at a time can be the current one.
+        let mut unknown: Vec<Uuid> = nameless(&self.account).collect();
+        unknown.retain(|id| Some(*id) != current);
+        if !unknown.is_empty() && !current.is_some_and(|id| self.lists_outer(id)) {
+            self.ask_signin()?;
+        }
+        Ok(())
+    }
+
+    fn lists_outer(&self, id: Uuid) -> bool {
+        inner(id).is_ok_and(|id| self.lists(id))
     }
 
     fn lists(&self, id: Id) -> bool {

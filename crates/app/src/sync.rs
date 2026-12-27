@@ -81,7 +81,7 @@ enum Event {
     Found(Option<Found>),
     Finished {
         result: Result<Report>,
-        status: Result<Option<Status>>,
+        status: Box<Result<Option<Status>>>,
         /// Whether the vault may have other content now, also when the rest failed.
         changed: bool,
         is_command: bool,
@@ -178,6 +178,13 @@ pub fn error_text(err: &Error, cx: &App) -> SharedString {
         Error::Paused => Msg::SyncErrorPaused,
         Error::TooOften => Msg::SyncErrorTooOften,
         Error::Changed => Msg::SyncErrorChanged,
+        Error::BadAddress => Msg::SyncErrorAddress,
+        Error::BadName => Msg::SyncErrorName,
+        Error::WeakPassword => Msg::SyncErrorWeak,
+        Error::WrongPassword => Msg::SyncErrorPassword,
+        Error::NameTaken => Msg::SyncErrorTaken,
+        Error::NoRoom => Msg::SyncErrorRoom,
+        Error::OldServer => Msg::SyncErrorOldServer,
         Error::Off | Error::Protocol(_) => Msg::SyncErrorAnswer,
     };
     t(msg, cx)
@@ -322,7 +329,7 @@ impl Sync {
                     self.busy = false;
                     self.pairing = None;
                 }
-                match status {
+                match *status {
                     Ok(status) => {
                         if status.is_some() {
                             self.found = None;
@@ -442,6 +449,7 @@ pub fn news_text(news: &News, cx: &App) -> SharedString {
     let (msg, name) = match news {
         News::Added(name) => (Msg::SyncDeviceAdded, name),
         News::Removed(name) => (Msg::SyncDeviceRemoved, name),
+        News::SignIn(name) => (Msg::SyncPasswordAdded, name),
     };
     i18n(cx).text_with(msg, "name", name.clone()).into()
 }
@@ -660,7 +668,7 @@ fn work(
         );
         let finished = Event::Finished {
             result,
-            status: Status::read(vault),
+            status: Box::new(Status::read(vault)),
             changed: engine.take_changed() || is_other,
             is_command,
         };

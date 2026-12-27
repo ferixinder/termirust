@@ -77,6 +77,9 @@ pub(crate) fn name(state: &State, id: Id) -> String {
 pub enum News<T = String> {
     Added(T),
     Removed(T),
+    /// A password was set, with this user name. Never stored: the server tells which device
+    /// that is.
+    SignIn(T),
 }
 
 pub(crate) struct Account {

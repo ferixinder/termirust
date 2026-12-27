@@ -36,7 +36,6 @@ impl Synced {
     /// Whether the relay lists nothing but these computers and one sign-in device.
     fn is_tidy(&mut self, computers: usize) -> bool {
         self.sync();
-        self.engine.ask_signin().expect("asked");
         let status = self.status();
         let is_done = !status.is_signin_unfinished && !status.is_removing;
         is_done && status.devices.len() == computers + 1 && self.computers() == computers
@@ -60,7 +59,10 @@ fn a_password_brings_everything_to_a_new_computer() {
     assert_eq!(signin.name, "ferit");
     assert!(a.is_tidy(1));
 
-    let mut b = server.device();
+    let mut b = add_device(&server, &mut a);
+    a.engine.remove(vec![b.account().device]).expect("removed");
+    assert!(a.is_tidy(1));
+    b = server.device();
     b.vault.put(&host("from b"));
     assert!(is_wrong(b.sign_in(SECOND)));
     b.sign_in(FIRST).expect("signed in");
