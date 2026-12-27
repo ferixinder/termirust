@@ -28,6 +28,9 @@ pub struct Links {
     /// Secrets that stay here because they were kept out when another device turned syncing
     /// of secrets on. They go out once the user changes them.
     withheld: BTreeMap<Uuid, Hash>,
+    /// The same for records in a conflict, once the account has another secret for them. The
+    /// user sees both then, but a restored or second record must not bring ours along.
+    set_aside: BTreeMap<Uuid, Hash>,
 }
 
 /// A record that changed on both sides. `None` stands for a deletion.
@@ -148,13 +151,21 @@ impl<'a> View<'a> {
             self.links.ids.remove(&local);
         }
         self.links.withheld.remove(&outer(id));
+        self.links.set_aside.remove(&outer(id));
         self.links.conflicts.remove(&outer(id));
+    }
+
+    /// The secret of a record that the user has not agreed to send.
+    fn kept_out(&self, id: Id) -> Option<Hash> {
+        let id = outer(id);
+        let secrets = self.links.withheld.get(&id);
+        secrets.or(self.links.set_aside.get(&id)).copied()
     }
 
     /// Continues a record under a new id. A secret that was kept out stays out.
     fn renew(&mut self, id: Id) -> Result<()> {
         let local = self.names.get(&id).copied();
-        let withheld = self.links.withheld.get(&outer(id)).copied();
+        let withheld = self.kept_out(id);
         self.unlink(id);
         if let (Some(local), Some(secrets)) = (local, withheld) {
             self.withhold(local, secrets)?;
@@ -284,6 +295,7 @@ impl Links {
         let was_on = old.secrets() && preference != Preference::Flipped;
         if !new.secrets() {
             view.links.withheld.clear();
+            view.links.set_aside.clear();
         } else if !was_on && preference != Preference::Chosen {
             for id in view.names.keys().copied().collect::<Vec<_>>() {
                 let mine = view.local(id).and_then(Local::secrets);
@@ -291,9 +303,13 @@ impl Links {
                 // anything but the secret say nothing about that.
                 let is_new = old.secrets() && mine != value(old, id).and_then(secrets);
                 // Where the account has one, leaving ours out would delete it there.
-                let is_there = value(new, id).and_then(secrets).is_some();
-                if let Some(secrets) = mine.filter(|_| !is_new && !is_there) {
-                    view.links.withheld.insert(outer(id), secrets);
+                let theirs = value(new, id).and_then(secrets);
+                if let Some(secrets) = mine.filter(|_| !is_new && mine != theirs) {
+                    let kept = match theirs {
+                        Some(_) => &mut view.links.set_aside,
+                        None => &mut view.links.withheld,
+                    };
+                    kept.insert(outer(id), secrets);
                 }
             }
         }
@@ -360,9 +376,11 @@ impl Links {
                 || !had_secret
                 || view.links.withheld.contains_key(&outer(id));
             let costs_secret = view.costs_secret(id, value(old, id), theirs, keep);
-            // With a secret from elsewhere there is nothing left to keep to ourselves.
-            if theirs.is_some_and(|value| value.clone().hide()) {
-                view.links.withheld.remove(&outer(id));
+            // With a secret from elsewhere the user has to see that ours is another one.
+            if theirs.is_some_and(|value| value.clone().hide())
+                && let Some(secrets) = view.links.withheld.remove(&outer(id))
+            {
+                view.links.set_aside.insert(outer(id), secrets);
             }
             if mine.as_ref() == theirs {
                 view.links.conflicts.remove(&outer(id));
@@ -395,6 +413,10 @@ impl Links {
         for (id, row, keep, _) in accepted {
             view.accept(writer, id, row.kind(), row.value(), keep)?;
         }
+        let links = &mut *view.links;
+        links
+            .set_aside
+            .retain(|id, _| links.conflicts.contains_key(id));
         view.repair(writer)
     }
 
@@ -460,6 +482,8 @@ impl Links {
             if is_deleted {
                 view.renew(id)?;
             }
+            // This is what the user wants to send, whatever it contains.
+            view.links.set_aside.remove(&outer(id));
             return view.repair(writer);
         }
         if is_deleted && let Some(gone) = view.names.get(&id).copied() {
@@ -475,11 +499,12 @@ impl Links {
         {
             let copy = mine.copy();
             copy.put(writer)?;
-            let withheld = view.links.withheld.get(&outer(id)).copied();
+            let withheld = view.kept_out(id);
             if let Some(secrets) = withheld.filter(|old| copy.secrets() == Some(*old)) {
                 view.withhold(copy.id(), secrets)?;
             }
         }
+        view.links.set_aside.remove(&outer(id));
         view.accept(writer, id, row.kind(), row.value(), !state.secrets())?;
         view.repair(writer)
     }

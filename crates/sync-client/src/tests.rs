@@ -535,6 +535,51 @@ fn a_restored_record_keeps_its_excluded_password_out() {
 }
 
 #[test]
+fn an_excluded_password_stays_out_of_what_a_conflict_adds() {
+    // With and without a deletion after the other password.
+    for (is_deleted, choice) in [
+        (false, Choice::Both),
+        (true, Choice::Both),
+        (true, Choice::Mine),
+    ] {
+        let (mut account, mut a, mut b) = pair(false);
+        a.put(&identity("excluded"));
+        a.sync(&mut account);
+        b.sync(&mut account);
+        account.set_secrets(true);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        let mut theirs = b.one::<Identity>();
+        theirs.password = Some(Secret::new("of b"));
+        b.put(&theirs);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        assert_eq!(a.open_conflicts(&account).len(), 1);
+        if is_deleted {
+            b.vault
+                .delete::<Identity>(theirs.id.uuid())
+                .expect("deleted");
+            b.sync(&mut account);
+            a.sync(&mut account);
+        }
+        a.resolve(&account, choice);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        let passwords = |device: &Device| {
+            let all = device.all::<Identity>().into_iter();
+            let shown = all.map(|i| i.password.map(|p| p.expose().to_owned()));
+            let mut shown: Vec<_> = shown.collect();
+            shown.sort();
+            shown
+        };
+        let mut expected = vec![None];
+        expected.extend((!is_deleted).then(|| Some("of b".to_owned())));
+        assert_eq!(passwords(&b), expected);
+        assert!(passwords(&a).contains(&Some("excluded".to_owned())));
+    }
+}
+
+#[test]
 fn edits_elsewhere_do_not_cost_a_secret_that_is_only_here() {
     let (mut account, mut a, mut b) = pair(false);
     let key = SshKey {

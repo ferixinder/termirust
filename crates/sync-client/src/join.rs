@@ -225,11 +225,11 @@ fn open(
     remote: &mut Remote<'_>,
     keys: &Keys,
     genesis: Hash,
-    newest: Pin,
+    seen: &[Pin],
 ) -> Result<(Chain, Taken)> {
     let target = remote.patient_head(keys)?;
     let start = Chain::new(remote.context);
-    let walk = Walk::new(remote, keys, &start, target, newest, Some(genesis))?;
+    let walk = Walk::new(remote, keys, &start, target, seen, Some(genesis))?;
     let end = walk.end.clone();
     let known = Known {
         pin: start.pin(),
@@ -243,7 +243,7 @@ fn open(
 
 /// Starts using an account that already lists `device`.
 fn enter(remote: &mut Remote<'_>, device: NewDeviceKeys, genesis: Hash, newest: Pin) -> Result<()> {
-    let (end, taken) = open(remote, &device.keys()?, genesis, newest)?;
+    let (end, taken) = open(remote, &device.keys()?, genesis, &[newest])?;
     let (Some(chain), Some(key)) = (taken.chain, taken.key) else {
         return Err(Content::Unusable.into());
     };
@@ -346,19 +346,12 @@ impl Recovery {
         let mut remote = Self::connect(&code, vault, transport)?;
         let known = vault.try_write(Account::load)?;
         let known = known.filter(|account| account.context() == code.context);
-        let genesis = Pin {
-            epoch: 1,
-            manifest: code.genesis,
-            sequence: 0,
-            head: code.genesis,
-        };
         let rescue = vault.try_write(Rescue::load)?;
         let rescue = rescue.filter(|rescue| rescue.genesis == code.genesis);
         let known = known.map(|account| account.newest);
-        let known = known.into_iter().chain(rescue.map(|rescue| rescue.seen));
-        let newest = known.max_by_key(|pin| (pin.epoch, pin.sequence));
-        let newest = newest.unwrap_or(genesis);
-        let (end, taken) = open(&mut remote, &keys, code.genesis, newest)?;
+        let seen = known.into_iter().chain(rescue.map(|rescue| rescue.seen));
+        let seen: Vec<Pin> = seen.collect();
+        let (end, taken) = open(&mut remote, &keys, code.genesis, &seen)?;
         if let Some(err) = taken.stopped {
             return Err(err);
         }

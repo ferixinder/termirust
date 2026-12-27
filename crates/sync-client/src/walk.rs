@@ -80,14 +80,14 @@ pub(crate) struct Found {
 }
 
 impl Walk {
-    /// The way has to lead through `newest`. When it starts at the very beginning, `genesis`
+    /// The way has to lead through all of `seen`. When it starts at the very beginning, `genesis`
     /// is the first object.
     pub fn new(
         remote: &mut Remote<'_>,
         keys: &Keys,
         from: &Chain,
         target: Pin,
-        newest: Pin,
+        seen: &[Pin],
         genesis: Option<Hash>,
     ) -> Result<Self> {
         let mut walk = Self {
@@ -100,7 +100,8 @@ impl Walk {
             is_open: genesis.is_some(),
         };
         let mut size = 0;
-        let mut has_newest = newest == from.pin();
+        let mut missing = seen.to_vec();
+        missing.retain(|seen| *seen != from.pin());
         while walk.end.pin() != target {
             let pin = walk.end.pin();
             // There is no way back from beyond the target.
@@ -140,10 +141,10 @@ impl Walk {
                 if genesis.is_some_and(|genesis| genesis != first) {
                     return Err(Error::Rollback);
                 }
-                has_newest |= pin == newest;
+                missing.retain(|seen| *seen != pin);
             }
         }
-        has_newest.then_some(walk).ok_or(Error::Rollback)
+        missing.is_empty().then_some(walk).ok_or(Error::Rollback)
     }
 
     /// Fetches and applies the content. Stops at the first that is not valid.

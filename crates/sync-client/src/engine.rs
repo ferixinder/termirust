@@ -379,7 +379,7 @@ impl Run<'_> {
 
     fn walk(&mut self, target: Pin) -> Result<Walk> {
         let (chain, newest) = (&self.account.chain, self.account.newest);
-        Walk::new(&mut self.remote, &self.keys, chain, target, newest, None)
+        Walk::new(&mut self.remote, &self.keys, chain, target, &[newest], None)
     }
 
     fn pull(&mut self) -> Result<()> {
