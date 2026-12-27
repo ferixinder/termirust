@@ -19,6 +19,11 @@ pub struct Settings {
     /// Opens the menu with a right click. Otherwise it copies the selection or pastes.
     #[serde(deserialize_with = "or_default")]
     pub right_click_menu: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub disable_update_check: bool,
+    /// The newest version the user was told about.
+    #[serde(deserialize_with = "or_default")]
+    pub announced_version: Option<String>,
     /// A language tag. `None` follows the system.
     #[serde(deserialize_with = "or_default")]
     pub language: Option<String>,

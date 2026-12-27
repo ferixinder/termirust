@@ -36,6 +36,7 @@ mod tests;
 mod theme;
 mod tunnels;
 mod unlock;
+mod updates;
 mod workspace;
 
 use std::sync::Arc;
@@ -71,6 +72,7 @@ fn main() {
             store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
             tunnels::init(cx);
             shortcuts::init(cx);
+            updates::init(Arc::new(updates::github), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
