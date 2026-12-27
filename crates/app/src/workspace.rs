@@ -33,6 +33,7 @@ use crate::terminal_view::Typed;
 use crate::theme;
 use crate::tunnels::tunnels;
 use crate::unlock::Unlock;
+use crate::updates::{announce, updates};
 
 actions!(
     workspace,
@@ -131,7 +132,7 @@ pub struct Workspace {
     unlock: Option<Entity<Unlock>>,
     importing: bool,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Workspace {
@@ -143,6 +144,9 @@ impl Workspace {
             window.observe_window_appearance(|_, cx| theme::apply(cx)),
             cx.observe_in(&store(cx), window, |this, _, window, cx| {
                 this.on_store(window, cx);
+            }),
+            cx.observe_in(&updates(cx), window, |_, _, window, cx| {
+                announce(window, cx);
             }),
             cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
                 this.on_explorer(event, window, cx);

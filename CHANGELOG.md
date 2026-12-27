@@ -17,6 +17,7 @@ follow [Semantic Versioning](https://semver.org/).
 - A right click in the terminal copies the selection or pastes. Shift and a right click, or a
   setting, open a menu instead.
 - An icon for the Windows program.
+- A daily check for new versions on GitHub, which can be turned off.
 
 ## [0.1.0] - 2026-12-27
 

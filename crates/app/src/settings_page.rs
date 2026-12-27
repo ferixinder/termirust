@@ -15,6 +15,7 @@ use crate::i18n::{i18n, set_locale, t};
 use crate::imports::Source;
 use crate::store::{State, data, store};
 use crate::theme::{self, ThemeChoice};
+use crate::updates::{Status, updates};
 
 pub enum SettingsEvent {
     Import(Source),
@@ -32,6 +33,7 @@ pub struct SettingsPage {
     error: Option<SharedString>,
     done: Option<Msg>,
     _store: Subscription,
+    _updates: Subscription,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -51,6 +53,7 @@ impl SettingsPage {
                 this.has_password = store.read(cx).data.has_password;
                 cx.notify();
             }),
+            _updates: cx.observe(&updates(cx), |_, _, cx| cx.notify()),
         }
     }
 
@@ -170,6 +173,60 @@ impl SettingsPage {
             .child(h_flex().flex_wrap().gap_2().children(toggles).child(clear))
     }
 
+    fn render_updates(&self, cx: &mut Context<Self>) -> Div {
+        let disabled = crate::settings::settings(cx).disable_update_check;
+        let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
+            Button::new(("update-check", usize::from(off)))
+                .outline()
+                .label(t(label, cx))
+                .selected(disabled == off)
+                .on_click(move |_, _, cx| {
+                    crate::settings::update(cx, |s| s.disable_update_check = off);
+                    cx.refresh_windows();
+                })
+        });
+        let status = updates(cx).read(cx).status;
+        let check = Button::new("check-updates")
+            .ghost()
+            .label(t(Msg::UpdateCheck, cx))
+            .loading(status == Status::Checking)
+            .on_click(|_, _, cx| updates(cx).update(cx, |updates, cx| updates.check(cx)));
+        let open = match status {
+            Status::Available(version) => Some(
+                Button::new("open-update")
+                    .primary()
+                    .label(t(Msg::UpdateOpen, cx))
+                    .on_click(move |_, _, cx| cx.open_url(&version.page())),
+            ),
+            _ => None,
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let mut text = i18n(cx).text_with(Msg::UpdateInstalled, "version", version);
+        let result = match status {
+            Status::Unknown | Status::Checking => None,
+            Status::Current => Some(t(Msg::UpdateNone, cx)),
+            Status::Failed => Some(t(Msg::UpdateFailed, cx)),
+            Status::Available(version) => Some(
+                i18n(cx)
+                    .text_with(Msg::UpdateAvailable, "version", version.to_string())
+                    .into(),
+            ),
+        };
+        if let Some(result) = result {
+            text = format!("{text} · {result}");
+        }
+        section(Msg::Updates, Some(Msg::UpdatesHint), cx)
+            .child(div().text_sm().child(text))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(toggles)
+                    .child(check)
+                    .children(open),
+            )
+    }
+
     fn render_security(&self, cx: &mut Context<Self>) -> Div {
         let set = if self.has_password {
             Msg::PasswordChange
@@ -280,6 +337,7 @@ impl Render for SettingsPage {
                 .into_any_element(),
         ];
         content.push(self.render_right_click(cx).into_any_element());
+        content.push(self.render_updates(cx).into_any_element());
         if matches!(store(cx).read(cx).state, State::Open(_)) {
             content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());

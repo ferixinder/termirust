@@ -14,6 +14,7 @@ async-channel.workspace = true
 futures-lite.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 termirust-complete.workspace = true
@@ -25,6 +26,11 @@ termirust-mosh.workspace = true
 termirust-ssh.workspace = true
 termirust-terminal.workspace = true
 termirust-vault.workspace = true
+ureq = { version = "3", default-features = false, features = [
+    "platform-verifier",
+    "rustls-no-provider",
+    "win-system-proxy",
+] }
 zeroize.workspace = true
 
 [build-dependencies]

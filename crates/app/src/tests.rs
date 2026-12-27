@@ -5,6 +5,7 @@ mod server;
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::{Echo, Server};
 use crate::workspace::Workspace;
-use crate::{i18n, settings, shortcuts, store, theme, tunnels, workspace};
+use crate::{i18n, settings, shortcuts, store, theme, tunnels, updates, workspace};
 
 #[derive(Default)]
 struct MemoryKeys(Mutex<HashMap<String, Vec<u8>>>);
@@ -57,6 +58,10 @@ struct Window {
 
 fn open(cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
+    open_in(dir, Arc::new(|| anyhow::bail!("offline")), cx)
+}
+
+fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
     let path = dir.path().to_owned();
     let created = Arc::new(Mutex::new(None));
     let slot = created.clone();
@@ -68,6 +73,7 @@ fn open(cx: &mut TestAppContext) -> Window {
         store::init(Arc::new(MemoryKeys::default()), cx);
         tunnels::init(cx);
         shortcuts::init(cx);
+        updates::init(newest, cx);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));
             *slot.lock().expect("lock") = Some(workspace.clone());
@@ -850,6 +856,66 @@ fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(server.typed(), "hellohello");
+}
+
+fn release(version: &'static str, asked: &Arc<AtomicUsize>) -> updates::Fetch {
+    let asked = asked.clone();
+    Arc::new(move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(format!(r#"{{"tag_name": "{version}"}}"#))
+    })
+}
+
+#[gpui_kit::test]
+fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let window = open_in(dir, release("v999.0.1", &asked), cx);
+    // The notice slides in.
+    let mut last = None;
+    window.wait("notice at rest", cx, |cx| {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let mut place = None;
+        window.act(cx, |window, _| {
+            let button = window.try_find("open-release").filter(|e| e.visible());
+            place = button.map(|e| e.bounds());
+        });
+        place.is_some() && std::mem::replace(&mut last, place) == place
+    });
+    window.click("open-release", cx);
+    let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
+    window.wait("closed notice", cx, |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        !window.shows("open-release", cx)
+    });
+
+    // It is found again the next day.
+    cx.executor()
+        .advance_clock(Duration::from_secs(25 * 60 * 60));
+    window.wait("daily check", cx, |cx| {
+        let status = cx.read(|cx| updates::updates(cx).read(cx).status);
+        asked.load(Ordering::SeqCst) == 2 && status != updates::Status::Checking
+    });
+    assert!(!window.shows("open-release", cx));
+}
+
+#[gpui_kit::test]
+fn nobody_is_asked_when_the_check_is_off(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let off = r#"{"disable_update_check": true}"#;
+    std::fs::write(dir.path().join("settings.json"), off).expect("settings");
+    let window = open_in(dir, release("v999.0.1", &asked), cx);
+    cx.executor()
+        .advance_clock(Duration::from_secs(25 * 60 * 60));
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(!window.shows("open-release", cx));
 }
 
 #[gpui_kit::test]
