@@ -3,35 +3,24 @@ use std::{
     io::{Read as _, Write as _},
     net::{TcpListener, TcpStream},
     path::Path,
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::Arc,
     time::Duration,
 };
 
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{CryptoProvider, ring, verify_tls13_signature},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-    server::ParsedCertificate,
+    ClientConfig, ClientConnection, StreamOwned,
+    pki_types::ServerName,
     version::{TLS12, TLS13},
 };
 use tempfile::TempDir;
-use termirust_sync_protocol::{EndpointChange, Hash, SetupCode, hash};
+use termirust_sync_protocol::{EndpointChange, Hash, SetupCode};
+use termirust_sync_server::{settings::Settings, tls};
 
 struct Admin {
     dir: TempDir,
     port: u16,
     vars: Vec<(&'static str, String)>,
-}
-
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 impl Admin {
@@ -79,86 +68,63 @@ impl Admin {
         String::from_utf8(output.stderr).expect("text")
     }
 
-    fn serve(&self) -> Running {
-        let mut command = self.command(&["serve"]);
-        let running = Running(command.stdout(Stdio::null()).spawn().expect("started"));
-        for _ in 0..200 {
-            if self.run(&["health"]).status.success() {
-                return running;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the server does not answer");
+    fn serve(&self) -> tokio::runtime::Runtime {
+        self.ok(&["endpoint"]);
+        let settings = Settings::parse("", |key| {
+            self.vars
+                .iter()
+                .find(|(name, _)| *name == format!("TERMIRUST_SYNC_{key}"))
+                .map(|(_, v)| v.clone())
+        })
+        .expect("settings");
+        let (_, certificate) = tls::prepare(&settings, tls::UseKey::Existing).expect("TLS");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind(settings.listen))
+            .expect("bind");
+        runtime.spawn(async move {
+            tls::run(&settings, listener, certificate)
+                .await
+                .expect("serve")
+        });
+        self.ok(&["health"]);
+        runtime
     }
 
-    /// The status line and the hash of the public key that the server showed.
-    fn get(&self, tls13: bool) -> Result<(String, Hash), std::io::Error> {
-        let seen = Arc::new(Seen::default());
+    fn connect(
+        &self,
+        tls13: bool,
+        pin: Hash,
+        host: &str,
+    ) -> std::io::Result<StreamOwned<ClientConnection, TcpStream>> {
         let versions = if tls13 { &[&TLS13] } else { &[&TLS12] };
-        let config = ClientConfig::builder_with_provider(provider())
+        let config = ClientConfig::builder_with_provider(Arc::new(tls::provider()))
             .with_protocol_versions(versions)
             .expect("versions")
             .dangerous()
-            .with_custom_certificate_verifier(seen.clone())
+            .with_custom_certificate_verifier(Arc::new(tls::LocalPin::Single(pin)))
             .with_no_client_auth();
-        let name = ServerName::try_from("localhost").expect("name");
-        let client = ClientConnection::new(Arc::new(config), name).expect("client");
-        let tcp = TcpStream::connect(("127.0.0.1", self.port))?;
-        tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut stream = StreamOwned::new(client, tcp);
-        stream.write_all(b"GET /v1/none HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+        let name = ServerName::try_from(host.to_owned()).expect("name");
+        let mut client = ClientConnection::new(Arc::new(config), name).expect("client");
+        let mut tcp = TcpStream::connect(("127.0.0.1", self.port))?;
+        tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+        client.complete_io(&mut tcp)?;
+        Ok(StreamOwned::new(client, tcp))
+    }
+
+    fn get(&self, pin: Hash, host: &str) {
+        let mut stream = self.connect(true, pin, host).expect("verified");
+        stream
+            .write_all(b"GET /v1/none HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("send");
         let mut answer = [0; 12];
-        stream.read_exact(&mut answer)?;
-        let key = seen.0.lock().expect("lock").expect("a certificate");
-        Ok((String::from_utf8_lossy(&answer).into_owned(), key))
-    }
-}
-
-#[expect(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(ring::default_provider())
-}
-
-#[derive(Debug, Default)]
-struct Seen(std::sync::Mutex<Option<Hash>>);
-
-impl ServerCertVerifier for Seen {
-    fn verify_server_cert(
-        &self,
-        certificate: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        name: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let parsed = ParsedCertificate::try_from(certificate)?;
-        rustls::client::verify_server_name(&parsed, name)?;
-        *self.0.lock().expect("lock") = Some(hash(&parsed.subject_public_key_info()));
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        certificate: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let schemes = provider().signature_verification_algorithms;
-        verify_tls13_signature(message, certificate, signature, &schemes)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        let schemes = provider().signature_verification_algorithms;
-        schemes.supported_schemes()
+        stream.read_exact(&mut answer).expect("answer");
+        assert_eq!(&answer, b"HTTP/1.1 404");
     }
 }
 
@@ -176,31 +142,35 @@ fn a_server_without_a_domain_keeps_its_key() {
     admin.fails(&["health"]);
 
     let running = admin.serve();
-    let (status, key) = admin.get(true).expect("answered");
-    assert_eq!(status, "HTTP/1.1 404");
-    assert!(pin == termirust_sync_protocol::Endpoint::new(pin.origin(), key).expect("endpoint"));
-    assert!(admin.get(false).is_err());
+    let key = pin.fingerprint;
+    admin.get(key, "localhost");
+    assert!(admin.connect(true, [0; 32], "localhost").is_err());
+    let error = admin
+        .connect(false, key, "localhost")
+        .expect_err("TLS 1.2 was accepted");
+    assert!(error.to_string().contains("ProtocolVersion"), "{error}");
     // Nobody who only says hello keeps others out.
     let _idle: Vec<_> = (0..4)
         .map(|_| TcpStream::connect(("127.0.0.1", admin.port)).expect("connected"))
         .collect();
-    admin.get(true).expect("answered");
+    admin.get(key, "localhost");
     // Works next to the running server.
     admin.ok(&["enroll"]);
     assert_eq!(admin.ok(&["accounts"]), "");
     drop(running);
 
     // A new address needs consent, because the devices have to hear of it.
-    admin.set("TERMIRUST_SYNC_ORIGIN", "https://localhost");
-    for args in [&["serve"][..], &["enroll"], &["endpoint"]] {
+    admin.set("TERMIRUST_SYNC_ORIGIN", "https://127.0.0.1");
+    for args in [&["serve"][..], &[], &["enroll"], &["endpoint"]] {
         assert!(admin.fails(args).contains("endpoint --apply"), "{args:?}");
     }
     let new = change(&admin.ok(&["endpoint", "--apply"]));
     assert_eq!(new.instance, code.instance);
-    assert_eq!(new.endpoint.origin(), "https://localhost");
+    assert_eq!(new.endpoint.origin(), "https://127.0.0.1");
     assert_eq!(change(&admin.ok(&["endpoint"])).endpoint, new.endpoint);
     let _running = admin.serve();
-    assert_eq!(admin.get(true).expect("answered").1, key);
+    admin.get(key, "127.0.0.1");
+    assert!(admin.connect(true, key, "localhost").is_err());
 }
 
 #[test]
@@ -285,7 +255,7 @@ fn a_key_is_only_replaced_on_request() {
     assert!(new != old && new.origin() == old.origin());
     assert_eq!(change(&admin.ok(&["endpoint"])).endpoint, new);
     let _running = admin.serve();
-    assert_eq!(admin.get(true).expect("answered").1, new.fingerprint);
+    admin.get(new.fingerprint, "localhost");
 }
 
 #[test]
@@ -301,7 +271,6 @@ fn accounts_are_named_exactly() {
         &["enable", "+123456789abcdef0123456789abcdef"],
         &["disable", "all"],
         &["restart"],
-        &[],
     ] {
         admin.fails(args);
     }
@@ -332,7 +301,7 @@ fn certificate_files_have_to_fit() {
     let public = termirust_sync_protocol::Endpoint::new(endpoint.origin(), expected);
     assert!(endpoint == public.expect("endpoint"));
     let _running = admin.serve();
-    assert_eq!(admin.get(true).expect("answered").0, "HTTP/1.1 404");
+    admin.ok(&["health"]);
 }
 
 #[test]
@@ -350,7 +319,7 @@ fn only_the_proxy_gets_in_without_tls() {
     };
     admin.set("TERMIRUST_SYNC_TRUSTED_PROXIES", "192.0.2.1");
     let running = admin.serve();
-    assert_eq!(ask(admin.port), "");
+    assert!(ask(admin.port).starts_with("HTTP/1.1 403"));
     drop(running);
     admin.set("TERMIRUST_SYNC_TRUSTED_PROXIES", "127.0.0.1");
     let _running = admin.serve();

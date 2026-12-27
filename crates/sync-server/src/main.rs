@@ -1,31 +1,29 @@
 //! The sync server as a program: one process, one data directory.
-mod settings;
-mod tls;
+mod health;
 
 use std::{
     fs::File,
     io::Write as _,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use termirust_sync_protocol::{Endpoint, Id};
-use termirust_sync_server::{Relay, http};
+use termirust_sync_server::Relay;
 use tokio::net::TcpListener;
 
-use crate::{
+use termirust_sync_server::{
     settings::{Settings, Tls},
-    tls::{Certificate, Door, UseKey},
+    tls::{self, Certificate, UseKey},
 };
 
 const HELP: &str = "\
 The sync server of termirust.
 
-Usage: termirust-sync [--config FILE] COMMAND
+Usage: termirust-sync [--config FILE] [COMMAND]
 
-  serve              Answer the devices until it is stopped
+  serve              Answer the devices until stopped (default)
   enroll             Print a setup code for one new account. It works for 15 minutes
   accounts           List the accounts
   disable ACCOUNT    Lock an account out and keep its data
@@ -38,11 +36,24 @@ Usage: termirust-sync [--config FILE] COMMAND
   backup DIRECTORY   Write a copy into a new directory. Works while the server runs
   backup DIRECTORY --replace
                      The same, in place of an older copy
-  health             Succeed if the server accepts connections
+  health             Check for an HTTP response on the listener
 
 Every setting can also come from the environment, such as TERMIRUST_SYNC_ORIGIN.";
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match command() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn command() -> Result<()> {
+    tls::provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("cannot install the TLS provider"))?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut args: Vec<_> = args.iter().map(String::as_str).collect();
     let mut file = None;
@@ -59,12 +70,11 @@ fn main() -> Result<()> {
             println!("termirust-sync {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        [] => bail!("no command\n\n{HELP}"),
         _ => (),
     }
     let settings = Settings::load(file)?;
     match args[..] {
-        ["serve"] => serve(&settings),
+        [] | ["serve"] => serve(&settings),
         ["enroll"] => {
             let mut relay = open(&settings)?.relay;
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -94,8 +104,8 @@ fn main() -> Result<()> {
         ["delete", _] => bail!("add --yes to delete the account and its data for good"),
         ["backup", directory] => backup(&settings, Path::new(directory), false),
         ["backup", directory, "--replace"] => backup(&settings, Path::new(directory), true),
-        ["health"] => health(settings.listen),
-        _ => bail!("unknown command\n\n{HELP}"),
+        ["health"] => health::check(&settings),
+        _ => bail!("unknown command or arguments, see termirust-sync --help"),
     }
 }
 
@@ -129,13 +139,13 @@ fn database(settings: &Settings) -> PathBuf {
 
 fn reopen(settings: &Settings) -> Result<Relay> {
     let path = database(settings);
-    Relay::reopen(&path).with_context(|| format!("cannot open {}", path.display()))
+    Relay::reopen(&path).context("cannot open the relay database")
 }
 
 /// Only one command at a time creates, changes or copies the key and the database.
 fn lock(settings: &Settings) -> Result<File> {
     let path = settings.data.join("lock");
-    let at = || format!("cannot lock {}", path.display());
+    let at = || "cannot lock the data directory";
     let file = File::create(&path).with_context(at)?;
     file.lock().with_context(at)?;
     Ok(file)
@@ -156,11 +166,7 @@ fn create(settings: &Settings, new_key: bool) -> Result<Opened> {
     private_directory()
         .recursive(true)
         .create(data)
-        .with_context(|| format!("cannot create {}", data.display()))?;
-    #[cfg(unix)]
-    if std::os::unix::fs::PermissionsExt::mode(&data.metadata()?.permissions()) & 0o077 != 0 {
-        eprintln!("Other users can read {}. Better: chmod 700", data.display());
-    }
+        .context("cannot create the data directory")?;
     let lock = lock(settings)?;
     let path = database(settings);
     // A first start that was interrupted leaves an empty database behind.
@@ -177,8 +183,7 @@ fn create(settings: &Settings, new_key: bool) -> Result<Opened> {
         UseKey::CreateMissing
     };
     let (endpoint, certificate) = tls::prepare(settings, use_key)?;
-    let relay = Relay::open(&path, endpoint.clone())
-        .with_context(|| format!("cannot open {}", path.display()))?;
+    let relay = Relay::open(&path, endpoint.clone()).context("cannot open the relay database")?;
     Ok(Opened {
         relay,
         endpoint,
@@ -202,7 +207,7 @@ fn change_endpoint(settings: &Settings, new_key: bool) -> Result<()> {
     let mut opened = create(settings, new_key)?;
     let mut config = opened.relay.config()?;
     if config.endpoint == opened.endpoint {
-        eprintln!("Nothing changed: this is still {}", settings.origin);
+        eprintln!("The endpoint is unchanged.");
     } else {
         config = opened.relay.change_endpoint(opened.endpoint)?;
         eprintln!("Restart the server, then enter this code on every device.");
@@ -219,9 +224,14 @@ fn serve(settings: &Settings) -> Result<()> {
         let listener = TcpListener::bind(settings.listen)
             .await
             .with_context(|| format!("cannot listen on {}", settings.listen))?;
-        println!("Listening on {} for {}", settings.listen, settings.origin);
+        let mode = match settings.tls {
+            Tls::Proxy { .. } => "proxy",
+            Tls::SelfSigned => "self-signed",
+            Tls::Files { .. } => "files",
+        };
+        println!("Listening on {} ({mode})", listener.local_addr()?);
         tokio::select! {
-            result = run(settings, listener, certificate) => result,
+            result = tls::run(settings, listener, certificate) => result,
             result = stopped() => result,
         }
     });
@@ -229,23 +239,6 @@ fn serve(settings: &Settings) -> Result<()> {
     runtime.shutdown_timeout(Duration::from_secs(10));
     println!("Stopped");
     result
-}
-
-async fn run(
-    settings: &Settings,
-    listener: TcpListener,
-    certificate: Option<Certificate>,
-) -> Result<()> {
-    if let Some(certificate) = &certificate {
-        tokio::spawn(certificate.clone().keep_fresh());
-    }
-    let mut options = http::Options::default();
-    if let Tls::Proxy { peers, header } = &settings.tls {
-        options.proxy = Some((peers.clone(), header.clone()));
-    }
-    let peers = options.proxy.iter().flat_map(|(peers, _)| peers.clone());
-    let door = Door::new(listener, certificate, peers.collect())?;
-    Ok(http::serve(door, database(settings), settings.accounts, options).await?)
 }
 
 async fn stopped() -> Result<()> {
@@ -306,15 +299,4 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
     std::fs::rename(to, &old).with_context(at)?;
     std::fs::rename(&draft, to).with_context(at)?;
     std::fs::remove_dir_all(&old).with_context(at)
-}
-
-fn health(listen: SocketAddr) -> Result<()> {
-    let ip = match listen.ip() {
-        ip if !ip.is_unspecified() => ip,
-        IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
-    };
-    let address = SocketAddr::new(ip, listen.port());
-    TcpStream::connect_timeout(&address, Duration::from_secs(3)).context("nobody answers")?;
-    Ok(())
 }

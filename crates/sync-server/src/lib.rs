@@ -6,6 +6,8 @@ mod auth;
 mod history;
 pub mod http;
 mod pairs;
+pub mod settings;
+pub mod tls;
 
 #[cfg(test)]
 mod tests;

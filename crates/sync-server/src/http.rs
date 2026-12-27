@@ -5,6 +5,7 @@ mod wire;
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -35,6 +36,10 @@ use self::{
 use crate::{Error, Relay, Result, auth};
 
 pub struct Options {
+    pub tls: Option<tokio_rustls::TlsAcceptor>,
+    /// Refuse relay requests from peers outside the proxy list.
+    pub proxy_only: bool,
+    pub completed: Arc<AtomicU64>,
     /// Only these exact listener peers may supply a single bare client IP.
     pub proxy: Option<(Vec<IpAddr>, HeaderName)>,
     /// At once from one network that is not a proxy, so that it cannot take all 32 places.
@@ -48,6 +53,9 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            tls: None,
+            proxy_only: false,
+            completed: Arc::default(),
             proxy: None,
             connections: 8,
             requests: 4,
@@ -73,6 +81,7 @@ struct Server {
 // Keep permits through response writes, including backpressure from a slow reader.
 struct Connection {
     peer: IpAddr,
+    refused: bool,
     request: OnceLock<OwnedSemaphorePermit>,
     upload: OnceLock<OwnedSemaphorePermit>,
     active: OnceLock<Active>,
@@ -135,6 +144,11 @@ pub async fn serve(
         let ip = peer.ip().to_canonical();
         let proxies = state.options.proxy.iter().flat_map(|(ips, _)| ips);
         let is_proxy = proxies.into_iter().any(|proxy| proxy.to_canonical() == ip);
+        let refused = state.options.proxy_only && !is_proxy;
+        // A local health probe can receive a 403, never access the relay.
+        if refused && !ip.is_loopback() {
+            continue;
+        }
         let network = limits::network(ip);
         open.retain(|(_, connection)| !connection.is_finished());
         let same = open.iter().filter(|(other, _)| *other == network);
@@ -143,24 +157,36 @@ pub async fn serve(
         }
         let app = router.clone().layer(Extension(Arc::new(Connection {
             peer: ip,
+            refused,
             request: OnceLock::new(),
             upload: OnceLock::new(),
             active: OnceLock::new(),
         })));
+        let tls = state.options.tls.clone();
         let connection = connections.spawn(async move {
-            // A single deadline covers the request line through the last response byte.
-            let mut http = http1::Builder::new();
-            http.keep_alive(false)
-                .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(10))
-                .max_headers(32)
-                .max_buf_size(16 * 1024);
-            let connection =
-                http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
-            let _ = timeout(Duration::from_secs(60), connection).await;
+            if let Some(tls) = tls {
+                if let Ok(Ok(stream)) = timeout(Duration::from_secs(10), tls.accept(stream)).await {
+                    respond(stream, app).await;
+                }
+            } else {
+                respond(stream, app).await;
+            }
         });
-        open.push((network, connection));
+        if !is_proxy {
+            open.push((network, connection));
+        }
     }
+}
+
+async fn respond(stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin, app: Router) {
+    let mut http = http1::Builder::new();
+    http.keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10))
+        .max_headers(32)
+        .max_buf_size(16 * 1024);
+    let connection = http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+    let _ = timeout(Duration::from_secs(60), connection).await;
 }
 
 async fn handle(
@@ -177,6 +203,7 @@ async fn handle(
                 Vec::new(),
             )
         });
+    server.options.completed.fetch_add(1, Ordering::Relaxed);
     let mut response = (
         status,
         [
@@ -250,6 +277,9 @@ impl Server {
     }
 
     async fn process(&self, conn: &Connection, request: Request) -> Result<Reply> {
+        if conn.refused {
+            return Err(Error::Forbidden);
+        }
         reserve(&conn.request, &self.requests)?;
         let (parts, body) = request.into_parts();
         let ip = wire::client(&parts, conn.peer, &self.options)?;

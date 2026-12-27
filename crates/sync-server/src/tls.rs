@@ -1,40 +1,38 @@
 //! TLS 1.3 with a key of our own or with the files of the admin.
 use std::{
-    future::Future,
-    io::{self, Write as _},
-    net::{IpAddr, SocketAddr},
+    io::Write as _,
     path::{Path, PathBuf},
-    pin::Pin,
-    sync::{Arc, RwLock},
-    task::{Context, Poll, ready},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
+use crate::http;
 use anyhow::{Context as _, Result, ensure};
-use axum::serve::Listener;
 use rustls::{
-    ServerConfig,
+    DigitallySignedStruct, ServerConfig, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     client::verify_server_name,
     crypto::{CryptoProvider, ring},
     pki_types::{
-        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject as _,
+        CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
+        pem::PemObject as _,
     },
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
 use termirust_sync_protocol::{Endpoint, hash};
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
-};
-use tokio_rustls::{Accept, TlsAcceptor, server::TlsStream};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 
 use crate::settings::{Settings, Tls};
 
 /// The provider that ssh uses too. Its key exchange is not safe against future quantum
 /// computers, but the content is encrypted with keys that never go over the wire.
 #[expect(deprecated)]
-fn provider() -> CryptoProvider {
+pub fn provider() -> CryptoProvider {
     ring::default_provider()
 }
 
@@ -74,7 +72,7 @@ pub fn prepare(settings: &Settings, use_key: UseKey) -> Result<(Endpoint, Option
     Ok((endpoint, certificate))
 }
 
-fn host(origin: &str) -> Result<ServerName<'static>> {
+pub fn host(origin: &str) -> Result<ServerName<'static>> {
     let authority = origin.trim_start_matches("https://");
     let host = match authority.rsplit_once(':') {
         Some((host, _)) if !authority.ends_with(']') => host,
@@ -86,13 +84,11 @@ fn host(origin: &str) -> Result<ServerName<'static>> {
 
 /// The key stays when the address changes. The caller holds the lock of the directory.
 fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
-    let at = || path.display().to_string();
+    let at = || "cannot access the self-signed TLS key";
     let is_missing = !path.try_exists().with_context(at)?;
     ensure!(
         !is_missing || use_key != UseKey::Existing,
-        "{} is missing, but the devices rely on it. Restore it from a backup. If it is lost, \
-         run \"termirust-sync endpoint --new-key\" and enter the new code on every device",
-        at()
+        "the TLS key is missing. Restore it or run termirust-sync endpoint --new-key"
     );
     if is_missing || use_key == UseKey::Replace {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
@@ -103,6 +99,7 @@ fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
         }
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
+        // On Windows the file inherits the data directory ACL.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&draft).with_context(at)?;
@@ -112,20 +109,19 @@ fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
         std::fs::rename(&draft, path).with_context(at)?;
     }
     let bytes = std::fs::read(path).with_context(at)?;
-    rcgen::KeyPair::try_from(bytes).with_context(|| format!("{} is damaged", at()))
+    rcgen::KeyPair::try_from(bytes).context("the self-signed TLS key is damaged")
 }
 
 fn read(certificate: &Path, key: &Path, host: &ServerName<'_>) -> Result<CertifiedKey> {
     let chain = CertificateDer::pem_file_iter(certificate)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .with_context(|| format!("cannot read {}", certificate.display()))?;
+        .context("cannot read the TLS certificate chain")?;
     let first = chain
         .first()
         .context("there is no certificate in the file")?;
     verify_server_name(&ParsedCertificate::try_from(first)?, host)
         .context("the certificate is for another host than the origin")?;
-    let key = PrivateKeyDer::from_pem_file(key)
-        .with_context(|| format!("cannot read {}", key.display()))?;
+    let key = PrivateKeyDer::from_pem_file(key).context("cannot read the TLS private key")?;
     // Fails when the two do not belong together.
     Ok(CertifiedKey::from_der(chain, key, &provider())?)
 }
@@ -157,12 +153,11 @@ impl Certificate {
     }
 
     /// Public certificates are replaced every few weeks, without anybody restarting this.
-    pub async fn keep_fresh(self) {
+    async fn keep_fresh(self) {
         while self.files.is_some() {
             tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-            if let Err(error) = self.refresh() {
-                eprintln!("The certificate files cannot be used, the old ones stay: {error:#}");
-            }
+            // Keep the old pair if renewal is incomplete.
+            let _ = self.refresh();
         }
     }
 
@@ -178,116 +173,108 @@ impl Certificate {
     }
 
     fn acceptor(self) -> Result<TlsAcceptor> {
-        let config = ServerConfig::builder_with_provider(Arc::new(provider()))
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(self));
-        ensure!(config.max_early_data_size == 0, "early data is on");
+        config.max_early_data_size = 0;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(TlsAcceptor::from(Arc::new(config)))
     }
 }
 
-/// Accepts connections for the relay.
-pub struct Door {
-    tcp: TcpListener,
-    tls: Option<TlsAcceptor>,
-    /// Without TLS only these get in.
-    peers: Vec<IpAddr>,
-}
-
-impl Door {
-    pub fn new(
-        tcp: TcpListener,
-        certificate: Option<Certificate>,
-        peers: Vec<IpAddr>,
-    ) -> Result<Self> {
-        Ok(Self {
-            tcp,
-            tls: certificate.map(Certificate::acceptor).transpose()?,
-            peers,
-        })
+pub async fn run(
+    settings: &Settings,
+    listener: TcpListener,
+    certificate: Option<Certificate>,
+) -> Result<()> {
+    let completed = Arc::new(AtomicU64::new(0));
+    let mut options = http::Options {
+        completed: completed.clone(),
+        ..http::Options::default()
+    };
+    if let Some(certificate) = certificate {
+        options.tls = Some(certificate.clone().acceptor()?);
+        tokio::spawn(certificate.keep_fresh());
+    } else if let Tls::Proxy { peers, header } = &settings.tls {
+        options.proxy = Some((peers.clone(), header.clone()));
+        options.proxy_only = true;
+    } else {
+        anyhow::bail!("missing TLS certificate");
     }
-}
-
-impl Listener for Door {
-    type Io = Stream;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Stream, SocketAddr) {
-        loop {
-            let (tcp, peer) = Listener::accept(&mut self.tcp).await;
-            if let Some(tls) = &self.tls {
-                return (Stream::Greeting(Box::new(tls.accept(tcp))), peer);
+    let server = http::serve(
+        listener,
+        settings.data.join("relay.db"),
+        settings.accounts,
+        options,
+    );
+    tokio::pin!(server);
+    loop {
+        tokio::select! {
+            result = &mut server => return Ok(result?),
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                let count = completed.swap(0, Ordering::Relaxed);
+                if count != 0 {
+                    eprintln!("Requests in the last minute: {count}");
+                }
             }
-            let ip = peer.ip().to_canonical();
-            if self.peers.iter().any(|known| known.to_canonical() == ip) {
-                return (Stream::Plain(tcp), peer);
-            }
         }
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.tcp.local_addr()
     }
 }
 
-/// The handshake belongs to the first read. So a slow client only holds up itself, and
-/// the time limits of the connection count for it too.
-pub enum Stream {
-    Plain(TcpStream),
-    Greeting(Box<Accept<TcpStream>>),
-    Secure(Box<TlsStream<TcpStream>>),
+/// For the local health check. The expected key comes from our own database or PEM file.
+#[derive(Debug)]
+pub enum LocalPin {
+    Single([u8; 32]),
+    Chain([u8; 32]),
 }
 
-trait Io: AsyncRead + AsyncWrite + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Unpin> Io for T {}
-
-impl Stream {
-    fn open(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Pin<&mut dyn Io>>> {
-        if let Self::Greeting(accept) = self {
-            let stream = ready!(Pin::new(accept).poll(cx))?;
-            *self = Self::Secure(Box::new(stream));
+impl ServerCertVerifier for LocalPin {
+    fn verify_server_cert(
+        &self,
+        leaf: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let parsed = ParsedCertificate::try_from(leaf)?;
+        let (Self::Single(pin) | Self::Chain(pin)) = self;
+        if (matches!(self, Self::Single(_)) && !chain.is_empty())
+            || hash(&parsed.subject_public_key_info()) != *pin
+        {
+            return Err(rustls::Error::General("unexpected TLS identity".into()));
         }
-        Poll::Ready(match self {
-            Self::Plain(stream) => Ok(Pin::new(stream)),
-            Self::Secure(stream) => Ok(Pin::new(stream)),
-            Self::Greeting(_) => Err(io::ErrorKind::NotConnected.into()),
-        })
-    }
-}
-
-impl AsyncRead for Stream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        ready!(self.get_mut().open(cx))?.poll_read(cx, buffer)
-    }
-}
-
-impl AsyncWrite for Stream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        ready!(self.get_mut().open(cx))?.poll_write(cx, bytes)
+        verify_server_name(&parsed, name)?;
+        Ok(ServerCertVerified::assertion())
     }
 
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            // Nothing was written yet.
-            Self::Greeting(_) => Poll::Ready(Ok(())),
-            stream => ready!(stream.open(cx))?.poll_flush(cx),
-        }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 required".into()))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            // The connection is dropped without waiting for the client.
-            Self::Greeting(_) => Poll::Ready(Ok(())),
-            stream => ready!(stream.open(cx))?.poll_shutdown(cx),
-        }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            certificate,
+            signature,
+            &provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }

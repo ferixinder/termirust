@@ -60,6 +60,7 @@ impl Web {
             connections: 40,
             requests: 16,
             clock: Arc::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
+            ..http::Options::default()
         };
         let task = tokio::spawn(http::serve(
             listener,
@@ -575,8 +576,13 @@ async fn one_network_cannot_take_all_connections() -> Test {
         } else {
             closed(stream).await;
             // Places are free again as soon as somebody leaves.
-            idle.pop();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut released = idle.pop().expect("held connection");
+            released.write_all(request).await?;
+            timeout(
+                Duration::from_secs(2),
+                released.read_to_end(&mut Vec::new()),
+            )
+            .await??;
             let mut stream = TcpStream::connect(addr).await?;
             stream.write_all(request).await?;
             let mut answer = Vec::new();

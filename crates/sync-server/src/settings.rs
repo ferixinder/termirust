@@ -48,15 +48,25 @@ impl Settings {
         let var = |name: &str| env::var(format!("TERMIRUST_SYNC_{name}")).ok();
         let file = file.or_else(|| var("CONFIG").map(PathBuf::from));
         let text = match &file {
-            Some(path) => std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read {}", path.display()))?,
+            Some(path) => {
+                std::fs::read_to_string(path).context("cannot read the configuration file")?
+            }
             None => String::new(),
         };
         Self::parse(&text, var)
     }
 
-    pub(crate) fn parse(text: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let mut raw: Raw = toml::from_str(text).context("the configuration is not valid")?;
+    pub fn parse(text: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let mut raw: Raw = toml::from_str(text).map_err(|e: toml::de::Error| {
+            let line = e.span().map_or(1, |span| {
+                text.as_bytes()[..span.start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+                    + 1
+            });
+            anyhow::anyhow!("invalid configuration near line {line}, check field names and values")
+        })?;
         let path = |name| var(name).map(PathBuf::from);
         raw.data = path("DATA").or(raw.data);
         raw.origin = var("ORIGIN").or(raw.origin);
@@ -90,8 +100,7 @@ impl Raw {
         let origin = origin.trim_end_matches('/').to_owned();
         ensure!(
             Endpoint::new(&origin, [0; 32]).is_ok(),
-            "origin has to look like https://sync.example.org or https://192.0.2.1:8443, \
-             in lower case and without a path or the port 443"
+            "origin must be a lowercase HTTPS origin without a path or explicit port 443"
         );
         let mode = self.tls.as_deref().unwrap_or("self-signed");
         ensure!(
