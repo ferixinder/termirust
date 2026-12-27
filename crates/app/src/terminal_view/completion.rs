@@ -179,7 +179,7 @@ impl TerminalView {
         &mut self,
         focused: bool,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<AnyElement> {
         let menu = &mut self.completion;
         if !focused || !self.composing.is_empty() {
             menu.hide();
@@ -246,7 +246,9 @@ impl TerminalView {
                         .py_1()
                         .text_color(theme.muted_foreground)
                         .child(t(Msg::CompletionFocus, cx)),
-                ),
+                )
+                .test_support()
+                .into_any_element(),
         )
     }
 }

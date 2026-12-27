@@ -381,7 +381,7 @@ impl Session {
     /// The visible logical line up to the cursor, only when safe to check echo.
     pub fn prompt_prefix(&self) -> Option<String> {
         use alacritty_terminal::term::cell::Flags;
-        let term = self.term.try_lock()?;
+        let term = self.term.lock();
         let grid = term.grid();
         if grid.display_offset() != 0
             || term.mode().contains(TermMode::ALT_SCREEN)
