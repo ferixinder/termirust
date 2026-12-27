@@ -8,17 +8,21 @@ use gpui::*;
 use termirust_i18n::{Locale, Msg};
 use termirust_vault::{Error, Secret};
 
+use crate::backups::Backups;
 use crate::editor::vault_error;
 use crate::form::{page, password, password_input, row, section};
 use crate::i18n::{i18n, set_locale, t};
+use crate::imports::Source;
 use crate::store::{State, data, store};
 use crate::theme::{self, ThemeChoice};
 
 pub enum SettingsEvent {
-    ImportTermius,
+    Import(Source),
+    Shortcuts,
 }
 
 pub struct SettingsPage {
+    backups: Entity<Backups>,
     current: Entity<InputState>,
     new: Entity<InputState>,
     repeat: Entity<InputState>,
@@ -35,6 +39,7 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            backups: cx.new(|_| Backups::default()),
             current: password("", window, cx),
             new: password("", window, cx),
             repeat: password("", window, cx),
@@ -109,6 +114,40 @@ impl SettingsPage {
             });
         })
         .detach();
+    }
+
+    fn render_completion(&self, cx: &mut Context<Self>) -> Div {
+        let disabled = crate::settings::settings(cx).disable_completion;
+        let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
+            Button::new(("completion", usize::from(off)))
+                .outline()
+                .label(t(label, cx))
+                .selected(disabled == off)
+                .on_click(move |_, _, cx| {
+                    crate::settings::update(cx, |s| s.disable_completion = off);
+                    cx.refresh_windows();
+                })
+        });
+        let clear = Button::new("clear-history")
+            .ghost()
+            .label(t(Msg::ClearHistory, cx))
+            .on_click(cx.listener(|_, _, window, cx| {
+                let cleared = store(cx).update(cx, |store, cx| store.history(None, cx));
+                cx.spawn_in(window, async move |_, cx| {
+                    use gpui::component::{WindowExt as _, notification::Notification};
+                    let result = cleared.await;
+                    let _ = cx.update(|window, cx| {
+                        let note = match result {
+                            Ok(()) => Notification::success(t(Msg::HistoryCleared, cx)),
+                            Err(err) => Notification::error(vault_error(&err, cx)),
+                        };
+                        window.push_notification(note, cx);
+                    });
+                })
+                .detach();
+            }));
+        section(Msg::Autocomplete, Some(Msg::CompletionHint), cx)
+            .child(h_flex().flex_wrap().gap_2().children(toggles).child(clear))
     }
 
     fn render_security(&self, cx: &mut Context<Self>) -> Div {
@@ -209,16 +248,38 @@ impl Render for SettingsPage {
             section(Msg::SettingsLanguage, None, cx)
                 .child(h_flex().gap_2().children(languages))
                 .into_any_element(),
+            section(Msg::Shortcuts, None, cx)
+                .child(
+                    h_flex().child(
+                        Button::new("open-shortcuts")
+                            .outline()
+                            .label(t(Msg::ShortcutsCustomize, cx))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Shortcuts))),
+                    ),
+                )
+                .into_any_element(),
         ];
         if matches!(store(cx).read(cx).state, State::Open(_)) {
+            content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());
-            let import = Button::new("import-termius")
-                .outline()
-                .label(t(Msg::ImportTermius, cx))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTermius)));
+            content.push(self.backups.clone().into_any_element());
+            let imports = [
+                (Source::Termius, Msg::ImportTermius),
+                (Source::OpenSsh, Msg::ImportOpenssh),
+                (Source::Putty, Msg::ImportPutty),
+                (Source::Csv, Msg::ImportCsv),
+            ]
+            .map(|(source, label)| {
+                Button::new(("import", source as usize))
+                    .outline()
+                    .label(t(label, cx))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Import(source))),
+                    )
+            });
             content.push(
                 section(Msg::SettingsImport, Some(Msg::ImportTermiusHint), cx)
-                    .child(h_flex().child(import))
+                    .child(h_flex().flex_wrap().gap_2().children(imports))
                     .into_any_element(),
             );
         }

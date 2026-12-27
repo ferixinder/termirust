@@ -1,0 +1,26 @@
+[package]
+name = "termirust-mosh"
+description = "Client for mosh-server: a terminal over UDP that survives roaming and sleep"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+termirust-terminal.workspace = true
+aes = { version = "0.9", features = ["zeroize"] }
+async-channel.workspace = true
+base64 = "0.22"
+flate2 = "1"
+getrandom = "0.4"
+ocb3 = "0.2"
+parking_lot.workspace = true
+socket2 = "0.6"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+zeroize = "1"
+
+[lints]
+workspace = true

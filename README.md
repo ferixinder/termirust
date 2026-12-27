@@ -65,12 +65,23 @@ subscription SSH clients that stays entirely on their machine.
 
 ![A terminal connected to web-1, with colored command output](docs/images/terminal.png)
 
+- Mosh starts `mosh-server` over SSH and then uses UDP to the same address. Allow UDP
+  ports 60000–61000 on the server. Mosh refuses proxies and jump hosts, including
+  inherited ones. The pane warns after eight seconds without a reply.
+
 ### Split view and broadcast
 
 Split a tab to the right or downwards as often as you like. Broadcast sends what you type
 to all terminals of the tab. Yellow lines show that it is on.
 
 ![One tab split into three terminals; the commands hostname and uptime were typed into all of them](docs/images/split.png)
+
+### Workspace templates
+
+Save your open tabs and split layouts under a name as an encrypted vault record.
+Templates keep only host ids, never passwords or terminal contents. Reopen, rename or
+delete templates from the **Templates** section or the command palette. Deleted hosts are
+skipped with a notice when a template is opened.
 
 ### Files
 
@@ -93,6 +104,17 @@ which of them are active.
   run automatically after connecting.
 - Record sessions per host or group. Recording is off by default, and the logs are encrypted.
 
+### Local autocomplete
+
+When a command is visibly echoed, suggestions come from local history, single-line
+snippets and built-in commands. Click a suggestion or press Ctrl+Shift+Space to focus
+the list, then use the arrows and Tab or Enter to insert text. Press Escape to return
+to the shell. Insertion never submits a command. Without focus the shell keeps these keys.
+
+History is encrypted in the vault. In **Settings** you can clear it or turn autocomplete
+and recording off. A leading space keeps a command out of history. Avoid typing secrets
+on command lines. Echo checks and filtering cannot recognize every secret.
+
 ### Appearance and language
 
 Light, dark and system themes. The interface is available in English and Turkish.
@@ -110,18 +132,6 @@ Light, dark and system themes. The interface is available in English and Turkish
 
 ## What is planned
 
-None of this can be used in the app yet. For some items the code underneath already exists
-in the repository, but the interface for it is missing.
-
-**In progress**
-
-- Mosh connections
-- Import from OpenSSH, PuTTY and CSV files
-- Encrypted backups of the vault
-
-**Later**
-
-- Autocomplete, workspace templates and custom shortcuts
 - Windows Hello and Secure Enclave keys
 - Optional sync through a server you host yourself, with end-to-end encryption
 - Shared vaults with permissions
@@ -147,7 +157,8 @@ What this does not cover:
 - Without a master password, anyone who can use your system account can open the vault.
 - Someone who can change the vault file can delete entries or put back an older copy of it,
   but cannot read or forge entries without the key.
-- Theme and language are stored in a plain `settings.json`.
+- Theme, language, autocomplete preference and custom shortcuts are stored in a plain
+  `settings.json`.
 
 The details are in [`crates/vault`](crates/vault/src).
 
@@ -196,6 +207,19 @@ build takes a while.
 
 Set `TERMIRUST_DIR` to another folder to try termirust with a separate, empty profile.
 
+## Encrypted backups
+
+In **Settings**, export the vault to a file with its own password. To restore, select
+the file and enter that password. Existing records are left unchanged. Keep the password
+safe. Session log files are separate and must be copied separately.
+
+## Other imports
+
+In **Settings**, choose OpenSSH for the local config and known hosts, PuTTY for saved
+sessions, or a UTF-8 CSV file. Use an `address` column and optionally `name`, `port`,
+`username`, `password`, `group` and `tags`. Check the skipped counts after importing.
+Keep CSV files with passwords private.
+
 ## Import from Termius
 
 If the Termius desktop app is installed and signed in on the same computer, choose
@@ -213,6 +237,11 @@ termirust is an independent project and has no connection to Termius.
 
 ## Keyboard shortcuts
 
+Change any shortcut from the **Keyboard shortcuts** page in the side rail, **Settings** or
+the command palette. Conflicts are highlighted, unusable keys such as plain letters are
+refused so unassigned keys keep reaching the terminal, and you can reset one or all
+shortcuts to their defaults.
+
 | Action | Windows / Linux | macOS |
 |---|---|---|
 | Command palette | Ctrl+Shift+P | Cmd+K |
@@ -224,9 +253,11 @@ termirust is an independent project and has no connection to Termius.
 | Show / hide the side panel | Ctrl+Shift+B | Cmd+B |
 | Settings | Ctrl+, | Cmd+, |
 | Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Focus autocomplete suggestions | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Scroll a page | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 
-A double click connects to a host, runs a snippet, or starts and stops a port forward.
+A double click connects to a host, opens a template, runs a snippet, or starts and stops a
+port forward.
 
 ## Development
 
@@ -240,10 +271,10 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/terminal`](crates/terminal) | Terminal emulation and local shells, without any UI |
 | [`crates/vault`](crates/vault) | Encrypted storage, session logs and backups |
 | [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |
+| [`crates/complete`](crates/complete) | Local suggestions and command history |
+| [`crates/mosh`](crates/mosh) | Mosh over UDP |
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
-
-The backups and all imports except Termius are not connected to the app yet.
 
 ### Tests and checks
 

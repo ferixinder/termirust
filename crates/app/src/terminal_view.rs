@@ -1,3 +1,8 @@
+mod completion;
+
+use crate::pane::Source;
+use crate::store::store;
+use completion::Completion;
 use std::ops::Range;
 
 use gpui::component::{ActiveTheme as _, v_flex};
@@ -11,31 +16,21 @@ use crate::theme::terminal_palette;
 
 actions!(
     terminal,
-    [Copy, Paste, SendTab, SendBacktab, PageUp, PageDown]
+    [
+        Copy,
+        Paste,
+        FocusSuggestions,
+        SendTab,
+        SendBacktab,
+        PageUp,
+        PageDown
+    ]
 );
 
-const CONTEXT: &str = "Terminal";
+pub(crate) const CONTEXT: &str = "Terminal";
 const FONT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(19.);
 pub const SCROLLBACK: usize = 10_000;
-
-pub fn init(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    let (copy, paste) = ("cmd-c", "cmd-v");
-    #[cfg(not(target_os = "macos"))]
-    let (copy, paste) = ("ctrl-shift-c", "ctrl-shift-v");
-    let context = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new(copy, Copy, context),
-        KeyBinding::new(paste, Paste, context),
-        KeyBinding::new("shift-insert", Paste, context),
-        KeyBinding::new("shift-pageup", PageUp, context),
-        KeyBinding::new("shift-pagedown", PageDown, context),
-        // The window uses Tab to move the focus, which a shell needs for completion.
-        KeyBinding::new("tab", SendTab, context),
-        KeyBinding::new("shift-tab", SendBacktab, context),
-    ]);
-}
 
 pub enum TerminalEvent {
     TitleChanged,
@@ -61,6 +56,8 @@ struct Layout {
 
 pub struct TerminalView {
     session: Session,
+    completion: Completion,
+    cursor_low: bool,
     palette: Palette,
     title: Option<SharedString>,
     /// Text an input method is still composing.
@@ -86,9 +83,21 @@ impl TerminalView {
         session: Session,
         events: async_channel::Receiver<SessionEvent>,
         palette: Palette,
+        source: Option<Source>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&store(cx), |this, store, cx| {
+            if !store.read(cx).is_open() {
+                this.completion.reset();
+            } else {
+                this.completion.hide();
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
+            completion: Completion::new(source),
+            cursor_low: false,
             session,
             palette,
             title: None,
@@ -134,7 +143,17 @@ impl TerminalView {
 
     /// Returns `false` when a key produces plain text instead, which arrives separately.
     fn enter(&mut self, typed: Typed, cx: &mut Context<Self>) -> bool {
-        let handled = self.receive(&typed, cx);
+        match &typed {
+            Typed::Key(key, mods) => {
+                let Some(bytes) = self.session.key_bytes(key, *mods) else {
+                    return false;
+                };
+                self.completion.input(&self.session, &bytes, cx);
+            }
+            Typed::Text(text) => self.completion.input(&self.session, text.as_bytes(), cx),
+            Typed::Paste(_) => self.completion.reset(),
+        }
+        let handled = self.send(&typed, cx);
         if handled {
             cx.emit(TerminalEvent::Typed(typed));
         }
@@ -143,6 +162,11 @@ impl TerminalView {
 
     /// Takes input that was typed into another terminal.
     pub fn receive(&mut self, typed: &Typed, cx: &mut Context<Self>) -> bool {
+        self.completion.reset();
+        self.send(typed, cx)
+    }
+
+    fn send(&mut self, typed: &Typed, cx: &mut Context<Self>) -> bool {
         match typed {
             Typed::Key(key, modifiers) => {
                 if !self.session.key(key, *modifiers) {
@@ -157,6 +181,7 @@ impl TerminalView {
     }
 
     pub fn run(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.completion.reset();
         self.session.run(script);
         cx.notify();
     }
@@ -183,7 +208,9 @@ impl TerminalView {
             alt: modifiers.alt,
             shift: modifiers.shift,
         };
-        if self.send_key(key, modifiers, cx) {
+        if (modifiers == TermModifiers::default() && self.menu_key(key, cx))
+            || self.send_key(key, modifiers, cx)
+        {
             cx.stop_propagation();
         }
     }
@@ -281,6 +308,10 @@ impl TerminalView {
         });
 
         let frame = self.session.frame();
+        self.cursor_low = frame
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.line >= frame.lines / 2);
         let runs = frame
             .runs
             .into_iter()
@@ -531,16 +562,21 @@ impl Render for TerminalView {
         )
         .size_full();
 
+        let menu = self.suggestions(focused, cx);
         v_flex()
+            .relative()
             .size_full()
             .bg(color(terminal_palette(cx).background))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|this, _: &FocusSuggestions, _, cx| this.focus_menu(cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
-                this.send_key("tab", TermModifiers::default(), cx);
+                if !this.menu_key("tab", cx) {
+                    this.send_key("tab", TermModifiers::default(), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SendBacktab, _, cx| {
                 let shift = TermModifiers {
@@ -566,5 +602,6 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .child(grid),
             )
+            .children(menu)
     }
 }

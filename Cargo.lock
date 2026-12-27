@@ -1668,6 +1668,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d7a944e61df464668c5f51f56cc667396a8821434273112948ea0b66e405d7"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "delegate"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5665,6 +5674,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocb3"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "912ff80ac25d578d4c9e260650b9e6d65cea9f5b4a49ce9e88a2c5536e2326b2"
+dependencies = [
+ "aead 0.6.1",
+ "cipher 0.5.3",
+ "ctutils",
+ "dbl",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8360,15 +8381,26 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "termirust-complete",
  "termirust-console",
  "termirust-files",
  "termirust-i18n",
  "termirust-import",
+ "termirust-mosh",
  "termirust-ssh",
  "termirust-terminal",
  "termirust-vault",
  "tokio",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "termirust-complete"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -8425,6 +8457,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-mosh"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "async-channel",
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.4.4",
+ "ocb3",
+ "parking_lot",
+ "socket2",
+ "termirust-terminal",
+ "thiserror 2.0.24",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "termirust-ssh"
 version = "0.1.0"
 dependencies = [
@@ -8471,6 +8521,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "tempfile",
+ "termirust-complete",
  "thiserror 2.0.24",
  "uuid",
  "windows-native-keyring-store",

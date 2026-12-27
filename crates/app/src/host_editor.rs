@@ -30,6 +30,7 @@ enum Target {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Ssh,
+    Mosh,
     Telnet,
     Serial,
 }
@@ -195,6 +196,7 @@ impl HostEditor {
         let (kind, line) = match &target {
             Target::Host(host) => match host.protocol {
                 Protocol::Ssh => (Kind::Ssh, SerialLine::default()),
+                Protocol::Mosh => (Kind::Mosh, SerialLine::default()),
                 Protocol::Telnet => (Kind::Telnet, SerialLine::default()),
                 Protocol::Serial(line) => (Kind::Serial, line),
             },
@@ -202,6 +204,7 @@ impl HostEditor {
         };
         let kinds = [
             (Kind::Ssh, "SSH".to_owned()),
+            (Kind::Mosh, t(Msg::Mosh, cx).to_string()),
             (Kind::Telnet, "Telnet".to_owned()),
             (Kind::Serial, t(Msg::SerialLine, cx).to_string()),
         ];
@@ -344,6 +347,7 @@ impl HostEditor {
     fn protocol(&self, cx: &App) -> Result<Protocol, Msg> {
         Ok(match self.kind(cx) {
             Kind::Ssh => Protocol::Ssh,
+            Kind::Mosh => Protocol::Mosh,
             Kind::Telnet => Protocol::Telnet,
             Kind::Serial => {
                 let baud = value(&self.baud, cx).parse().ok();
@@ -385,7 +389,7 @@ impl HostEditor {
         // Fields that are not shown for the protocol are left out: nobody could correct or
         // remove them.
         let kind = self.kind(cx);
-        let is_ssh = kind == Kind::Ssh;
+        let is_ssh = matches!(kind, Kind::Ssh | Kind::Mosh);
         let shown = |input: &Entity<InputState>, shown: bool| match shown {
             true => value(input, cx),
             false => String::new(),
@@ -581,7 +585,7 @@ impl HostEditor {
                 let all = data(cx);
                 let settings = all.effective(host);
                 match host.protocol {
-                    Protocol::Ssh => {}
+                    Protocol::Ssh | Protocol::Mosh => {}
                     Protocol::Telnet => {
                         let port = telnet_port(host);
                         return Some(format!("Telnet · {}:{port}", host.address).into());
@@ -597,7 +601,12 @@ impl HostEditor {
                     .filter(|name| !name.is_empty());
                 let user = user.map(|name| format!("{name}@")).unwrap_or_default();
                 let port = settings.port.unwrap_or(22);
-                Some(format!("{user}{}:{port}", host.address).into())
+                let prefix = if host.protocol == Protocol::Mosh {
+                    format!("{} · ", t(Msg::Mosh, cx))
+                } else {
+                    String::new()
+                };
+                Some(format!("{prefix}{user}{}:{port}", host.address).into())
             }
             Target::Group(group) => {
                 let count = data(cx)
@@ -704,21 +713,25 @@ impl Render for HostEditor {
                 ]))
                 .child(select(Msg::Key, &self.key, cx))
             });
-        let connection = section(Msg::Connection, None, cx)
-            .child(row([
-                select(Msg::JumpHost, &self.jump_hosts, cx),
-                select(Msg::Proxy, &self.proxy, cx),
-            ]))
-            .child(row([
-                select(Msg::StartupSnippet, &self.snippet, cx),
-                select(Msg::LogSessions, &self.log_sessions, cx),
-            ]))
-            .child(row([
-                select(Msg::AgentForwarding, &self.agent_forwarding, cx),
-                select(Msg::LegacyAlgorithms, &self.legacy_algorithms, cx),
-                input(Msg::Keepalive, &self.keepalive, cx),
-            ]))
-            .child(textarea(Msg::Environment, &self.environment, 76., cx));
+        let connection = section(
+            Msg::Connection,
+            (kind == Kind::Mosh).then_some(Msg::MoshHint),
+            cx,
+        )
+        .child(row([
+            select(Msg::JumpHost, &self.jump_hosts, cx),
+            select(Msg::Proxy, &self.proxy, cx),
+        ]))
+        .child(row([
+            select(Msg::StartupSnippet, &self.snippet, cx),
+            select(Msg::LogSessions, &self.log_sessions, cx),
+        ]))
+        .child(row([
+            select(Msg::AgentForwarding, &self.agent_forwarding, cx),
+            select(Msg::LegacyAlgorithms, &self.legacy_algorithms, cx),
+            input(Msg::Keepalive, &self.keepalive, cx),
+        ]))
+        .child(textarea(Msg::Environment, &self.environment, 76., cx));
         let mut content: Vec<_> = general.into_iter().map(Div::into_any_element).collect();
         let after = |hint, cx: &App| {
             section(Msg::Connection, hint, cx).child(row([
@@ -727,7 +740,7 @@ impl Render for HostEditor {
             ]))
         };
         match kind {
-            Kind::Ssh => {
+            Kind::Ssh | Kind::Mosh => {
                 content.push(login.into_any_element());
                 content.push(connection.into_any_element());
             }

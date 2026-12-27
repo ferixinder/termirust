@@ -61,6 +61,7 @@ impl Vault {
         if self.is_stored_at(path) {
             return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
         }
+        self.check_open()?;
         let kdf = Kdf::new()?;
         let key = kdf.derive(password)?;
         let records = self.collect(MAX_SIZE - HEADER - Key::OVERHEAD)?;
@@ -117,11 +118,14 @@ impl Vault {
             Some((&version, _)) if version > VERSION => return Err(BackupError::NewerFormat),
             _ => return Err(BackupError::Unreadable),
         };
+        self.check_open()?;
         // Refuses absurd settings, so this comes before reading the rest.
         let key = kdf.derive(password).map_err(|err| match err {
             Error::Damaged => BackupError::Unreadable,
             err => err.into(),
         })?;
+        // Nothing is decrypted for a vault that was locked meanwhile.
+        self.check_open()?;
         let limit = MAX_SIZE - HEADER;
         let mut sealed = Vec::new();
         // The file could have grown in the meantime.
@@ -256,6 +260,21 @@ mod tests {
 
     fn password() -> Secret {
         Secret::new(PASSWORD)
+    }
+
+    #[test]
+    fn nothing_is_read_or_written_after_a_lock() {
+        let backup = Backup::new();
+        let to = Fixture::new();
+        let vault = to.unlocked();
+        vault.set_password(Some(&password())).expect("set");
+        let locked = vault.lock().expect("locks").expect("has a password");
+        let _unlocked = locked.unlock(&password()).expect("unlocks");
+        let path = to.dir.path().join("late");
+        let refused = |result| matches!(result, Err(BackupError::Vault(Error::Locked)));
+        assert!(refused(vault.export(&password(), &path)));
+        assert!(!path.exists());
+        assert!(refused(backup.import(&vault).map(drop)));
     }
 
     /// Writes a backup with a cheap password derivation and any content.

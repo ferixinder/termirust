@@ -66,12 +66,23 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 
 ![web-1 sunucusuna bağlı, renkli komut çıktıları gösteren terminal](docs/images/terminal.tr.png)
 
+- Mosh, SSH üzerinden `mosh-server` başlatır ve aynı adrese UDP ile bağlanır. Sunucuda
+  60000–61000 UDP portlarına izin ver. Gruplardan devralınanlar dahil vekil ve ara
+  sunucular desteklenmez. Sekiz saniye yanıt gelmezse terminalde uyarı görünür.
+
 ### Bölünmüş görünüm ve toplu yazma
 
 Bir sekmeyi sağa veya aşağı istediğin kadar bölebilirsin. Toplu yazmayı açtığında yazdıkların
 sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın.
 
 ![Üç terminale bölünmüş bir sekme; hostname ve uptime komutları hepsine birden yazılmış](docs/images/split.tr.png)
+
+### Çalışma alanı şablonları
+
+Açık sekmelerini ve bölünmüş düzenini bir adla şifreli kasa kaydı olarak sakla. Şablonlar
+yalnızca sunucu kimliklerini tutar; parola veya terminal içeriği saklamaz. Şablonları
+**Şablonlar** bölümünden veya komut paletinden yeniden aç, adlandır ya da sil. Silinmiş
+sunucular şablon açılırken uyarı gösterilerek atlanır.
 
 ### Dosyalar
 
@@ -95,6 +106,18 @@ olduğunu listede görürsün.
   bağlanınca kendiliğinden çalışsın.
 - Oturumları sunucu veya grup bazında kaydet. Kayıt başta kapalıdır, kayıtlar şifrelenir.
 
+### Yerel otomatik tamamlama
+
+Komut ekranda göründüğünde geçmişten, tek satırlık komut parçalarından ve yerleşik
+komutlardan öneriler gelir. Öneriye tıkla veya Ctrl+Shift+Space ile listeye odaklanıp
+ok tuşlarıyla seç ve Tab ya da Enter ile ekle. Escape ile kabuğa dön. Öneri eklemek
+komutu çalıştırmaz. Listeye odaklanmadığında bu tuşlar kabuğa gider.
+
+Geçmiş kasada şifreli tutulur. **Ayarlar** sayfasından geçmişi temizleyebilir veya
+otomatik tamamlamayı ve geçmiş kaydını kapatabilirsin. Başında boşluk olan komutlar
+kaydedilmez. Komut satırına gizli bilgi yazma. Ekran ve içerik denetimleri her gizli
+bilgiyi tanıyamaz.
+
 ### Görünüm ve dil
 
 Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılabilir.
@@ -112,18 +135,6 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 
 ## Planlananlar
 
-Buradakilerin hiçbiri henüz uygulamada kullanılamıyor. Bazılarının altyapısı depoda hazır,
-ancak arayüzü eksik.
-
-**Üzerinde çalışılanlar**
-
-- Mosh bağlantıları
-- OpenSSH, PuTTY ve CSV dosyalarından içe aktarma
-- Kasanın şifreli yedekleri
-
-**Daha sonra**
-
-- Otomatik tamamlama, çalışma alanı şablonları ve özel kısayollar
 - Windows Hello ve Secure Enclave anahtarları
 - Kendi sunucunda barındırabileceğin, uçtan uca şifreli, isteğe bağlı eşitleme
 - Yetkilendirmeli ortak kasalar
@@ -151,7 +162,8 @@ Korumanın sınırları:
 - Ana parola yoksa sistemdeki kullanıcı hesabına erişebilen herkes kasayı açabilir.
 - Kasa dosyasını değiştirebilen biri kayıt silebilir veya dosyanın eski bir kopyasını geri
   koyabilir; ama anahtar olmadan kayıtları okuyamaz ve sahte kayıt üretemez.
-- Tema ve dil tercihi şifrelenmeden `settings.json` dosyasında durur.
+- Tema, dil, otomatik tamamlama tercihi ve özel kısayollar şifrelenmeden `settings.json`
+  dosyasında durur.
 
 Ayrıntılar [`crates/vault`](crates/vault/src) içinde.
 
@@ -201,6 +213,19 @@ biraz uzun sürer.
 termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
 klasör ver.
 
+## Şifreli yedekler
+
+**Ayarlar** sayfasında kasayı ayrı bir parolayla dosyaya yedekle. Geri yüklemek için
+dosyayı seçip bu parolayı gir. Mevcut kayıtlar değişmez. Parolayı güvenli bir yerde
+sakla. Oturum kayıt dosyalarını ayrıca kopyalaman gerekir.
+
+## Diğer kaynaklardan aktarma
+
+**Ayarlar** sayfasından yerel yapılandırma ve bilinen sunucular için OpenSSH'yi, kayıtlı
+oturumlar için PuTTY'yi veya bir UTF-8 CSV dosyasını seç. CSV'de `address` sütunu zorunlu,
+`name`, `port`, `username`, `password`, `group` ve `tags` isteğe bağlıdır. Aktarma sonrası
+atlanan kayıt sayılarını kontrol et. Parola içeren CSV dosyalarını gizli tut.
+
 ## Termius'tan aktarma
 
 Termius masaüstü uygulaması aynı bilgisayarda kurulu ve oturumun açıksa
@@ -219,6 +244,11 @@ termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
 
 ## Klavye kısayolları
 
+Herhangi bir kısayolu sol çubuktaki **Klavye kısayolları** sayfasından, **Ayarlar**
+içinden veya komut paletinden değiştirebilirsin. Çakışmalar gösterilir, atanmamış tuşların
+terminale ulaşması için tek harf gibi kullanılamayan birleşimler reddedilir ve tek bir
+kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
+
 | İşlem | Windows / Linux | macOS |
 |---|---|---|
 | Komut paleti | Ctrl+Shift+P | Cmd+K |
@@ -230,10 +260,11 @@ termirust bağımsız bir projedir, Termius ile bir bağlantısı yoktur.
 | Yan paneli göster / gizle | Ctrl+Shift+B | Cmd+B |
 | Ayarlar | Ctrl+, | Cmd+, |
 | Kopyala / yapıştır | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Otomatik tamamlama önerilerine odaklan | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Bir sayfa kaydır | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 
-Çift tıklama bir sunucuya bağlanır, komut parçasını çalıştırır veya port yönlendirmesini
-başlatıp durdurur.
+Çift tıklama bir sunucuya bağlanır, şablonu açar, komut parçasını çalıştırır veya port
+yönlendirmesini başlatıp durdurur.
 
 ## Geliştirme
 
@@ -247,10 +278,10 @@ başlatıp durdurur.
 | [`crates/terminal`](crates/terminal) | Arayüzden bağımsız terminal öykünmesi ve yerel kabuklar |
 | [`crates/vault`](crates/vault) | Şifreli depolama, oturum kayıtları ve yedekler |
 | [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
+| [`crates/complete`](crates/complete) | Yerel öneriler ve komut geçmişi |
+| [`crates/mosh`](crates/mosh) | UDP üzerinden Mosh |
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
-
-Yedekler ve Termius dışındaki içe aktarmalar henüz uygulamaya bağlı değil.
 
 ### Testler ve denetimler
 

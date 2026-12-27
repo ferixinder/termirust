@@ -5,6 +5,15 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Import from OpenSSH, PuTTY and CSV files.
+- Encrypted backups that can be restored without changing existing entries.
+- Mosh connections, with a notice when the network is gone.
+- Suggestions while typing, from an encrypted history that can be cleared or turned off.
+- Workspace templates that open saved tabs and splits again.
+- Custom keyboard shortcuts.
+
 ## [0.1.0] - 2026-12-27
 
 The first version. It is young: keep a copy of important keys and passwords elsewhere. The
