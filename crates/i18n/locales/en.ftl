@@ -22,7 +22,7 @@ delete-many-question = { $count ->
    *[other] Delete { $count } entries?
 }
 delete-group-content = Delete with its content
-delete-group-hint = Hosts and groups inside a deleted group move one level up.
+delete-group-hint = Hosts and groups inside a deleted group are kept and move out of it.
 delete-synced-hint = They also go away on your other synced computers.
 delete-kept = { $count ->
     [one] { $count } entry is still used by others and was kept.

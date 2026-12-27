@@ -1,7 +1,6 @@
 //! Deletes entries together with what only they use.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use termirust_vault::{
     Forward, Group, GroupId, Host, Identity, KnownHost, Proxy, Result, SessionLog, Settings,
@@ -30,10 +29,16 @@ pub fn with_content(items: &HashSet<Item>, data: &Data) -> HashSet<Item> {
     }
 }
 
+#[derive(Default)]
+pub struct Deleted {
+    /// How many entries stay because others still use them.
+    pub kept: usize,
+    /// Their files can go once the deletion is stored, and not before: it can still fail.
+    pub logs: Vec<SessionLog>,
+}
+
 /// Everything is read again in here: syncing can have changed it since the user looked.
-/// Returns how many entries stay because others still use them. `logs` is where the
-/// recordings are.
-pub fn delete(w: &Writer<'_>, items: &HashSet<Item>, logs: Option<&Path>) -> Result<usize> {
+pub fn delete(w: &Writer<'_>, items: &HashSet<Item>) -> Result<Deleted> {
     // Logins that were entered in a host or group go with it.
     let mut own = HashSet::new();
     let mut used: Vec<Settings> = Vec::new();
@@ -88,7 +93,7 @@ pub fn delete(w: &Writer<'_>, items: &HashSet<Item>, logs: Option<&Path>) -> Res
         }
     }
 
-    let mut kept = 0;
+    let mut deleted = Deleted::default();
     let mut keys = HashSet::new();
     for identity in w.list::<Identity>()? {
         let id = identity.id;
@@ -99,13 +104,13 @@ pub fn delete(w: &Writer<'_>, items: &HashSet<Item>, logs: Option<&Path>) -> Res
         if (is_wanted || is_own) && !is_used {
             w.delete::<Identity>(id.uuid())?;
         } else {
-            kept += usize::from(is_wanted);
+            deleted.kept += usize::from(is_wanted);
             keys.extend(identity.key);
         }
     }
     for key in w.list::<SshKey>()? {
         match (items.contains(&Item::Key(key.id)), keys.contains(&key.id)) {
-            (true, true) => kept += 1,
+            (true, true) => deleted.kept += 1,
             (true, false) => w.delete::<SshKey>(key.id.uuid())?,
             _ => {}
         }
@@ -114,7 +119,7 @@ pub fn delete(w: &Writer<'_>, items: &HashSet<Item>, logs: Option<&Path>) -> Res
         // Connecting without the proxy could reveal what it is meant to hide.
         let is_used = used.iter().any(|settings| settings.proxy == Some(proxy.id));
         match (items.contains(&Item::Proxy(proxy.id)), is_used) {
-            (true, true) => kept += 1,
+            (true, true) => deleted.kept += 1,
             (true, false) => w.delete::<Proxy>(proxy.id.uuid())?,
             _ => {}
         }
@@ -131,10 +136,9 @@ pub fn delete(w: &Writer<'_>, items: &HashSet<Item>, logs: Option<&Path>) -> Res
         for log in w.list::<SessionLog>()? {
             if items.contains(&Item::Log(log.id)) {
                 w.delete::<SessionLog>(log.id.uuid())?;
-                // Without its key the file is worthless, so a leftover does no harm.
-                logs.map_or(Ok(()), |dir| log.delete(dir))?;
+                deleted.logs.push(log);
             }
         }
     }
-    Ok(kept)
+    Ok(deleted)
 }

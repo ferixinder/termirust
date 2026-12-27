@@ -271,11 +271,11 @@ fn a_login_that_others_use_by_now_is_not_deleted(cx: &mut TestAppContext) {
         w.put(&login)?;
         w.put(&user)?;
         w.put(&mine)?;
-        deletion::delete(w, &HashSet::from([host]), None).map(|_| ())
+        deletion::delete(w, &HashSet::from([host])).map(|_| ())
     });
     cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
     change(cx, move |w| {
-        deletion::delete(w, &HashSet::from([Item::Group(group)]), None).map(|_| ())
+        deletion::delete(w, &HashSet::from([Item::Group(group)])).map(|_| ())
     });
     cx.read(|cx| assert!(data(cx).identities.is_empty()));
 }
@@ -383,6 +383,34 @@ fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let group = folder("group", None);
+    let mut leaves = place("leaves", Some(group.id));
+    let stays = place("stays", Some(group.id));
+    let (all, first) = ((group, stays), leaves.clone());
+    change(cx, move |w| {
+        w.put(&all.0)?;
+        w.put(&all.1)?;
+        w.put(&first)
+    });
+    window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
+    // Edit, delete, delete with its content.
+    for key in ["down", "down", "down", "enter"] {
+        window.press(key, cx);
+    }
+    // Another computer moves it while the question is open.
+    leaves.group = None;
+    change(cx, move |w| w.put(&leaves));
+    window.click("ok", cx);
+    assert_eq!(host_labels(cx).len(), 2);
+    // It asks again, about what is there now.
+    window.click("ok", cx);
+    assert_eq!(host_labels(cx), ["leaves"]);
+    cx.read(|cx| assert!(data(cx).groups.is_empty()));
+}
+
+#[gpui_kit::test]
 fn groups_go_with_or_without_their_content(cx: &mut TestAppContext) {
     let _window = open(cx);
     let outer = folder("outer", None);
@@ -428,7 +456,7 @@ fn groups_go_with_or_without_their_content(cx: &mut TestAppContext) {
             Item::Identity(login_id),
         ];
         count.store(
-            deletion::delete(w, &HashSet::from(items), None)?,
+            deletion::delete(w, &HashSet::from(items))?.kept,
             Ordering::SeqCst,
         );
         Ok(())
@@ -443,7 +471,7 @@ fn groups_go_with_or_without_their_content(cx: &mut TestAppContext) {
     let items =
         cx.read(|cx| deletion::with_content(&HashSet::from([Item::Group(outer_id)]), data(cx)));
     assert_eq!(items.len(), 2);
-    change(cx, move |w| deletion::delete(w, &items, None).map(|_| ()));
+    change(cx, move |w| deletion::delete(w, &items).map(|_| ()));
     assert_eq!(host_labels(cx), ["user"]);
     cx.read(|cx| assert!(data(cx).forwards.is_empty() && data(cx).groups.is_empty()));
 }

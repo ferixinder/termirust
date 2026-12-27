@@ -13,7 +13,7 @@ use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_fl
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::{ForwardId, GroupId, HostId, Protocol, SnippetId, TemplateId};
+use termirust_vault::{Error, ForwardId, GroupId, HostId, Protocol, SnippetId, TemplateId};
 
 use crate::deletion;
 use crate::editor::{Item, vault_error};
@@ -356,10 +356,11 @@ impl Explorer {
 
     /// Asks, and then deletes what is selected.
     fn delete(&mut self, with_content: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut items: HashSet<Item> = self.chosen().into_iter().collect();
-        if with_content {
-            items = deletion::with_content(&items, data(cx));
-        }
+        let chosen: HashSet<Item> = self.chosen().into_iter().collect();
+        let items = match with_content {
+            true => deletion::with_content(&chosen, data(cx)),
+            false => chosen.clone(),
+        };
         if items.is_empty() {
             return;
         }
@@ -373,7 +374,9 @@ impl Explorer {
         let hints: Vec<_> = hints.into_iter().flatten().map(|msg| t(msg, cx)).collect();
         let hint = SharedString::from(hints.join(" "));
         let question = i18n(cx).text_with(Msg::DeleteManyQuestion, "count", items.len());
-        let items = Rc::new(items);
+        // With the content, what the user chose is kept next to what was shown.
+        let chosen = with_content.then_some(chosen);
+        let items = Rc::new((items, chosen));
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, items) = (this.clone(), items.clone());
@@ -385,24 +388,50 @@ impl Explorer {
                 .cancel_text(t(Msg::Cancel, cx))
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    let items = HashSet::clone(&items);
-                    let _ = this.update(cx, |this, cx| this.delete_now(items, window, cx));
+                    let (items, chosen) = (*items).clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.delete_now(items, chosen, window, cx);
+                    });
                     true
                 })
         });
     }
 
-    fn delete_now(&mut self, items: HashSet<Item>, window: &mut Window, cx: &mut Context<Self>) {
-        let logs = log_dir(cx);
-        let wanted = items.clone();
+    /// `chosen` are the groups among `items` that go with their content.
+    fn delete_now(
+        &mut self,
+        items: HashSet<Item>,
+        chosen: Option<HashSet<Item>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = log_dir(cx);
         let done = store(cx).update(cx, |store, cx| {
-            store.change(cx, move |w| deletion::delete(w, &wanted, logs.as_deref()))
+            store.with_vault(cx, move |vault| {
+                let deleted = vault.write(|w| {
+                    if let Some(chosen) = chosen {
+                        // Something can have moved into or out of a group since the question.
+                        let now = deletion::with_content(&chosen, &Data::editable(w)?);
+                        if now != items {
+                            return Ok(None);
+                        }
+                    }
+                    deletion::delete(w, &items).map(Some)
+                })?;
+                let logs = deleted.iter().flat_map(|deleted| &deleted.logs);
+                for (log, dir) in logs.zip(dir.iter().cycle()) {
+                    // Without its key the file is worthless, so a leftover does no harm.
+                    let _ = log.delete(dir);
+                }
+                Ok::<_, Error>(deleted.map(|deleted| deleted.kept))
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = done.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let kept = match result {
-                    Ok(kept) => kept,
+                    Ok(Some(kept)) => kept,
+                    Ok(None) => return this.delete(true, window, cx),
                     Err(err) => {
                         let text = vault_error(&err, cx);
                         return window.push_notification(Notification::error(text), cx);

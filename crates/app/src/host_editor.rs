@@ -545,7 +545,7 @@ impl HostEditor {
             Target::Group(group) => Item::Group(group.id),
         };
         commit(self, cx, EditorEvent::Closed, move |w| {
-            deletion::delete(w, &HashSet::from([item]), None).map(|_| ())
+            deletion::delete(w, &HashSet::from([item])).map(|_| ())
         });
     }
 
