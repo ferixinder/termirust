@@ -114,7 +114,10 @@ which of them are active.
 
 ### Sync through your own server
 
-Keep hosts, logins, snippets and everything else in the vault the same on all your computers.
+Keep hosts, groups, logins, keys, proxies, port forwards and snippets the same on all your
+computers. Serial connections, workspace templates, command history and session logs stay where
+they are, and every computer checks the keys of servers itself.
+
 You run the server yourself, on a VPS, at home or on a NAS, with or without a domain. It is off
 until you set it up in the settings.
 
@@ -169,8 +172,9 @@ See the [roadmap](docs/ROADMAP.md) for all phases.
   and the keychain alone can no longer open the vault. You can lock the vault at any time.
   Changing the password also replaces the vault key and encrypts all entries again.
 - **Session logs** are separate files, each with a key of its own that is stored in the vault.
-- **Synced data** is encrypted and signed with keys that only your computers have. A changed,
-  missing or replaced record is noticed. The server sees device counts, sizes, times and IP
+- **Synced data** is encrypted and signed with keys that only your computers have. A changed or
+  forged record is noticed. A server that withholds the newest changes from a computer may not
+  be. The server sees device counts, sizes, times and IP
   addresses. [`docs/SYNC.md`](docs/SYNC.md) describes the protocol.
 - **Terminal output is not trusted.** Programs on a server cannot read or write your
   clipboard, and control characters are removed from text you paste.

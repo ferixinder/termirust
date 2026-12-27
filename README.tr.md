@@ -115,8 +115,12 @@ olduğunu listede görürsün.
 
 ### Kendi sunucunla eşitleme
 
-Sunucuların, giriş bilgilerin, komut parçaların ve kasadaki diğer her şey tüm bilgisayarlarında
-aynı kalır. Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
+Sunucuların, grupların, giriş bilgilerin, anahtarların, proxy'lerin, port yönlendirmelerin ve komut
+parçaların tüm bilgisayarlarında aynı kalır. Seri bağlantılar, çalışma alanı
+şablonları, komut geçmişi ve oturum kayıtları bulundukları bilgisayarda kalır. Sunucuların
+anahtarlarını da her bilgisayar kendisi doğrular.
+
+Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
 çalıştırırsın. Ayarlardan kurana kadar kapalıdır.
 
 - Her şey bilgisayarından çıkmadan şifrelenir. Sunucu içeriği okuyamaz.
@@ -175,7 +179,8 @@ Tüm aşamalar [yol haritasında](docs/ROADMAP.md) (İngilizce).
 - **Oturum kayıtları** ayrı dosyalardır. Her birinin kendi anahtarı vardır ve bu anahtar
   kasada durur.
 - **Eşitlenen veriler** yalnızca bilgisayarlarında bulunan anahtarlarla şifrelenir ve imzalanır.
-  Değiştirilen, eksilen veya başkasıyla değiştirilen bir kayıt fark edilir. Sunucu; cihaz
+  Değiştirilen veya sahte bir kayıt fark edilir. En yeni değişiklikleri bir bilgisayardan saklayan
+  bir sunucu ise fark edilmeyebilir. Sunucu; cihaz
   sayısını, boyutları, zamanları ve IP adreslerini görür. Protokolün ayrıntıları
   [`docs/SYNC.md`](docs/SYNC.md) dosyasında (İngilizce).
 - **Terminal çıktısına güvenilmez.** Sunucudaki programlar panonu okuyamaz ve değiştiremez.
