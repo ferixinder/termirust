@@ -130,7 +130,8 @@ jobs:
           printf 'COMPOSE_FILE=compose.domain.yaml\nDOMAIN=localhost\n' > .env
           docker compose run --rm sync endpoint --apply > after
           if diff before after; then exit 1; fi
-          docker compose up -d --wait
+          # Shows who has the port when it is taken.
+          docker compose up -d --wait || { sudo ss -tanp '( sport = :80 or sport = :443 )'; exit 1; }
           ask() { curl -sk --retry 10 --retry-all-errors -w '%{http_code}' "$@" https://localhost/v1/none; }
           test "$(ask --tlsv1.3 -o /dev/null)" = 404
           if curl -sk --tls-max 1.2 https://localhost/v1/none; then exit 1; fi
