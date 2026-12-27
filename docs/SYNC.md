@@ -479,7 +479,7 @@ them and creates setup codes. The page never gets hosts or keys.
   it has. Whoever has a locked computer may still know the password, so the page says to set a
   new one.
 - **Admin.** The first account of a server, or what `termirust-sync admin` says. After the update
-  of a server with several accounts there is none until then. An admin cannot
+  of a server that has accounts there is none until then. An admin cannot
   lock out their own account, read other accounts or delete them.
 - **Trust.** Unlike the app, the page comes from the server each time. A manipulated server can
   hand out a page that steals the password, and with it everything in the account. Whoever does

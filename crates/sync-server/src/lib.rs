@@ -237,12 +237,12 @@ impl Relay {
             )?;
         }
         if version < 4 {
-            // Among several nobody can tell who runs the server, so that has to be said. Every
-            // step of `logins` ends the sessions of the page.
+            // The accounts do not tell who runs the server, not even a single one: the first may
+            // be deleted. So that has to be said. Every step of `logins` ends the sessions of
+            // the page.
             tx.execute_batch(
                 "ALTER TABLE accounts ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE accounts ADD COLUMN logins INTEGER NOT NULL DEFAULT 0;
-                 UPDATE accounts SET admin=1 WHERE (SELECT count(*) FROM accounts)=1;
                  CREATE TABLE computers (
                      account BLOB REFERENCES accounts ON DELETE CASCADE,
                      device BLOB,
