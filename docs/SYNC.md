@@ -530,9 +530,10 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 Lock patched releases without defaults. Check providers, advisories and licenses.
 Use the crypto versions already in Cargo.lock. Do not add a second major version.
 
-- [opaque-ke](https://docs.rs/crate/opaque-ke/4.0.1) 4.0 (MIT OR Apache-2.0, ristretto255, argon2) for
-  the sign-in. It brings older majors of the crypto crates. Keep it behind one module and
-  move on when 5.0 is released. CI checks its advisories.
+- [opaque-ke](https://docs.rs/crate/opaque-ke/5.0.0-pre.0) =5.0.0-pre.0 (MIT OR Apache-2.0,
+  ristretto255) for the sign-in. The stable 4.0.1 needs crates with known vulnerabilities
+  (RUSTSEC-2026-0387 and 0620), so this is the one prerelease. Keep it behind one module. A test
+  signs in with an entry that 4.0.1 made. Move on when 5.0 is released.
 - MIT: axum 0.8 (http1, tokio), tokio 1 (rt-multi-thread, net, time, sync, macros),
   rusqlite (bundled SQLite, public domain). [tokio-rustls](https://docs.rs/crate/tokio-rustls/latest/features) 0.26 (MIT OR Apache-2.0, ring).
 - [rustls](https://docs.rs/crate/rustls/0.23.35/features) 0.23 (Apache-2.0 OR ISC OR MIT,

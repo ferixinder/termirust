@@ -4,20 +4,22 @@
 //! does not know. That key opens the [`Locker`] with the secrets of the sign-in device.
 //! Nothing outside of this module sees the library behind it.
 
+use std::convert::Infallible;
+
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac as _};
 use opaque_ke::errors::InternalError;
-use opaque_ke::generic_array::{ArrayLength, GenericArray};
-use opaque_ke::rand::{CryptoRng, Error as RandError, RngCore};
+use opaque_ke::hybrid_array::{Array, ArraySize};
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
     ClientRegistrationFinishParameters, CredentialFinalization, CredentialRequest,
     CredentialResponse, Identifiers, RegistrationRequest, RegistrationResponse, RegistrationUpload,
     Ristretto255, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup, TripleDh,
 };
+use rand_core::{TryCryptoRng, TryRng};
 use sha2::Sha256;
 use zeroize::{Zeroize as _, Zeroizing};
 
@@ -45,7 +47,7 @@ struct Suite;
 
 impl CipherSuite for Suite {
     type OprfCs = Ristretto255;
-    type KeyExchange = TripleDh<Ristretto255, sha2_old::Sha512>;
+    type KeyExchange = TripleDh<Ristretto255, sha2::Sha512>;
     type Ksf = Stretch;
 }
 
@@ -72,11 +74,8 @@ impl Stretch {
 }
 
 impl opaque_ke::ksf::Ksf for Stretch {
-    fn hash<L: ArrayLength<u8>>(
-        &self,
-        input: GenericArray<u8, L>,
-    ) -> Result<GenericArray<u8, L>, InternalError> {
-        let mut output = GenericArray::default();
+    fn hash<L: ArraySize>(&self, input: Array<u8, L>) -> Result<Array<u8, L>, InternalError> {
+        let mut output = Array::default();
         Self::derive(&input, &mut output).ok_or(InternalError::KsfError)?;
         Ok(output)
     }
@@ -88,34 +87,32 @@ struct Random {
     failed: bool,
 }
 
-impl RngCore for Random {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for Random {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         let mut bytes = [0; 4];
-        self.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         let mut bytes = [0; 8];
-        self.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
-    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Infallible> {
         if getrandom::fill(bytes).is_err() {
             // Not zeros, which could make it draw again forever. The result is thrown away.
             bytes.fill(1);
             self.failed = true;
         }
-    }
-
-    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), RandError> {
-        self.fill_bytes(bytes);
         Ok(())
     }
 }
 
-impl CryptoRng for Random {}
+impl TryCryptoRng for Random {}
 
 impl Random {
     /// Gives `value` out only when every draw for it was random.

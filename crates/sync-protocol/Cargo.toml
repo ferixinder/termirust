@@ -18,9 +18,8 @@ getrandom = "0.4"
 # Only for its `zeroize` feature: HKDF would leave derived keys in memory otherwise.
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 hkdf = { version = "0.13", default-features = false }
-# Only `signin` uses these two. They still belong to the generation before.
-opaque-ke = { version = "4.0.1", default-features = false, features = ["ristretto255"] }
-sha2-old = { package = "sha2", version = "0.10", default-features = false }
+# Version 4 needs crates with known vulnerabilities (RUSTSEC-2026-0387 and 0620).
+opaque-ke = { version = "=5.0.0-pre.0", default-features = false, features = ["ristretto255"] }
 hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 idna = "1"

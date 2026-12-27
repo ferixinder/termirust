@@ -1,6 +1,6 @@
 use opaque_ke::CipherSuite;
-use opaque_ke::generic_array::GenericArray;
-use opaque_ke::generic_array::typenum::U64;
+use opaque_ke::hybrid_array::Array;
+use opaque_ke::hybrid_array::sizes::U64;
 use opaque_ke::ksf::Ksf as _;
 use zeroize::Zeroizing;
 
@@ -145,7 +145,7 @@ fn names_and_passwords_have_one_spelling() {
 #[test]
 fn the_password_is_stretched_as_agreed() {
     let stretch = <Suite as CipherSuite>::Ksf::default();
-    let input = GenericArray::<u8, U64>::from([7; 64]);
+    let input = Array::<u8, U64>::from([7; 64]);
     let key = stretch.hash(input).expect("stretched");
     let expected = "8fe3a741443f436efb4f2a619f74a23b93ad1ceb3db178c0dac8e52a012e347f06a3dd94eaba9a60ca9ad14d753a84f4d226bc0bcd4f21e8dfaf456cf32f5563";
     assert_eq!(hex::encode(key), expected);
@@ -207,4 +207,27 @@ fn nothing_leaves_that_was_made_without_randomness() {
     assert!(random.check(()).is_ok());
     random.failed = true;
     assert!(matches!(random.check(()), Err(Error::Random)));
+}
+
+/// Made with opaque-ke 4.0.1. What one version has stored, all later ones have to accept.
+const SETUP_BEFORE: &str = "f9a3cb5baeb2c33be1f758e625ca31ef62b657010be34d68123bb8cfaed9ef10dec9166474629302ccee681c9231c3d5494853cb1ed4c0a183072d79d6b9542f710d0abb76c3104060172271c87811510df8a6f15ee259934b4d6b1deca4ab0c606aa6c41f2f3a6dcc59593a2e9afac9f6039d866acb3c2485351d95ac377444";
+const RECORD_BEFORE: &str = "b25a607098a4de854461addfb24f5e4ef0bd6dca2de836e08947bf482926d5187a9cb208c22e2f68ae225ccc65beb03d82d730630939509b301fcc3720fcec40ee5834709b5aff58a0692b511aa9c852a6344d0062695a475c69e0df90497b888fe3c85754e78deddbde15d04a16d763190a1f0ffb0d1af7fb45091caa2f225b53bade37e92a738891ef461faec5c1409cf9f7932057e9623f877c43710376a77baa9d786565e37936fe1266daae450b3abbc1f569e676b926f05f179e5f5048";
+const EXPORT_BEFORE: &str = "81373a290fc7cad7986fd557474e3340d744b8d8d637a601e89e716a0cd490479003f8c005848891ce3aef3297729c59180098ea08ff413c8b51d837286e3c18";
+
+#[test]
+fn an_entry_from_another_version_still_works() {
+    let setup = Setup::decode(&hex::decode(SETUP_BEFORE).expect("hex")).expect("setup");
+    let record = hex::decode(RECORD_BEFORE).expect("hex");
+    let (name, password) = (name("ferit"), password("correct horse battery"));
+    let (attempt, request) = Attempt::start(&name, &password).expect("started");
+    let known = Some(record.as_slice());
+    let (pending, response) = setup.login(&name, known, &request).expect("answered");
+    let (proven, proof) = attempt.finish(&response).expect("proven");
+    assert_eq!(hex::encode(&*proven.export), EXPORT_BEFORE);
+    let endpoint = Endpoint::new("https://sync.example", [0; 32]).expect("endpoint");
+    let sealed = locker().seal(&name, &proven.export).expect("sealed");
+    let answer = pending
+        .finish(&proof, &endpoint, &sealed)
+        .expect("believed");
+    assert!(proven.open(&answer).is_ok());
 }
