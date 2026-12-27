@@ -232,6 +232,12 @@ impl Workspace {
         match *event {
             ExplorerEvent::Open(item) => self.open(item, window, cx),
             ExplorerEvent::Connect(host) => self.connect(host, window, cx),
+            ExplorerEvent::Files(host) => self.open_files(Some(host), window, cx),
+            ExplorerEvent::Deleted => {
+                let is_editor = |detail: &Detail| matches!(detail.kind, DetailKind::Editor);
+                self.detail = self.detail.take().filter(|detail| !is_editor(detail));
+                cx.notify();
+            }
             ExplorerEvent::Run(snippet) => self.run_snippet(snippet, window, cx),
             ExplorerEvent::OpenTemplate(template) => self.open_template(template, window, cx),
             ExplorerEvent::Toggle(forward) => {

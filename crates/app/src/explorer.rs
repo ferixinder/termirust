@@ -2,22 +2,26 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::assets::IconName;
-use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui::component::notification::Notification;
+use gpui::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_vault::{ForwardId, GroupId, HostId, SnippetId, TemplateId};
+use termirust_vault::{Error, ForwardId, GroupId, HostId, Protocol, SnippetId, TemplateId};
 
-use crate::editor::Item;
-use crate::i18n::t;
+use crate::deletion;
+use crate::editor::{Item, vault_error};
+use crate::i18n::{i18n, t};
 use crate::network_editors::{forward_summary, proxy_name};
-use crate::recording::local_time;
+use crate::recording::{local_time, log_dir};
 use crate::store::{Data, data, store};
+use crate::sync::sync;
 use crate::templates;
 use crate::tunnels::{Status, status, tunnels};
 
@@ -150,6 +154,9 @@ impl New {
 pub enum ExplorerEvent {
     Open(Item),
     Connect(HostId),
+    Files(HostId),
+    /// The entry that is open was deleted.
+    Deleted,
     Run(SnippetId),
     OpenTemplate(TemplateId),
     Toggle(ForwardId),
@@ -172,8 +179,13 @@ pub struct Explorer {
     section: Section,
     search: Entity<InputState>,
     collapsed: HashSet<GroupId>,
-    selected: Option<Item>,
+    selected: HashSet<Item>,
+    /// The one that is open next to the panel.
+    shown: Option<Item>,
+    /// Where a range begins.
+    anchor: Option<Item>,
     rows: Vec<Row>,
+    focus: FocusHandle,
     _subscriptions: [Subscription; 3],
 }
 
@@ -195,8 +207,11 @@ impl Explorer {
             section: Section::Hosts,
             search,
             collapsed: HashSet::new(),
-            selected: None,
+            selected: HashSet::new(),
+            shown: None,
+            anchor: None,
             rows: Vec::new(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -215,13 +230,48 @@ impl Explorer {
     }
 
     pub fn select(&mut self, item: Option<Item>, cx: &mut Context<Self>) {
-        self.selected = item;
+        self.selected = item.into_iter().collect();
+        self.shown = item;
+        self.anchor = item;
+        cx.notify();
+    }
+
+    /// The selected entries that can be seen. What is hidden by a search or a closed group
+    /// must not be deleted without notice.
+    fn chosen(&self) -> Vec<Item> {
+        let items = self.rows.iter().filter_map(|row| row.item);
+        items.filter(|item| self.selected.contains(item)).collect()
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = self.rows.iter().filter_map(|row| row.item).collect();
+        cx.notify();
+    }
+
+    /// Adds, removes or marks a range without opening anything.
+    fn mark(&mut self, item: Item, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let place = |item: Item| self.rows.iter().position(|row| row.item == Some(item));
+        let range = self.anchor.and_then(place).zip(place(item));
+        match range.filter(|_| modifiers.shift) {
+            Some((from, to)) => {
+                let rows = &self.rows[from.min(to)..=from.max(to)];
+                self.selected = rows.iter().filter_map(|row| row.item).collect();
+            }
+            None => {
+                self.anchor = Some(item);
+                if !self.selected.remove(&item) {
+                    self.selected.insert(item);
+                }
+            }
+        }
         cx.notify();
     }
 
     /// The group that is selected or contains the selected host.
     pub fn current_group(&self, cx: &App) -> Option<GroupId> {
-        match self.selected? {
+        let mut selected = self.selected.iter();
+        let only = selected.next().filter(|_| selected.next().is_none());
+        match *only? {
             Item::Group(id) => Some(id),
             Item::Host(id) => data(cx).hosts.iter().find(|h| h.id == id)?.group,
             _ => None,
@@ -271,7 +321,13 @@ impl Explorer {
         self.rebuild(cx);
     }
 
-    fn on_click(&mut self, item: Item, clicks: usize, cx: &mut Context<Self>) {
+    fn on_click(&mut self, item: Item, event: &ClickEvent, cx: &mut Context<Self>) {
+        let clicks = event.click_count();
+        let modifiers = event.modifiers();
+        if modifiers.shift || modifiers.secondary(cx) {
+            // Each click counts, also when two follow each other quickly.
+            return self.mark(item, modifiers, cx);
+        }
         match item {
             Item::Host(id) if clicks == 2 => cx.emit(ExplorerEvent::Connect(id)),
             Item::Group(id) if clicks == 2 => self.toggle(id, cx),
@@ -281,6 +337,289 @@ impl Explorer {
             item if clicks == 1 => self.open(item, cx),
             _ => {}
         }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Not while typing in the search.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let key = &event.keystroke;
+        match key.key.as_str() {
+            "delete" => self.delete(false, window, cx),
+            "backspace" if cfg!(target_os = "macos") => self.delete(false, window, cx),
+            "a" if key.modifiers.secondary(cx) => self.select_all(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Asks, and then deletes what is selected.
+    fn delete(&mut self, with_content: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen: HashSet<Item> = self.chosen().into_iter().collect();
+        let items = match with_content {
+            true => deletion::with_content(&chosen, data(cx)),
+            false => chosen.clone(),
+        };
+        if items.is_empty() {
+            return;
+        }
+        let is_synced = sync(cx).read(cx).status.is_some();
+        let has_group = items.iter().any(|item| matches!(item, Item::Group(_)));
+        let hints = [
+            (has_group && !with_content).then_some(Msg::DeleteGroupHint),
+            is_synced.then_some(Msg::DeleteSyncedHint),
+            Some(Msg::DeleteHint),
+        ];
+        let hints: Vec<_> = hints.into_iter().flatten().map(|msg| t(msg, cx)).collect();
+        let hint = SharedString::from(hints.join(" "));
+        let question = i18n(cx).text_with(Msg::DeleteManyQuestion, "count", items.len());
+        // With the content, what the user chose is kept next to what was shown.
+        let chosen = with_content.then_some(chosen);
+        let items = Rc::new((items, chosen));
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (this, items) = (this.clone(), items.clone());
+            dialog
+                .title(question.clone())
+                .description(hint.clone())
+                .ok_text(t(Msg::Delete, cx))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(t(Msg::Cancel, cx))
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let (items, chosen) = (*items).clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.delete_now(items, chosen, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    /// `chosen` are the groups among `items` that go with their content.
+    fn delete_now(
+        &mut self,
+        items: HashSet<Item>,
+        chosen: Option<HashSet<Item>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = log_dir(cx);
+        let done = store(cx).update(cx, |store, cx| {
+            store.with_vault(cx, move |vault| {
+                let deleted = vault.write(|w| {
+                    if let Some(chosen) = chosen {
+                        // Something can have moved into or out of a group since the question.
+                        let now = deletion::with_content(&chosen, &Data::editable(w)?);
+                        if now != items {
+                            return Ok(None);
+                        }
+                    }
+                    deletion::delete(w, &items).map(Some)
+                })?;
+                Ok::<_, Error>(deleted.map(|deleted| {
+                    let logs = deleted.logs.iter().zip(dir.iter().cycle());
+                    let left = logs.filter(|(log, dir)| log.delete(dir).is_err());
+                    (deleted.kept, left.count())
+                }))
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (kept, left) = match result {
+                    Ok(Some(counts)) => counts,
+                    Ok(None) => return this.delete(true, window, cx),
+                    Err(err) => {
+                        let text = vault_error(&err, cx);
+                        return window.push_notification(Notification::error(text), cx);
+                    }
+                };
+                if kept > 0 {
+                    let text = i18n(cx).text_with(Msg::DeleteKept, "count", kept);
+                    window.push_notification(Notification::warning(text), cx);
+                }
+                if left > 0 {
+                    let text = i18n(cx).text_with(Msg::DeleteFilesLeft, "count", left);
+                    window.push_notification(Notification::warning(text), cx);
+                }
+                let is_there = |item: &Item| data(cx).contains(*item);
+                this.selected.retain(is_there);
+                if this.shown.is_some_and(|item| !is_there(&item)) {
+                    this.shown = None;
+                    cx.emit(ExplorerEvent::Deleted);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The menu for the selected entries, and for the section below that.
+    fn menu(&self, menu: PopupMenu, this: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        let event = |msg: Msg, icon, event: fn(Item) -> Option<ExplorerEvent>, item: Item| {
+            let this = this.clone();
+            PopupMenuItem::new(t(msg, cx))
+                .icon(icon)
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |_, cx| {
+                        if let Some(event) = event(item) {
+                            cx.emit(event);
+                        }
+                    });
+                })
+        };
+        let delete = |msg: Msg, with_content: bool| {
+            let this = this.clone();
+            PopupMenuItem::new(t(msg, cx))
+                .icon(IconName::Trash)
+                .on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.delete(with_content, window, cx));
+                })
+        };
+        let chosen = self.chosen();
+        let mut menu = menu;
+        if let [item] = chosen[..] {
+            menu = match item {
+                Item::Host(id) => {
+                    let host = data(cx).host(id);
+                    let connect = event(
+                        Msg::Connect,
+                        IconName::SquareTerminal,
+                        |item| match item {
+                            Item::Host(id) => Some(ExplorerEvent::Connect(id)),
+                            _ => None,
+                        },
+                        item,
+                    );
+                    let files = event(
+                        Msg::Files,
+                        IconName::FolderOpen,
+                        |item| match item {
+                            Item::Host(id) => Some(ExplorerEvent::Files(id)),
+                            _ => None,
+                        },
+                        item,
+                    );
+                    let menu = menu.item(connect);
+                    match host.is_some_and(|host| host.protocol == Protocol::Ssh) {
+                        true => menu.item(files),
+                        false => menu,
+                    }
+                }
+                Item::Snippet(_) => menu.item(event(
+                    Msg::Run,
+                    IconName::SquareTerminal,
+                    |item| match item {
+                        Item::Snippet(id) => Some(ExplorerEvent::Run(id)),
+                        _ => None,
+                    },
+                    item,
+                )),
+                Item::Template(_) => menu.item(event(
+                    Msg::Open,
+                    IconName::LayoutTemplate,
+                    |item| match item {
+                        Item::Template(id) => Some(ExplorerEvent::OpenTemplate(id)),
+                        _ => None,
+                    },
+                    item,
+                )),
+                Item::Forward(id) => {
+                    let label = match tunnels(cx).read(cx).is_running(id) {
+                        true => Msg::Stop,
+                        false => Msg::Start,
+                    };
+                    menu.item(event(
+                        label,
+                        IconName::ArrowLeftRight,
+                        |item| match item {
+                            Item::Forward(id) => Some(ExplorerEvent::Toggle(id)),
+                            _ => None,
+                        },
+                        item,
+                    ))
+                }
+                _ => menu,
+            };
+            let label = match item {
+                // There is nothing to change in these.
+                Item::KnownHost(_) | Item::Log(_) => Msg::Open,
+                _ => Msg::Edit,
+            };
+            let this = this.clone();
+            menu = menu.item(
+                PopupMenuItem::new(t(label, cx))
+                    .icon(IconName::Pencil)
+                    .on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.open(item, cx));
+                    }),
+            );
+        }
+        if !chosen.is_empty() {
+            menu = menu.separator().item(delete(Msg::Delete, false));
+            if chosen.iter().any(|item| matches!(item, Item::Group(_))) {
+                menu = menu.item(delete(Msg::DeleteGroupContent, true));
+            }
+            menu = menu.separator();
+        }
+        for &new in self.section.creates() {
+            let this = this.clone();
+            menu = menu.item(
+                PopupMenuItem::new(t(new.title(), cx))
+                    .icon(new.icon())
+                    .on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |_, cx| cx.emit(ExplorerEvent::New(new)));
+                    }),
+            );
+        }
+        let this = this.clone();
+        menu.item(
+            PopupMenuItem::new(t(Msg::SelectAll, cx)).on_click(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.focus.focus(window, cx);
+                    this.select_all(cx);
+                });
+            }),
+        )
+    }
+
+    /// Shown while several entries are selected.
+    fn render_selection(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = i18n(cx).text_with(Msg::Selected, "count", count);
+        h_flex()
+            .flex_shrink_0()
+            .px_3()
+            .py_2()
+            .justify_between()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().text_sm().child(text))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("clear-selection")
+                            .ghost()
+                            .small()
+                            .label(t(Msg::Cancel, cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.selected = this.shown.into_iter().collect();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("delete-selected")
+                            .danger()
+                            .small()
+                            .icon(IconName::Trash)
+                            .label(t(Msg::Delete, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.delete(false, window, cx);
+                            })),
+                    ),
+            )
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -353,7 +692,7 @@ impl Explorer {
                         .child(row.title)
                         .into_any_element();
                 };
-                let selected = self.selected == Some(item);
+                let selected = self.selected.contains(&item);
                 let icon = match item {
                     Item::Host(_) => IconName::Server,
                     Item::Group(_) if row.expanded == Some(true) => IconName::FolderOpen,
@@ -379,6 +718,7 @@ impl Explorer {
                 };
                 let content = h_flex()
                     .id(("row", index))
+                    .test_support()
                     .relative()
                     .h_full()
                     .pl(px(8. + 14. * row.depth as f32))
@@ -418,9 +758,21 @@ impl Explorer {
                             .text_color(muted)
                             .child(row.detail),
                     )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        this.on_click(item, event.click_count(), cx);
-                    }));
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.on_click(item, event, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| {
+                            this.focus.focus(window, cx);
+                            if !this.selected.contains(&item) {
+                                this.selected = HashSet::from([item]);
+                                this.anchor = Some(item);
+                                cx.notify();
+                            }
+                        }),
+                    );
                 let content = match (item, row.expanded) {
                     (Item::Group(id), Some(expanded)) => content.child(
                         Button::new(("toggle", index))
@@ -507,11 +859,24 @@ impl Render for Explorer {
             self.render_empty(cx).into_any_element()
         } else {
             let rows = cx.processor(|this, range, _, cx| this.render_rows(range, cx));
-            uniform_list("rows", self.rows.len(), rows)
+            let this = cx.weak_entity();
+            div()
+                .id("explorer")
+                .test_support()
                 .flex_1()
                 .min_h_0()
+                .w_full()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .child(uniform_list("rows", self.rows.len(), rows).size_full())
+                .context_menu(move |menu, _, cx| match this.upgrade() {
+                    Some(explorer) => explorer.read(cx).menu(menu, &this, cx),
+                    None => menu,
+                })
                 .into_any_element()
         };
+        let count = self.chosen().len();
+        let selection = (count > 1).then(|| self.render_selection(count, cx).into_any_element());
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -519,6 +884,7 @@ impl Render for Explorer {
             .text_color(theme.sidebar_foreground)
             .child(self.render_header(cx))
             .child(list)
+            .children(selection)
     }
 }
 

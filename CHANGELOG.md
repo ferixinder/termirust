@@ -5,6 +5,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Select several entries in the side panel with Ctrl or Cmd and Shift, and delete them together.
+- A right click in the side panel opens a menu, for example to connect, edit or delete. A group
+  can be deleted with everything inside it.
+
 ### Changed
 
 - A computer that was removed from syncing deletes the synced hosts, logins and snippets itself.

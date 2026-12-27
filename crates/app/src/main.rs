@@ -10,6 +10,7 @@ mod browser;
 mod choices;
 mod connect;
 mod credential_editors;
+mod deletion;
 mod dial;
 mod editor;
 mod explorer;

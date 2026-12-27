@@ -1,5 +1,7 @@
 //! The form for hosts and groups, which share their connection settings.
 
+use std::collections::HashSet;
+
 use gpui::component::button::Button;
 use gpui::component::input::{InputState, TextareaState};
 use gpui::component::{Sizable as _, h_flex};
@@ -8,9 +10,10 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{
     FlowControl, Group, GroupId, Host, HostId, Identity, IdentityId, KeyId, Parity, Protocol,
-    ProxyId, Secret, SerialLine, Settings, SnippetId, Writer, group_chain,
+    ProxyId, Secret, SerialLine, Settings, SnippetId, group_chain,
 };
 
+use crate::deletion;
 use crate::editor::{Editor, EditorEvent, Item, commit, delete_button, reject, save_button};
 use crate::form::{
     Choices, area, choices, chosen, input, options, page, password, password_input, picked, row,
@@ -86,23 +89,6 @@ impl Editor for HostEditor {
     fn seen(&mut self) -> Option<&mut Option<u64>> {
         Some(&mut self.seen)
     }
-}
-
-/// Deletes the login of an entry that is already gone, unless it has got a name or another
-/// user by now.
-pub fn delete_own(w: &Writer<'_>, own: Option<IdentityId>) -> termirust_vault::Result<()> {
-    let is_used = |settings: &Settings| own.is_some() && settings.identity == own;
-    if w.list::<Host>()?.iter().any(|h| is_used(&h.settings))
-        || w.list::<Group>()?.iter().any(|g| is_used(&g.settings))
-    {
-        return Ok(());
-    }
-    let own = own.map(|id| id.uuid());
-    let all = w.list::<Identity>()?;
-    let mut own = all
-        .iter()
-        .filter(|i| Some(i.id.uuid()) == own && i.label.is_empty());
-    own.try_for_each(|i| w.delete::<Identity>(i.id.uuid()))
 }
 
 impl HostEditor {
@@ -554,44 +540,13 @@ impl HostEditor {
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
-        let all = data(cx);
-        let own = self.own_identity(all).map(|i| i.id);
-        match &self.target {
-            Target::Host(host) => {
-                let id = host.id;
-                // Everything is read again in there: syncing can have changed it.
-                commit(self, cx, EditorEvent::Closed, move |w| {
-                    let forwards = w.list::<termirust_vault::Forward>()?;
-                    for forward in forwards.iter().filter(|f| f.host == id) {
-                        w.delete::<termirust_vault::Forward>(forward.id.uuid())?;
-                    }
-                    w.delete::<Host>(id.uuid())?;
-                    delete_own(w, own)
-                });
-            }
-            Target::Group(group) => {
-                let id = group.id;
-                commit(self, cx, EditorEvent::Closed, move |w| {
-                    // The content moves one level up instead of being deleted with the group.
-                    let groups = w.list::<Group>()?;
-                    let parent = groups.iter().find(|g| g.id == id).and_then(|g| g.parent);
-                    for mut host in w.list::<Host>()? {
-                        if host.group == Some(id) {
-                            host.group = parent;
-                            w.put(&host)?;
-                        }
-                    }
-                    for mut group in groups {
-                        if group.parent == Some(id) {
-                            group.parent = parent;
-                            w.put(&group)?;
-                        }
-                    }
-                    w.delete::<Group>(id.uuid())?;
-                    delete_own(w, own)
-                });
-            }
-        }
+        let item = match &self.target {
+            Target::Host(host) => Item::Host(host.id),
+            Target::Group(group) => Item::Group(group.id),
+        };
+        commit(self, cx, EditorEvent::Closed, move |w| {
+            deletion::delete(w, &HashSet::from([item])).map(|_| ())
+        });
     }
 
     fn title(&self, cx: &App) -> SharedString {
