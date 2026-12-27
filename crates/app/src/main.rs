@@ -31,6 +31,8 @@ mod setup;
 mod shortcuts;
 mod shortcuts_page;
 mod store;
+mod sync;
+mod sync_page;
 mod templates;
 mod terminal_view;
 #[cfg(test)]
@@ -72,6 +74,8 @@ fn main() {
             i18n::init(cx);
             theme::init(cx);
             store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
+            let connect = || Box::new(termirust_sync_client::Https::default()) as _;
+            sync::init(Arc::new(connect), cx);
             tunnels::init(cx);
             shortcuts::init(cx);
             updates::init(Arc::new(updates::github), cx);

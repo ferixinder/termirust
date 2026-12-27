@@ -12,6 +12,7 @@ publish.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 futures-lite.workspace = true
+gethostname = "1"
 gpui-kit.workspace = true
 jiff.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -24,6 +25,7 @@ termirust-i18n.workspace = true
 termirust-import.workspace = true
 termirust-mosh.workspace = true
 termirust-ssh.workspace = true
+termirust-sync-client.workspace = true
 termirust-terminal.workspace = true
 termirust-vault.workspace = true
 ureq = { version = "3", default-features = false, features = [
@@ -37,10 +39,12 @@ zeroize.workspace = true
 embed-resource = "3"
 
 [dev-dependencies]
+base64 = "0.22"
 gpui-kit = { workspace = true, features = ["test-support"] }
 rand = "0.10"
 russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 tempfile = "3"
+termirust-sync-server = { path = "../sync-server" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]

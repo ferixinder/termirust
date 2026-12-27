@@ -15,6 +15,7 @@ use crate::form::{page, password, password_input, row, section};
 use crate::i18n::{i18n, t};
 use crate::imports::Source;
 use crate::store::{State, data, store};
+use crate::sync_page::SyncPage;
 use crate::updates::{Status, updates};
 
 pub enum SettingsEvent {
@@ -24,6 +25,7 @@ pub enum SettingsEvent {
 
 pub struct SettingsPage {
     backups: Entity<Backups>,
+    sync: Entity<SyncPage>,
     current: Entity<InputState>,
     new: Entity<InputState>,
     repeat: Entity<InputState>,
@@ -42,6 +44,7 @@ impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             backups: cx.new(|_| Backups::default()),
+            sync: cx.new(SyncPage::new),
             current: password("", window, cx),
             new: password("", window, cx),
             repeat: password("", window, cx),
@@ -276,6 +279,7 @@ impl Render for SettingsPage {
         if matches!(store(cx).read(cx).state, State::Open(_)) {
             content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());
+            content.push(self.sync.clone().into_any_element());
             content.push(self.backups.clone().into_any_element());
             let imports = [
                 (Source::Termius, Msg::ImportTermius),

@@ -1,6 +1,7 @@
 //! Uses the whole window without a screen.
 
 mod server;
+mod sync;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -16,6 +17,7 @@ use gpui_kit::{
     MouseButton, TestAppContext, WindowOptions, point, px,
 };
 use termirust_files::Policy;
+use termirust_sync_client::{Answer, Ask, Endpoint, Error, Transport};
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
     IdentityId, KnownHost, KnownHostId, Protocol, Result, Secret, Settings, Snippet, SnippetId,
@@ -50,6 +52,18 @@ impl DeviceKeys for MemoryKeys {
     }
 }
 
+struct Offline;
+
+impl Transport for Offline {
+    fn connect(&mut self, _: &Endpoint) -> termirust_sync_client::Result<()> {
+        Err(Error::Offline("no network".into()))
+    }
+
+    fn send(&mut self, _: Ask<'_>) -> termirust_sync_client::Result<Answer> {
+        Err(Error::Offline("no network".into()))
+    }
+}
+
 struct Window {
     handle: AnyWindowHandle,
     workspace: Entity<Workspace>,
@@ -70,10 +84,15 @@ fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppConte
         // Otherwise it is the first start.
         std::fs::write(settings, "{}").expect("settings");
     }
-    open_new(dir, newest, cx)
+    open_new(dir, newest, Arc::new(|| Box::new(Offline)), cx)
 }
 
-fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
+fn open_new(
+    dir: tempfile::TempDir,
+    newest: updates::Fetch,
+    connect: crate::sync::Connect,
+    cx: &mut TestAppContext,
+) -> Window {
     let path = dir.path().to_owned();
     let created = Arc::new(Mutex::new(None));
     let slot = created.clone();
@@ -83,6 +102,7 @@ fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppCont
         i18n::init(cx);
         theme::init(cx);
         store::init(Arc::new(MemoryKeys::default()), cx);
+        crate::sync::init(connect, cx);
         tunnels::init(cx);
         shortcuts::init(cx);
         updates::init(newest, cx);
@@ -1054,7 +1074,8 @@ fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
     let asked = Arc::new(AtomicUsize::new(0));
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().to_owned();
-    let window = open_new(dir, release("v0.0.1", &asked), cx);
+    let connect: crate::sync::Connect = Arc::new(|| Box::new(Offline));
+    let window = open_new(dir, release("v0.0.1", &asked), connect, cx);
     window.wait_for("setup-done", cx);
     // Shortcuts of the tabs do nothing yet.
     window.act(cx, |window, cx| {
