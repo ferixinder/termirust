@@ -1,0 +1,9 @@
+{$DOMAIN} {
+	tls {
+		protocols tls1.3
+	}
+	# Written over whatever a client sends, because the server limits by this address.
+	reverse_proxy 172.30.77.3:8443 {
+		header_up X-Real-IP {remote_host}
+	}
+}

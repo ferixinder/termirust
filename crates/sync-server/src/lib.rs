@@ -145,6 +145,15 @@ impl Relay {
         Self::connect(path.as_ref(), None)
     }
 
+    /// Whether nothing was ever stored in this file.
+    pub fn is_empty(path: impl AsRef<Path>) -> Result<bool> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        Ok(version == 0)
+    }
+
     fn connect(path: &Path, initial: Option<Endpoint>) -> Result<Self> {
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if initial.is_some() {
@@ -233,6 +242,21 @@ impl Relay {
             });
         }
         Ok(accounts)
+    }
+
+    /// Writes a consistent copy while others keep using the database. Nobody is logged in
+    /// or halfway through anything there.
+    pub fn backup(&self, to: impl AsRef<Path>) -> Result<()> {
+        let to = to.as_ref();
+        let name = to.to_str().ok_or(Error::Invalid)?;
+        self.db.execute("VACUUM INTO ?", [name])?;
+        let copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        copy.execute_batch(
+            "PRAGMA secure_delete=ON; BEGIN IMMEDIATE;
+             DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots;
+             DELETE FROM enrollments; COMMIT;",
+        )?;
+        Ok(())
     }
 
     pub fn disable(&mut self, account: Id) -> Result<()> {

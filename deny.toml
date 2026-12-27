@@ -10,6 +10,12 @@ targets = [
 [advisories]
 # Unmaintained crates deep inside GPUI are not ours to replace.
 unmaintained = "workspace"
+ignore = [
+  # GPUI and the keychain need zbus 5, and only version 6 has the fix. Programs of the same
+  # user could cut termirust off from the keychain, but not read anything. Remove this when
+  # they have moved on.
+  "RUSTSEC-2026-0724",
+]
 
 [licenses]
 # termirust is Apache-2.0, so copyleft licenses such as the GPL are not allowed.

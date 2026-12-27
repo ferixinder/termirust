@@ -1,0 +1,33 @@
+# /etc/systemd/system/termirust-sync.service
+[Unit]
+Description=Sync server of termirust
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/termirust-sync --config /etc/termirust-sync.toml serve
+User=termirust-sync
+StateDirectory=termirust-sync
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

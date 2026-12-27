@@ -33,6 +33,15 @@ pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<I
     {
         return Err(Error::Invalid);
     }
+    // Waiting for a body that nobody needs would only keep a place taken.
+    if parts.method == Method::GET
+        && (headers.contains_key(header::TRANSFER_ENCODING)
+            || headers
+                .get(header::CONTENT_LENGTH)
+                .is_some_and(|n| n != "0"))
+    {
+        return Err(Error::Invalid);
+    }
     let ip = match &options.proxy {
         Some((trusted, name)) if trusted.iter().any(|ip| ip.to_canonical() == peer) => {
             single(headers, name)

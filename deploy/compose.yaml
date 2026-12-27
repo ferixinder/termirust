@@ -1,0 +1,23 @@
+# Without a domain: at home, on a NAS or in a VPN. See docs/SELF-HOSTING.md.
+services:
+  sync:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: termirust-sync
+    restart: unless-stopped
+    environment:
+      # The address under which your computers reach this machine.
+      TERMIRUST_SYNC_ORIGIN: ${ORIGIN:?set ORIGIN, for example https://192.168.1.10:8443}
+    ports:
+      - "8443:8443"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 100
+
+volumes:
+  data:

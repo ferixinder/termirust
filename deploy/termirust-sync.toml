@@ -1,0 +1,25 @@
+# /etc/termirust-sync.toml
+data = "/var/lib/termirust-sync"
+
+# The address under which your computers reach this machine: https, in lower case, with
+# the port unless it is 443.
+origin = "https://192.168.1.10:8443"
+
+# Only this machine can connect by default.
+listen = "0.0.0.0:8443"
+
+# How many accounts there can be. One person needs one.
+accounts = 8
+
+# "self-signed": no domain and no certificate needed. The setup code carries the key.
+# "files":       certificate and key come from you, for example from certbot.
+# "proxy":       nginx, Caddy or another program in front of this one ends TLS.
+tls = "self-signed"
+
+# For "files". Read again every hour. The user of the service must be able to read them.
+# certificate = "/etc/termirust-sync/fullchain.pem"
+# key = "/etc/termirust-sync/privkey.pem"
+
+# For "proxy". Nobody else can connect then.
+# trusted_proxies = ["127.0.0.1"]
+# client_ip_header = "x-real-ip"
