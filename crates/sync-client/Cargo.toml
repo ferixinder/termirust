@@ -24,6 +24,7 @@ thiserror = "2"
 uuid = { version = "1", features = ["serde", "v7"] }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
 zeroize.workspace = true
+zxcvbn = { version = "3", default-features = false }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

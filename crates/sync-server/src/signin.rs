@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use termirust_sync_protocol::{
-    self as protocol, Hash, Id, Secret, hash,
+    self as protocol, Bundle, Hash, Id, Secret, hash,
     signin::{
         self, Pending, SEALED_LOCKER, Setup, UserName,
         messages::{Entry, LoginId},
@@ -120,11 +120,18 @@ impl Relay {
         if is_same {
             return Ok(());
         }
-        let is_member: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM members WHERE account=? AND device=?)",
-            params![account.bytes(), entry.device.bytes()],
-            |row| row.get(0),
-        )?;
+        let member: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT bundle FROM members WHERE account=? AND device=?",
+                params![account.bytes(), entry.device.bytes()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Not a computer, which would lose the account when the password is turned off.
+        let is_member = match member {
+            Some(bundle) => stored(Bundle::decode(&bundle))?.is_signin(),
+            None => false,
+        };
         let is_taken: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM signins WHERE name=? AND account<>?)",
             params![entry.name.as_str(), account.bytes()],

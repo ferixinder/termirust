@@ -1,18 +1,18 @@
 //! What this device remembers about its account, inside the encrypted vault.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{Row, State, Value};
 use termirust_sync_protocol::{
     Bundle, Chain, Context, Decoder, Encoder, Endpoint, EpochKey, Hash, Id, Keys, MAX_SNAPSHOT,
-    Pin, Roster, Secret, hash,
+    Pin, Roster, Secret, hash, signin_id,
 };
 use termirust_vault::Writer;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::join::NewDeviceKeys;
-use crate::merge::outer;
+use crate::merge::{inner, outer};
 use crate::remote::short_id;
 use crate::{Links, Result};
 
@@ -26,6 +26,8 @@ pub struct Device {
     pub name: String,
     pub fingerprint: String,
     pub is_this: bool,
+    /// It belongs to the password for new computers, and is no computer.
+    pub is_signin: bool,
 }
 
 impl Device {
@@ -38,6 +40,7 @@ impl Device {
             name: name(state, id),
             fingerprint: groups.collect::<Vec<_>>().join(" "),
             is_this: id == this,
+            is_signin: bundle.is_signin(),
         })
     }
 }
@@ -77,6 +80,10 @@ pub(crate) fn name(state: &State, id: Id) -> String {
 pub enum News<T = String> {
     Added(T),
     Removed(T),
+    /// The device of a password for new computers came or went. Never stored: the signed
+    /// history tells what they are.
+    SignInAdded(T),
+    SignInRemoved(T),
 }
 
 pub(crate) struct Account {
@@ -134,6 +141,20 @@ impl Account {
         devices
             .filter_map(|bundle| Device::new(bundle, self.device, &self.state))
             .collect()
+    }
+
+    /// The listed sign-in devices.
+    pub fn signins(&self) -> impl Iterator<Item = Id> {
+        let devices = self.chain.roster().map_or(&[][..], |r| &r.devices);
+        let signins = devices.iter().filter(|device| device.is_signin());
+        signins.filter_map(Bundle::id)
+    }
+
+    /// Whether this is or was a sign-in device.
+    pub fn is_signin(&self, id: Id) -> bool {
+        let retired = self.chain.roster().map(|roster| &roster.retired_keys);
+        let mut retired = retired.into_iter().flatten();
+        self.signins().any(|signin| signin == id) || retired.any(|key| signin_id(key) == id)
     }
 
     pub fn load(writer: &Writer<'_>) -> Result<Option<Self>> {
@@ -287,6 +308,9 @@ impl Outbox {
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Wishes {
     pub remove: BTreeSet<Uuid>,
+    /// Together with them, the sign-in devices that they may have made.
+    #[serde(default)]
+    pub with_signins: bool,
     pub without_secrets: bool,
 }
 
@@ -305,6 +329,7 @@ impl Wishes {
         let devices = account.chain.roster().map_or(&[][..], |r| &r.devices);
         let current: BTreeSet<Uuid> = devices.iter().filter_map(Bundle::id).map(outer).collect();
         wishes.remove.retain(|id| current.contains(id));
+        wishes.with_signins &= !wishes.remove.is_empty();
         wishes.without_secrets &= account.state.secrets();
         wishes.save(writer)
     }
@@ -364,6 +389,76 @@ impl Rescue {
         }
         self.proposal.write(&mut out)?;
         Bytes::put(writer, "rescue", &mut out.finish())
+    }
+}
+
+/// The keys of a device, as they are stored next to other things.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredKeys {
+    id: Uuid,
+    signing: Bytes,
+    wrapping: Bytes,
+}
+
+impl StoredKeys {
+    pub fn new(keys: &NewDeviceKeys) -> Self {
+        Self {
+            id: outer(keys.id),
+            signing: Bytes(keys.signing.0.to_vec()),
+            wrapping: Bytes(keys.wrapping.0.to_vec()),
+        }
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn read(&self) -> Result<NewDeviceKeys> {
+        Ok(NewDeviceKeys {
+            id: inner(self.id)?,
+            signing: Secret::decode(&self.signing.0)?,
+            wrapping: Secret::decode(&self.wrapping.0)?,
+        })
+    }
+}
+
+/// The password that opens this account on a new computer. See docs/SYNC.md.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct SignIns {
+    /// The user name and the sign-in device, as the server said last.
+    pub current: Option<(String, Uuid)>,
+    /// The sign-in device that this computer made.
+    pub mine: Option<Uuid>,
+    /// Those of passwords that nobody has seen work. They may be listed already. Tells of each
+    /// whether its password may have reached the server, now or later.
+    pub drafts: BTreeMap<Uuid, bool>,
+}
+
+impl SignIns {
+    pub fn load(writer: &Writer<'_>) -> Result<Self> {
+        Ok(writer.sync_part("signin")?.unwrap_or_default())
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        Ok(writer.put_sync_part("signin", self)?)
+    }
+}
+
+/// The keys of this computer while it signs in. Kept before the server hears of them, so
+/// that it is not added twice after a lost answer.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Guest {
+    pub genesis: Hash,
+    pub keys: StoredKeys,
+}
+
+impl Guest {
+    pub fn load(writer: &Writer<'_>) -> Result<Option<Self>> {
+        Ok(writer.sync_part("guest")?)
+    }
+
+    pub fn save(&self, writer: &Writer<'_>) -> Result<()> {
+        Ok(writer.put_sync_part("guest", self)?)
     }
 }
 

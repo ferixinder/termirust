@@ -57,6 +57,10 @@ impl DeviceKeys for MemoryKeys {
 struct Offline;
 
 impl Transport for Offline {
+    fn meet(&mut self, _: &str) -> termirust_sync_client::Result<()> {
+        Err(Error::Offline("no network".into()))
+    }
+
     fn connect(&mut self, _: &Endpoint) -> termirust_sync_client::Result<()> {
         Err(Error::Offline("no network".into()))
     }

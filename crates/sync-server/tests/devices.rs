@@ -14,7 +14,8 @@ use std::{
 
 use tempfile::TempDir;
 use termirust_sync_client::{
-    Choice, Compare, Draft, Engine, Error, Https, Recovery, Report, Result, Status, join,
+    Choice, Compare, Draft, Engine, Error, Https, Recovery, Report, Result, SignIn, Status,
+    generate_password, join,
 };
 use termirust_vault::{
     DeviceKeys, Host, HostId, Identity, IdentityId, Opened, Protocol, Secret, Settings, Vault,
@@ -246,6 +247,52 @@ fn pair(old: &mut Computer, new: &mut Computer) {
         join(&new.vault, &mut Https::default(), &code, &mut user).expect("joined");
         inviting.join().expect("no panic").expect("invited");
     });
+}
+
+#[test]
+fn a_password_is_all_that_a_new_computer_needs() {
+    let mut server = Program::start();
+    let mut first = Computer::new("desktop");
+    let login = Identity {
+        id: IdentityId::new(),
+        label: "admin".into(),
+        username: "root".into(),
+        password: Some(Secret::new("correct horse battery")),
+        key: None,
+    };
+    first.vault.write(|w| w.put(&login)).expect("written");
+    first.add("alpha", Some(login.id));
+    let draft = Draft::new(&server.run(&["enroll"]), true).expect("a setup code");
+    let recovery = draft.recovery_code().to_owned();
+    draft.confirm(&recovery, &first.vault).expect("confirmed");
+    first.sync();
+    let password = generate_password().expect("random");
+    patient(|| first.engine.set_password("ferit", &password)).expect("set");
+
+    // The server restarts in between, and nobody has ever seen its certificate.
+    server.stop();
+    server.serve();
+    let address = format!("127.0.0.1:{}", server.port);
+    let mut second = Computer::new("laptop");
+    let mut https = Https::default();
+    let mut open = |password: &str| {
+        patient(|| SignIn::open(&second.vault, &mut https, &address, "Ferit", password))
+    };
+    let wrong = open("not the right password");
+    assert!(matches!(wrong.err(), Some(Error::WrongPassword)));
+    let opened = open(&password).expect("opened");
+    assert!(!opened.is_elsewhere());
+    patient(|| opened.finish(&second.vault, &mut https)).expect("signed in");
+    second.sync();
+    assert_eq!(second.labels(), ["alpha"]);
+    assert_eq!(second.password().as_deref(), Some("correct horse battery"));
+    second.add("beta", None);
+    second.sync();
+    first.sync();
+    assert_eq!(first.labels(), ["alpha", "beta"]);
+    for text in [password.as_str(), "correct horse battery", "alpha"] {
+        assert!(!contains(&server.data(), text.as_bytes()), "{text}");
+    }
 }
 
 fn contains(dir: &Path, text: &[u8]) -> bool {

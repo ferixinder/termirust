@@ -23,7 +23,14 @@ const LONGEST_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 
 
 /// Connects to servers with a normal certificate or with the one from the setup code.
 #[derive(Default)]
-pub struct Https(Option<(Endpoint, Client)>);
+pub struct Https(Option<Open>);
+
+struct Open {
+    origin: String,
+    /// `None` when any key is taken.
+    fingerprint: Option<Hash>,
+    client: Client,
+}
 
 fn offline(err: impl std::error::Error) -> Error {
     // The outer error only names the address.
@@ -36,26 +43,18 @@ fn offline(err: impl std::error::Error) -> Error {
 
 impl Transport for Https {
     fn connect(&mut self, endpoint: &Endpoint) -> Result<()> {
-        if self.0.as_ref().is_some_and(|(old, _)| old == endpoint) {
-            return Ok(());
-        }
-        let client = Client::builder()
-            .use_preconfigured_tls(tls(endpoint.fingerprint)?)
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(offline)?;
-        self.0 = Some((endpoint.clone(), client));
-        Ok(())
+        self.open(endpoint.origin(), Some(endpoint.fingerprint))
+    }
+
+    fn meet(&mut self, origin: &str) -> Result<()> {
+        self.open(origin, None)
     }
 
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
-        let Some((endpoint, client)) = &self.0 else {
+        let Some(Open { origin, client, .. }) = &self.0 else {
             return Err(Error::Off);
         };
-        let url = format!("{}{}", endpoint.origin(), ask.path);
+        let url = format!("{origin}{}", ask.path);
         let mut request = if ask.post {
             let body = Body::from(ask.body.to_vec());
             let request = client.post(url).body(body);
@@ -101,6 +100,31 @@ impl Transport for Https {
     }
 }
 
+impl Https {
+    fn open(&mut self, origin: &str, fingerprint: Option<Hash>) -> Result<()> {
+        let is_same = |open: &Open| open.origin == origin && open.fingerprint == fingerprint;
+        if self.0.as_ref().is_some_and(is_same) {
+            return Ok(());
+        }
+        // Nothing stays open to a server that is not asked any more.
+        self.0 = None;
+        let client = Client::builder()
+            .use_preconfigured_tls(tls(fingerprint)?)
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(offline)?;
+        self.0 = Some(Open {
+            origin: origin.to_owned(),
+            fingerprint,
+            client,
+        });
+        Ok(())
+    }
+}
+
 // What the relay gets is encrypted before, so this layer needs no protection against future
 // quantum computers. The alternative would add a C library to the build.
 #[expect(deprecated)]
@@ -108,12 +132,12 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn tls(fingerprint: Hash) -> Result<ClientConfig> {
+fn tls(fingerprint: Option<Hash>) -> Result<ClientConfig> {
     let provider = provider();
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&version::TLS13])
         .map_err(offline)?;
-    let builder = if fingerprint == [0; 32] {
+    let builder = if fingerprint == Some([0; 32]) {
         // Also accepts authorities that the user has added to this computer.
         builder.with_platform_verifier().map_err(offline)?
     } else {
@@ -132,7 +156,8 @@ fn tls(fingerprint: Hash) -> Result<ClientConfig> {
 /// not matter: the key decides, and a wrong clock must not lock anybody out.
 #[derive(Debug)]
 struct Pinned {
-    fingerprint: Hash,
+    /// `None` takes any key and any name, for messages that protect themselves.
+    fingerprint: Option<Hash>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -147,8 +172,10 @@ impl ServerCertVerifier for Pinned {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let certificate = webpki::EndEntityCert::try_from(end_entity)
             .map_err(|_| CertificateError::BadEncoding)?;
-        if !intermediates.is_empty()
-            || hash(&certificate.subject_public_key_info()) != self.fingerprint
+        let Some(fingerprint) = self.fingerprint else {
+            return Ok(ServerCertVerified::assertion());
+        };
+        if !intermediates.is_empty() || hash(&certificate.subject_public_key_info()) != fingerprint
         {
             return Err(CertificateError::UnknownIssuer.into());
         }
@@ -266,6 +293,27 @@ mod tests {
         ] {
             let result = get(&server, host, fingerprint, 5);
             assert!(matches!(result, Err(Error::Offline(_))), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_first_meeting_does_not_make_a_server_known() {
+        let server = serve(&["localhost"], &[&version::TLS13], ANSWER, 3);
+        let origin = format!("https://localhost:{}", server.port);
+        let mut https = Https::default();
+        let ask = || Ask {
+            post: true,
+            path: "/v1/signin",
+            token: None,
+            body: &[],
+            limit: 5,
+        };
+        https.meet(&origin).expect("ready");
+        assert_eq!(https.send(ask()).expect("answered").status, 429);
+        for fingerprint in [[0; 32], [1; 32]] {
+            let endpoint = Endpoint::new(&origin, fingerprint).expect("endpoint");
+            https.connect(&endpoint).expect("ready");
+            assert!(matches!(https.send(ask()), Err(Error::Offline(_))));
         }
     }
 

@@ -1,4 +1,6 @@
 //! Keeps the vault and the relay at the same point of the history.
+mod signin;
+
 use termirust_sync_protocol::pairing::Trusted;
 use termirust_sync_protocol::records::{self, Reference, State, decode_changes};
 use termirust_sync_protocol::relay::Upload;
@@ -10,7 +12,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::account::{
-    Account, Device, MAX_NAME, News, Outbox, Wishes, load_links, name, news, note_devices,
+    Account, Device, MAX_NAME, News, Outbox, SignIns, Wishes, load_links, name, news, note_devices,
     save_links, save_news,
 };
 use crate::join::{Attempt, Compare, compact};
@@ -54,6 +56,19 @@ pub struct Status {
     pub devices: Vec<Device>,
     pub news: Vec<News>,
     pub conflicts: Vec<Conflict>,
+    pub signin: Option<SignedIn>,
+    /// Setting a password was interrupted. It has to be set again or turned off.
+    pub is_signin_unfinished: bool,
+    /// Devices that should be gone are still there, such as the one of the password before.
+    pub is_removing: bool,
+}
+
+/// The password that opens the account on a new computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The user name, as the server said last.
+    pub name: Option<String>,
+    pub device: Id,
 }
 
 impl Status {
@@ -75,17 +90,39 @@ impl Status {
                     false => format!("{name} ({short})"),
                 })
             };
+            let is_signin = |id| Ok::<_, Error>(account.is_signin(inner(id)?));
             let news = news(w)?.into_iter().map(|news| {
                 Ok(match news {
+                    News::Added(id) if is_signin(id)? => News::SignInAdded(named(id)?),
+                    News::Removed(id) if is_signin(id)? => News::SignInRemoved(named(id)?),
                     News::Added(id) => News::Added(named(id)?),
                     News::Removed(id) => News::Removed(named(id)?),
+                    News::SignInAdded(id) => News::SignInAdded(named(id)?),
+                    News::SignInRemoved(id) => News::SignInRemoved(named(id)?),
                 })
             });
+            let news = news.collect::<Result<_>>()?;
+            let devices = account.devices();
+            let signins = SignIns::load(w)?;
+            let drafts = signins.drafts;
+            // Usually there is one. Another one comes from another computer in between.
+            let is_draft = |id: &Id| drafts.contains_key(&outer(*id));
+            let mut listed = account.signins().filter(|id| !is_draft(id));
+            let signin = listed.next().map(|device| SignedIn {
+                name: signins
+                    .current
+                    .and_then(|(name, id)| (id == outer(device)).then_some(name)),
+                device,
+            });
+            drop(listed);
             Ok(Some(Self {
+                signin,
+                is_signin_unfinished: account.signins().any(|id| is_draft(&id)),
+                is_removing: !Wishes::load(w)?.remove.is_empty(),
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
-                devices: account.devices(),
-                news: news.collect::<Result<_>>()?,
+                devices,
+                news,
                 conflicts,
             }))
         })
@@ -195,6 +232,7 @@ impl<T: Transport> Engine<T> {
     pub fn sync(&mut self) -> Result<Report> {
         self.run(|run| {
             run.sync()?;
+            run.name_signin()?;
             Ok(run.report())
         })
     }
@@ -216,7 +254,8 @@ impl<T: Transport> Engine<T> {
         self.change(Change::Compact)
     }
 
-    /// Until it has happened, also after a failure, nothing else is sent.
+    /// Until it has happened, also after a failure, nothing else is sent. A password that
+    /// one of them may have set goes with them.
     pub fn remove(&mut self, devices: Vec<Id>) -> Result<Report> {
         self.vault.try_write(|w| {
             let account = Account::load(w)?.ok_or(Error::Off)?;
@@ -225,9 +264,10 @@ impl<T: Transport> Engine<T> {
             }
             let mut wishes = Wishes::load(w)?;
             wishes.remove.extend(devices.iter().copied().map(outer));
+            wishes.with_signins = true;
             wishes.save(w)
         })?;
-        self.change(Change::Remove(devices))
+        self.run(|run| run.clean())
     }
 
     /// Whether passwords and private keys are synced too. Until they are off, also after a
@@ -243,18 +283,7 @@ impl<T: Transport> Engine<T> {
     }
 
     fn change(&mut self, change: Change) -> Result<Report> {
-        self.run(|run| {
-            for _ in 0..3 {
-                // What is waiting here goes out afterwards. Before, a removed device could
-                // still read it, and a change that cannot be sent would keep it in.
-                run.pull_all()?;
-                if run.change(&change)? {
-                    run.sync()?;
-                    return Ok(run.report());
-                }
-            }
-            Err(Error::Busy { wait: 5 })
-        })
+        self.run(|run| run.enforce(&change))
     }
 
     /// Lets another computer in, after the user has compared the digits on both.
@@ -310,6 +339,19 @@ impl Run<'_> {
         }
     }
 
+    fn enforce(&mut self, change: &Change) -> Result<Report> {
+        for _ in 0..3 {
+            // What is waiting here goes out afterwards. Before, a removed device could
+            // still read it, and a change that cannot be sent would keep it in.
+            self.pull_all()?;
+            if self.change(change)? {
+                self.sync()?;
+                return Ok(self.report());
+            }
+        }
+        Err(Error::Busy { wait: 5 })
+    }
+
     /// After the server did not let this device in. Its word is not enough to delete anything.
     fn leave(&mut self) -> Result<Error> {
         let Account { chain, newest, .. } = &self.account;
@@ -359,14 +401,38 @@ impl Run<'_> {
         Err(Error::Busy { wait: 1 })
     }
 
+    /// Who has to go. After a pull, because a stolen computer may just have set a password.
+    fn unwanted(&self) -> Result<Vec<Id>> {
+        self.write(|w| {
+            let wishes = Wishes::load(w)?;
+            let mut ids = wishes.remove;
+            if wishes.with_signins {
+                ids.extend(signin::foreign(w, &self.account)?);
+            }
+            ids.into_iter().map(inner).collect()
+        })
+    }
+
+    /// Removes who has to go before anything else is sent.
+    fn clean(&mut self) -> Result<Report> {
+        for _ in 0..3 {
+            self.pull_all()?;
+            let ids = self.unwanted()?;
+            if self.change(&Change::Remove(ids))? {
+                self.sync()?;
+                return Ok(self.report());
+            }
+        }
+        Err(Error::Busy { wait: 5 })
+    }
+
     /// Returns `false` when something else came first.
     fn fulfil_wishes(&mut self) -> Result<bool> {
         let wishes = self.write(Wishes::load)?;
         if wishes.remove.is_empty() && !wishes.without_secrets {
             return Ok(true);
         }
-        let ids = wishes.remove.iter().map(|id| inner(*id));
-        let ids = ids.collect::<Result<Vec<_>>>()?;
+        let ids = self.unwanted()?;
         let is_done = self.change(&Change::Remove(ids))?
             && (!wishes.without_secrets || self.change(&Change::Secrets(false))?);
         if is_done {

@@ -54,6 +54,12 @@ impl Bundle {
         self.id
     }
 
+    /// Whether this is a sign-in device and no computer. Its id follows from its key, so nobody
+    /// has to be asked, and a computer cannot become one by accident.
+    pub fn is_signin(&self) -> bool {
+        self.id.is_some_and(|id| id == signin_id(&self.signing))
+    }
+
     pub(crate) fn recipient(&self) -> [u8; 16] {
         self.id.map_or([0; 16], Id::bytes)
     }
@@ -107,6 +113,15 @@ impl Bundle {
     }
 }
 
+/// The id of the sign-in device with this public signing key.
+pub fn signin_id(signing: &[u8; 32]) -> Id {
+    let digest = hash(&[b"termirust-sync sign-in id\0\x01".as_slice(), signing].concat());
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    // Zero would be the recovery key. Nobody will ever see this happen.
+    Id::new(id).unwrap_or(Id::MAX)
+}
+
 pub(crate) fn valid_x25519(bytes: [u8; 32]) -> bool {
     // RFC 7748 decoding would silently mask the high bit and reduce modulo p.
     let mut p = [0xff; 32];
@@ -131,6 +146,12 @@ impl Keys {
         let private = <BoxKem as Kem>::PrivateKey::from_bytes(wrapping.0.as_ref())
             .map_err(|_| Error::Framing)?;
         Ok(Self::new(Some(id), signing, private))
+    }
+
+    /// Like [`Self::device`], with the id that marks a sign-in device.
+    pub fn signin(signing: &Secret, wrapping: &Secret) -> Result<Self> {
+        let key = SigningKey::from_bytes(&signing.0).verifying_key();
+        Self::device(signin_id(&key.to_bytes()), signing, wrapping)
     }
 
     pub fn recovery(context: Context, seed: &Secret) -> Result<Self> {

@@ -73,6 +73,10 @@ impl Service {
 struct Wire(SocketAddr, Arc<AtomicBool>);
 
 impl Transport for Wire {
+    fn meet(&mut self, _: &str) -> termirust_sync_client::Result<()> {
+        Ok(())
+    }
+
     fn connect(&mut self, _: &Endpoint) -> termirust_sync_client::Result<()> {
         Ok(())
     }

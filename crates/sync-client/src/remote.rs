@@ -3,6 +3,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use termirust_sync_protocol::relay::{self, Upload};
+use termirust_sync_protocol::signin::UserName;
+use termirust_sync_protocol::signin::messages::decode_current;
 use termirust_sync_protocol::{Context, Endpoint, Hash, Id, Keys, Login, Pin, Secret, Slot};
 
 use termirust_vault::Vault;
@@ -32,6 +34,10 @@ pub trait Transport: Send {
     fn connect(&mut self, endpoint: &Endpoint) -> Result<()>;
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer>;
 
+    /// Like `connect`, but to a server whose key nobody knows yet. Only for messages that
+    /// somebody in between may read and change.
+    fn meet(&mut self, origin: &str) -> Result<()>;
+
     /// Passes the time until the server wants to be asked again.
     fn pause(&mut self, time: Duration) {
         std::thread::sleep(time);
@@ -45,6 +51,10 @@ impl Transport for Box<dyn Transport> {
 
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
         self.as_mut().send(ask)
+    }
+
+    fn meet(&mut self, origin: &str) -> Result<()> {
+        self.as_mut().meet(origin)
     }
 
     fn pause(&mut self, time: Duration) {
@@ -75,27 +85,36 @@ pub(crate) struct Remote<'a> {
     pub until: Option<Instant>,
 }
 
+pub(crate) fn request(
+    vault: &Vault,
+    transport: &mut dyn Transport,
+    ask: Ask<'_>,
+) -> Result<Vec<u8>> {
+    let limit = ask.limit;
+    vault.check_open()?;
+    let answer = transport.send(ask)?;
+    vault.check_open()?;
+    match answer.status {
+        200 | 201 | 204 if answer.body.len() <= limit => Ok(answer.body),
+        200 | 201 | 204 => Err(termirust_sync_protocol::Error::Framing.into()),
+        429 | 503 => Err(Error::Busy {
+            wait: answer.retry_after.unwrap_or(5).min(300),
+        }),
+        status => Err(Error::Refused(status)),
+    }
+}
+
 impl Remote<'_> {
     pub fn connect(&mut self) -> Result<()> {
         self.transport.connect(&self.endpoint)
     }
 
     fn call(&mut self, ask: Ask<'_>) -> Result<Vec<u8>> {
-        let limit = ask.limit;
         self.vault.check_open()?;
         if self.until.is_some_and(|until| Instant::now() >= until) {
             return Err(Error::Expired);
         }
-        let answer = self.transport.send(ask)?;
-        self.vault.check_open()?;
-        match answer.status {
-            200 | 201 | 204 if answer.body.len() <= limit => Ok(answer.body),
-            200 | 201 | 204 => Err(termirust_sync_protocol::Error::Framing.into()),
-            429 | 503 => Err(Error::Busy {
-                wait: answer.retry_after.unwrap_or(5).min(300),
-            }),
-            status => Err(Error::Refused(status)),
-        }
+        request(self.vault, self.transport, ask)
     }
 
     fn open_call(&mut self, post: bool, path: &str, body: &[u8], limit: usize) -> Result<Vec<u8>> {
@@ -275,6 +294,35 @@ impl Remote<'_> {
     pub fn opening(&mut self, slot: Slot) -> Result<Option<Vec<u8>>> {
         let path = format!("pairs/{}/open", hex(&slot));
         pending(self.open_call(false, &path, &[], relay::MAX_CONTROL))
+    }
+}
+
+impl Remote<'_> {
+    /// The user name and the sign-in device, if there is a password. Only the server says so.
+    pub fn signin(&mut self, keys: &Keys) -> Result<Option<(UserName, Id)>> {
+        match self.member_call(keys, false, "signin", &[], relay::MAX_CONTROL) {
+            Ok(body) => Ok(Some(decode_current(&body)?)),
+            Err(Error::Refused(404)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn signin_start(&mut self, keys: &Keys, body: &[u8]) -> Result<Vec<u8>> {
+        let answer = self.member_call(keys, true, "signin/start", body, relay::MAX_CONTROL);
+        answer.map_err(old_server)
+    }
+
+    pub fn signin_set(&mut self, keys: &Keys, entry: &[u8]) -> Result<()> {
+        self.member_call(keys, true, "signin", entry, 0)?;
+        Ok(())
+    }
+}
+
+/// It does not know what it was asked.
+pub(crate) fn old_server(err: Error) -> Error {
+    match err {
+        Error::Refused(404) => Error::OldServer,
+        err => err,
     }
 }
 

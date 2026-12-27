@@ -8,7 +8,7 @@ use super::{
     Attempt, Locker, MAX_ANSWER, Password, Proven, RECORD, Random, Registration, SEALED_LOCKER,
     SETUP, Setup, Suite, UserName, check_record,
 };
-use crate::{Context, Endpoint, Error, Id, Pin, Secret};
+use crate::{Bundle, Context, Endpoint, Error, Id, Keys, Pin, Secret};
 
 fn locker() -> Locker {
     let id = |byte| Id::new([byte; 16]).expect("id");
@@ -230,4 +230,25 @@ fn an_entry_from_another_version_still_works() {
         .finish(&proof, &endpoint, &sealed)
         .expect("believed");
     assert!(proven.open(&answer).is_ok());
+}
+
+#[test]
+fn a_sign_in_device_is_known_by_its_key() {
+    let secret = |byte| Secret::decode(&[byte; 32]).expect("secret");
+    let (signing, wrapping) = (secret(1), secret(2));
+    let signin = Keys::signin(&signing, &wrapping).expect("keys").bundle();
+    assert!(signin.is_signin());
+    let same = Bundle::decode(&signin.encode()).expect("bundle");
+    assert!(same.is_signin());
+    // Computed with Python: SHA-256 over the tag, the version and the key.
+    let id: String = signin.encode()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(id, "f207e31bb033620f6b6ad053c5daa45c");
+    let id = signin.id().expect("an id");
+    let other = Keys::device(id, &secret(3), &wrapping).expect("keys");
+    assert!(!other.bundle().is_signin());
+    let computer = Keys::device(Id::generate().expect("id"), &signing, &wrapping);
+    assert!(!computer.expect("keys").bundle().is_signin());
 }
