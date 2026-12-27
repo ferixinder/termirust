@@ -3,6 +3,7 @@
 mod account;
 mod convert;
 mod engine;
+mod https;
 mod join;
 mod merge;
 mod remote;
@@ -14,6 +15,7 @@ mod tests;
 pub use account::{Device, News};
 pub use convert::Local;
 pub use engine::{Engine, Problem, Report, Status};
+pub use https::Https;
 pub use join::{Compare, Draft, Recovery, join};
 pub use merge::{Batch, Choice, Conflict, Links};
 

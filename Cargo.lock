@@ -7174,6 +7174,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -8774,6 +8775,11 @@ name = "termirust-sync-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "serde",
  "serde_bytes",
  "tempfile",
