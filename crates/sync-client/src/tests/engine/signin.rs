@@ -369,3 +369,47 @@ fn the_server_cannot_hide_what_the_locker_or_the_vault_knows() {
     b.trouble.lock().expect("lock").head = Some(old);
     assert!(matches!(b.sign_in(FIRST), Err(Error::Rollback)));
 }
+
+#[test]
+fn a_secret_that_was_kept_out_stays_out_after_joining_again() {
+    // Others can turn syncing of secrets on before or after this one leaves.
+    let mut left = None;
+    for is_late in [false, true] {
+        let server = Server::start();
+        let (mut a, _) = server.first_device(false);
+        a.set(FIRST).expect("set");
+        let mut b = server.device();
+        b.vault.put(&identity("only here"));
+        b.sign_in(FIRST).expect("signed in");
+        b.sync();
+        if is_late {
+            Status::turn_off(&b.vault.vault).expect("off");
+        }
+        a.engine.sync_secrets(true).expect("changed");
+        if !is_late {
+            b.sync();
+            Status::turn_off(&b.vault.vault).expect("off");
+        }
+        b.sign_in(FIRST).expect("signed in again");
+        b.sync();
+        a.sync();
+        let there = a.vault.all::<Identity>();
+        assert!(!there.is_empty() && there.iter().all(|identity| identity.password.is_none()));
+        left = Some(b);
+    }
+    let b = left.expect("one");
+
+    // Another account is another decision.
+    let elsewhere = Server::start();
+    let (mut c, _) = elsewhere.first_device(true);
+    c.set(FIRST).expect("set");
+    let mut d = elsewhere.device();
+    d.vault = b.vault;
+    Status::turn_off(&d.vault.vault).expect("off");
+    d.engine = Engine::new(d.vault.vault.clone(), d.wire.clone(), "d");
+    d.sign_in(FIRST).expect("signed in");
+    d.sync();
+    c.sync();
+    let there = c.vault.all::<Identity>();
+    assert!(!there.is_empty() && there.iter().any(|identity| identity.password.is_some()));
+}

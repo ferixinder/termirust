@@ -482,7 +482,11 @@ impl Explorer {
                 (is_here || matches!(item, Item::Group(_))).then_some(id)
             }
         });
-        let (here, synced) = ids.partition(|id| status.here.contains(id));
+        // A host can be synced because others use it, while its forwards stay.
+        let forwards = data(cx).forwards.iter();
+        let forwards = forwards.filter(|forward| status.here.contains(&forward.id.uuid()));
+        let partly: HashSet<Uuid> = forwards.map(|forward| forward.host.uuid()).collect();
+        let (here, synced) = ids.partition(|id| status.here.contains(id) || partly.contains(id));
         [here, synced]
     }
 
