@@ -114,7 +114,8 @@ impl Config {
 
     /// Whether a proxy may apply that comes before the first certain one.
     pub fn uncertain_proxy(&self, name: &str, address: &str, first: Option<&Directive>) -> bool {
-        // OpenSSH may read everything again with the full name, such as `web.example.org`.
+        // OpenSSH may read everything again with another name, such as `web.example.org`, so
+        // any other block may apply as well.
         let canonical = self
             .directives
             .iter()
@@ -127,7 +128,6 @@ impl Config {
                 .directives
                 .iter()
                 .any(|d| d.keyword == "hostname" && self.is_conditional(d.block));
-        let gets_domain = canonical && name.matches('.').count() < 2;
         let lower = name.to_ascii_lowercase();
         let address = address.to_ascii_lowercase();
         let mut active: Vec<bool> = Vec::with_capacity(self.blocks.len());
@@ -140,7 +140,7 @@ impl Config {
                             || (block.check_address && (other_address || block.matches(&address)))
                     } else {
                         block.matches(name)
-                            || (gets_domain && block.patterns.iter().any(|p| p.starts_with("*.")))
+                            || (canonical && block.patterns.iter().any(|p| !p.starts_with('!')))
                     },
             );
         }
@@ -317,7 +317,7 @@ impl Reader<'_> {
                 continue;
             }
             // Without understanding every word, such as `host=web`, the block may apply to all.
-            let value = words.next().filter(|value| !value.starts_with('='));
+            let value = words.next().filter(|value| !value.contains('='));
             let Some(value) = value else { return Ok(any) };
             match keyword.trim_start_matches('!') {
                 "host" | "originalhost" => {}

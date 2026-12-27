@@ -186,6 +186,9 @@ fn proxies_that_only_may_apply_are_never_dropped() {
         format!("Match user x\nHostName 10.0.0.5\nMatch host 10.0.0.5\n{proxy}"),
         format!("CanonicalizeHostname yes\nMatch canonical host *.example\n{proxy}"),
         format!("CanonicalizeHostname yes\nHost *.example\n{proxy}"),
+        format!("CanonicalizeHostname yes\nHost a.example*\n{proxy}"),
+        format!("Match host a= user x\n{proxy}"),
+        format!("Match host a=user=x\n{proxy}"),
     ] {
         let out = Fixture::new(&format!("Host a\nUser x\nHost *\n{config}\n")).read();
         assert_eq!(out.skipped.unsupported_proxies, 1, "{config}");
