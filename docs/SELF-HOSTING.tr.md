@@ -68,6 +68,8 @@ kez `RENEWED_LINEAGE=/etc/letsencrypt/live/sync.example.org` ile çalıştır:
 
 ```sh
 #!/bin/sh
+# Certbot bunu her sertifika için çağırır, başka programlarınkiler için de.
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/sync.example.org ] || exit 0
 install -d -o termirust-sync -m 700 /etc/termirust-sync
 install -o termirust-sync -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" \
   /etc/termirust-sync/
@@ -104,7 +106,7 @@ Docker ile, `deploy` klasöründe:
 
 ```sh
 docker compose exec sync /termirust-sync backup /data/backup --replace
-docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F)"
+docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F-%H%M)"
 ```
 
 Docker olmadan geri yüklemek için sunucuyu durdur, veri klasörünü boşalt, kopyadaki dosyaları
@@ -112,8 +114,8 @@ oraya koy ve sahibini servisin kullanıcısı yap. Docker ile:
 
 ```sh
 docker compose down
-docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27:/backup:ro" busybox \
-  sh -c 'rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
+docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27-1830:/backup:ro" busybox \
+  sh -c 'test -f /backup/relay.db && rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
 docker compose up -d
 ```
 

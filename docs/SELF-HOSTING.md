@@ -67,6 +67,8 @@ let it copy them for the service after each renewal. Save this as
 
 ```sh
 #!/bin/sh
+# Certbot calls this for every certificate, also those of other programs.
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/sync.example.org ] || exit 0
 install -d -o termirust-sync -m 700 /etc/termirust-sync
 install -o termirust-sync -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" \
   /etc/termirust-sync/
@@ -102,7 +104,7 @@ directory `deploy`:
 
 ```sh
 docker compose exec sync /termirust-sync backup /data/backup --replace
-docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F)"
+docker compose cp sync:/data/backup "$HOME/termirust-backup-$(date +%F-%H%M)"
 ```
 
 To restore without Docker, stop the server, empty its data directory, put the files of the copy
@@ -110,8 +112,8 @@ there and give them to the user of the service. With Docker:
 
 ```sh
 docker compose down
-docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27:/backup:ro" busybox \
-  sh -c 'rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
+docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup-2026-12-27-1830:/backup:ro" busybox \
+  sh -c 'test -f /backup/relay.db && rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
 docker compose up -d
 ```
 

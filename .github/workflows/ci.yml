@@ -70,7 +70,7 @@ jobs:
           docker compose down --volumes
           docker compose create
           docker run --rm -v deploy_data:/data -v "$HOME/termirust-backup:/backup:ro" busybox \
-            sh -c 'rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
+            sh -c 'test -f /backup/relay.db && rm -rf /data/* && cp /backup/* /data/ && chown -R 65532:65532 /data'
           docker compose up -d --wait
           docker compose exec -T sync /termirust-sync endpoint | diff before -
       - name: Move to a domain

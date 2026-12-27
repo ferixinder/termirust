@@ -146,6 +146,8 @@ struct Opened {
     /// As configured. The devices may know another one.
     endpoint: Endpoint,
     certificate: Option<Certificate>,
+    /// Until everything that belongs together is stored.
+    _lock: File,
 }
 
 /// Creates what is missing.
@@ -159,15 +161,17 @@ fn create(settings: &Settings, new_key: bool) -> Result<Opened> {
     if std::os::unix::fs::PermissionsExt::mode(&data.metadata()?.permissions()) & 0o077 != 0 {
         eprintln!("Other users can read {}. Better: chmod 700", data.display());
     }
-    let _lock = lock(settings)?;
+    let lock = lock(settings)?;
     let path = database(settings);
+    // A first start that was interrupted leaves an empty database behind.
+    let is_new = !path.try_exists()? || Relay::is_empty(&path)?;
     let use_key = if new_key {
         ensure!(
             matches!(settings.tls, Tls::SelfSigned),
             "only a server with tls = \"self-signed\" has a key of its own"
         );
         UseKey::Replace
-    } else if path.try_exists()? && reopen(settings)?.config()?.endpoint.fingerprint != [0; 32] {
+    } else if !is_new && reopen(settings)?.config()?.endpoint.fingerprint != [0; 32] {
         UseKey::Existing
     } else {
         UseKey::CreateMissing
@@ -179,6 +183,7 @@ fn create(settings: &Settings, new_key: bool) -> Result<Opened> {
         relay,
         endpoint,
         certificate,
+        _lock: lock,
     })
 }
 
@@ -261,6 +266,14 @@ async fn stopped() -> Result<()> {
 /// The copy can be used as the data directory of another server. It gets its name when it
 /// is complete.
 fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
+    // Not the text as it is: with a slash at the end, the draft would be inside the old copy.
+    let name = to.file_name().context("the directory needs a name")?;
+    let beside = |end: &str| {
+        let mut name = name.to_owned();
+        name.push(end);
+        to.with_file_name(name)
+    };
+    let (to, draft, old) = (&beside(""), beside(".new"), beside(".old"));
     let _lock = lock(settings)?;
     let relay = reopen(settings)?;
     let at = || format!("cannot write to {}", to.display());
@@ -274,9 +287,6 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
             to.display()
         );
     }
-    let mut draft = to.as_os_str().to_owned();
-    draft.push(".new");
-    let draft = PathBuf::from(draft);
     if draft.try_exists().with_context(at)? {
         std::fs::remove_dir_all(&draft).with_context(at)?;
     }
@@ -286,10 +296,16 @@ fn backup(settings: &Settings, to: &Path, replace: bool) -> Result<()> {
     if key.try_exists()? {
         std::fs::copy(key, draft.join(tls::KEY)).with_context(at)?;
     }
-    if is_old {
-        std::fs::remove_dir_all(to).with_context(at)?;
+    if !is_old {
+        return std::fs::rename(&draft, to).with_context(at);
     }
-    std::fs::rename(&draft, to).with_context(at)
+    // There is a complete copy at any time.
+    if old.try_exists().with_context(at)? {
+        std::fs::remove_dir_all(&old).with_context(at)?;
+    }
+    std::fs::rename(to, &old).with_context(at)?;
+    std::fs::rename(&draft, to).with_context(at)?;
+    std::fs::remove_dir_all(&old).with_context(at)
 }
 
 fn health(listen: SocketAddr) -> Result<()> {

@@ -145,6 +145,15 @@ impl Relay {
         Self::connect(path.as_ref(), None)
     }
 
+    /// Whether nothing was ever stored in this file.
+    pub fn is_empty(path: impl AsRef<Path>) -> Result<bool> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        Ok(version == 0)
+    }
+
     fn connect(path: &Path, initial: Option<Endpoint>) -> Result<Self> {
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if initial.is_some() {

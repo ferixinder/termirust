@@ -214,6 +214,15 @@ fn a_backup_is_a_whole_server() {
     // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
     admin.ok(&["backup", &path, "--replace"]);
+    // This is what completion in a shell makes of it.
+    admin.ok(&["backup", &format!("{path}/"), "--replace"]);
+    let mut names: Vec<_> = std::fs::read_dir(admin.dir.path())
+        .expect("listed")
+        .map(|entry| entry.expect("listed").file_name())
+        .filter(|name| name.to_string_lossy().starts_with("copy"))
+        .collect();
+    assert_eq!(names.pop().expect("a copy"), "copy");
+    assert!(names.is_empty());
     let data = admin.dir.path().join("data").display().to_string();
     let parent = admin.dir.path().display().to_string();
     for wrong in [&data, &parent] {
@@ -246,6 +255,16 @@ fn commands_at_the_same_time_agree_on_one_key() {
             assert_eq!(same, endpoint);
         }
     }
+}
+
+#[test]
+fn an_interrupted_first_start_can_be_repeated() {
+    let admin = Admin::new();
+    let data = admin.dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("created");
+    std::fs::write(data.join("relay.db"), "").expect("written");
+    let code = admin.ok(&["endpoint"]);
+    assert_eq!(admin.ok(&["endpoint"]), code);
 }
 
 #[test]
