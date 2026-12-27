@@ -8585,8 +8585,11 @@ dependencies = [
  "hpke",
  "idna",
  "rand_core 0.10.1",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.24",
+ "uuid",
  "zeroize",
 ]
 

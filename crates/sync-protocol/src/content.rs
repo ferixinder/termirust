@@ -130,6 +130,11 @@ pub(crate) fn valid_blob_len(len: usize) -> bool {
     len >= BLOCK + OVERHEAD && (len - OVERHEAD).is_multiple_of(BLOCK)
 }
 
+/// The most bytes that fit into a sealed blob of this size.
+pub(crate) const fn max_plaintext(limit: usize) -> usize {
+    (limit - OVERHEAD) / BLOCK * BLOCK - 4
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Content {
     Snapshot,

@@ -6,6 +6,7 @@ mod content;
 mod keys;
 mod login;
 pub mod pairing;
+pub mod records;
 pub mod relay;
 mod wire;
 
@@ -37,6 +38,9 @@ pub enum Error {
     Forbidden,
     #[error("unusable encrypted content")]
     Unusable,
+    /// An update may help, so this is not the same as unusable content.
+    #[error("content from a newer version")]
+    Newer,
     #[error("secure randomness unavailable")]
     Random,
 }
