@@ -509,3 +509,29 @@ fn what_changed_here_does_not_go_out_with_a_new_user_of_it() {
         assert!(later.all(is_whole));
     }
 }
+
+#[test]
+fn a_private_forward_stays_when_its_host_comes_back() {
+    let mut account = Account::new(true);
+    let (mut a, mut b) = (Device::new(), Device::new());
+    let jump = host("jump");
+    a.put(&jump);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    a.keep(&[jump.id.uuid()]);
+    a.put(&forward(&a));
+    let mut late = host("late");
+    late.settings.jump_hosts = Some(vec![b.one::<Host>().id]);
+    b.put(&late);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.labels(), ["jump", "late"]);
+    assert!(b.all::<Forward>().is_empty());
+    assert_eq!(a.all::<Forward>().len(), 1);
+    a.share(&[jump.id.uuid()]);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert_eq!(b.all::<Forward>().len(), 1);
+}

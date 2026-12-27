@@ -55,10 +55,7 @@ impl Scope {
             ..self.clone()
         };
         let count = self.kept.len();
-        // A forward is deleted together with its host.
-        let is_noted = |id: &Uuid| !matches!(locals.get(id), Some(Local::Forward(_)));
-        let staying = staying(locals, ids, &marks);
-        self.kept.extend(staying.into_iter().filter(is_noted));
+        self.kept.extend(staying(locals, ids, &marks));
         match self.kept.len() == count {
             true => Ok(()),
             false => self.save(writer),
@@ -79,7 +76,15 @@ impl Scope {
 pub(crate) fn delete_sync(writer: &Writer<'_>) -> Result<()> {
     let mut scope = Scope::load(writer)?;
     if let Some(account) = Account::load(writer)? {
-        scope.secrets = load_links(writer)?.kept_out();
+        scope.secrets = match account.state.secrets() {
+            true => load_links(writer)?.kept_out(),
+            // Another device can turn them on in the meantime.
+            false => {
+                let locals = read_all(writer)?.into_iter();
+                let secrets = locals.filter_map(|(id, local)| Some((id, local.secrets()?)));
+                secrets.collect()
+            }
+        };
         scope.account = Some(outer(account.context().account));
     }
     writer.delete_sync()?;
@@ -197,7 +202,8 @@ pub(crate) fn staying(
         }
     }
     let follow = locals.iter().filter(|(id, local)| match local {
-        Local::Forward(forward) => synced.contains(&forward.host.uuid()),
+        // Its host can come back because others use it, but they do not use the forward.
+        Local::Forward(forward) => !kept.contains(id) && synced.contains(&forward.host.uuid()),
         Local::KnownHost(known) => {
             let place = (known.address.to_ascii_lowercase(), known.port);
             let is_ours = scope.picked || kept.contains(id) || ours.contains(&place);
@@ -261,6 +267,13 @@ impl Links {
             if locals[id].is_synced() && !self.ids.contains_key(id) {
                 self.assign(*id, outer(Id::generate()?));
             }
+        }
+        let forwards = locals.iter().filter(|(_, local)| match local {
+            Local::Forward(forward) => shared.contains(&forward.host.uuid()),
+            _ => false,
+        });
+        for (id, _) in forwards {
+            scope.kept.remove(id);
         }
         // What they use goes out with them.
         for id in with_needs(&locals, shared) {

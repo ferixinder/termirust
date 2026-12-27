@@ -372,21 +372,32 @@ fn the_server_cannot_hide_what_the_locker_or_the_vault_knows() {
 
 #[test]
 fn a_secret_that_was_kept_out_stays_out_after_joining_again() {
-    let server = Server::start();
-    let (mut a, _) = server.first_device(false);
-    a.set(FIRST).expect("set");
-    let mut b = server.device();
-    b.vault.put(&identity("only here"));
-    b.sign_in(FIRST).expect("signed in");
-    b.sync();
-    a.engine.sync_secrets(true).expect("changed");
-    b.sync();
-    Status::turn_off(&b.vault.vault).expect("off");
-    b.sign_in(FIRST).expect("signed in again");
-    b.sync();
-    a.sync();
-    let there = a.vault.all::<Identity>();
-    assert!(!there.is_empty() && there.iter().all(|identity| identity.password.is_none()));
+    // Others can turn syncing of secrets on before or after this one leaves.
+    let mut left = None;
+    for is_late in [false, true] {
+        let server = Server::start();
+        let (mut a, _) = server.first_device(false);
+        a.set(FIRST).expect("set");
+        let mut b = server.device();
+        b.vault.put(&identity("only here"));
+        b.sign_in(FIRST).expect("signed in");
+        b.sync();
+        if is_late {
+            Status::turn_off(&b.vault.vault).expect("off");
+        }
+        a.engine.sync_secrets(true).expect("changed");
+        if !is_late {
+            b.sync();
+            Status::turn_off(&b.vault.vault).expect("off");
+        }
+        b.sign_in(FIRST).expect("signed in again");
+        b.sync();
+        a.sync();
+        let there = a.vault.all::<Identity>();
+        assert!(!there.is_empty() && there.iter().all(|identity| identity.password.is_none()));
+        left = Some(b);
+    }
+    let b = left.expect("one");
 
     // Another account is another decision.
     let elsewhere = Server::start();

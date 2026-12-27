@@ -170,8 +170,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   This also holds when a device only sees that the flag went off and on again, and for
   records without a wire UUID, which can get one later. A vault that joins an account for the
   first time has excluded nothing yet: with the flag on its secrets are sent like the rest, and
-  the user is told so before. What it had excluded is remembered when syncing is turned off, for
-  the same account. Two different
+  the user is told so before. What it had excluded, or all while the
+  flag was off, is remembered when syncing is turned off, for the same account. Two different
   secrets for one row are a conflict. Empty secrets are invalid on the wire, null means none.
 - Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
   Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
@@ -234,7 +234,7 @@ devices do not learn of it.
   delete it. A change that others made at the same time is a conflict. If they started to use
   the record at the same time, it stays in the account, because they need it. If it was changed
   or deleted here since, that is a conflict, except for deleted groups. So nothing private goes
-  out with it.
+  out with it. Its forwards stay here, because nobody else needs them.
 - Sharing gives a new wire UUID, because a deletion is final.
 
 ### Sync loop and compaction
