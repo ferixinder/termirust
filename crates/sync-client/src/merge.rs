@@ -438,6 +438,11 @@ impl Links {
         };
         self.ids
             .retain(|_, id| !gone(id) || self.conflicts.contains_key(id));
+        // Once the user has sent another secret, going back to the first one is a change too.
+        self.withheld.retain(|id, _| {
+            let theirs = inner(*id).ok().and_then(|id| value(state, id));
+            theirs.and_then(secrets).is_none()
+        });
     }
 
     pub fn conflicts(&mut self, writer: &Writer<'_>, state: &State) -> Result<Vec<Conflict>> {

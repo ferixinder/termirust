@@ -629,14 +629,32 @@ fn a_password_changed_during_a_conflict_is_no_longer_excluded() {
     b.sync(&mut account);
     a.sync(&mut account);
     a.resolve(&account, Choice::Mine);
-    // Also when the user goes back to the first one.
+    send_in_turn(&mut account, &mut a, &mut b);
+}
+
+/// Also when the user goes back to the first one.
+fn send_in_turn(account: &mut Account, a: &mut Device, b: &mut Device) {
+    let mut mine = a.one::<Identity>();
     for text in ["new", "excluded"] {
         mine.password = Some(Secret::new(text));
         a.put(&mine);
-        a.sync(&mut account);
-        b.sync(&mut account);
-        assert_eq!(password(&b).as_deref(), Some(text));
+        a.sync(account);
+        b.sync(account);
+        assert_eq!(password(b).as_deref(), Some(text));
     }
+}
+
+#[test]
+fn a_password_is_no_longer_excluded_after_another_was_sent() {
+    let (mut account, mut a, mut b) = excluded_and_other();
+    let mut theirs = b.one::<Identity>();
+    theirs.password = None;
+    b.put(&theirs);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    assert_eq!(password(&a).as_deref(), Some("excluded"));
+    assert_eq!(password(&b), None);
+    send_in_turn(&mut account, &mut a, &mut b);
 }
 
 #[test]
