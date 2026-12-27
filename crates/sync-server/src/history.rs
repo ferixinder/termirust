@@ -6,6 +6,7 @@ use termirust_sync_protocol::{
 
 use crate::{
     Commit, Error, Relay, Result, auth::authorize, clear_auth, config, context, limit, pairs,
+    stored,
 };
 
 const HISTORY: u32 = 128 * 1024 * 1024;
@@ -43,7 +44,7 @@ impl Relay {
                 .optional()?
                 .ok_or(Error::Unauthorized)?;
             return Ok(Commit {
-                pin: Pin::decode(&bytes)?,
+                pin: stored(Pin::decode(&bytes))?,
                 created: false,
             });
         }
@@ -132,7 +133,7 @@ impl Relay {
                 }
             })
             .collect();
-        Ok(relay::encode_after(&objects)?)
+        stored(relay::encode_after(&objects))
     }
 
     pub fn blob(&mut self, account: Id, bearer: &[u8], digest: Hash, now: i64) -> Result<Vec<u8>> {
@@ -189,7 +190,7 @@ impl Relay {
                 return Err(Error::Forbidden);
             }
             return Ok(Commit {
-                pin: Pin::decode(&row.get::<_, Vec<u8>>(3)?)?,
+                pin: stored(Pin::decode(&row.get::<_, Vec<u8>>(3)?))?,
                 created: false,
             });
         }
@@ -227,7 +228,7 @@ fn resume(db: &Connection, account: Id, pin: Pin) -> Result<Chain> {
     let mut members = db.prepare("SELECT bundle FROM members WHERE account=? ORDER BY device")?;
     let mut rows = members.query([account.bytes()])?;
     while let Some(row) = rows.next()? {
-        let bundle = Bundle::decode(&row.get::<_, Vec<u8>>(0)?)?;
+        let bundle = stored(Bundle::decode(&row.get::<_, Vec<u8>>(0)?))?;
         if bundle.id().is_some() {
             devices.push(bundle);
         } else {
@@ -241,7 +242,7 @@ fn resume(db: &Connection, account: Id, pin: Pin) -> Result<Chain> {
         retired_ids: Default::default(),
         retired_keys: Default::default(),
     };
-    Chain::resume(context(db, account)?, pin, roster).map_err(|_| Error::Unavailable)
+    stored(Chain::resume(context(db, account)?, pin, roster))
 }
 
 // Only append advances the checkpoint. The pin, roster (including retirements),

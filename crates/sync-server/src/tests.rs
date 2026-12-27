@@ -668,6 +668,32 @@ fn bad_object_never_advances_head() -> Test {
 }
 
 #[test]
+fn corrupt_stored_values_are_unavailable() -> Test {
+    let (_dir, mut db) = database();
+    let c = Client::new(&mut db)?;
+    let t = c.login(&mut db, &c.owner)?;
+    let proof = c.proof(&mut db, &c.owner, 1)?;
+    let body = upload(&c.batch()?).encode_batch()?;
+    db.db.execute("UPDATE objects SET pin=x''", [])?;
+    assert_eq!(db.enroll(c.body.as_ref(), 2), Err(Error::Unavailable));
+    db.db
+        .execute("UPDATE accounts SET vault=zeroblob(16)", [])?;
+    assert_eq!(db.batches(c.a, &t, &body, 2), Err(Error::Unavailable));
+    db.db.execute(
+        "UPDATE accounts SET vault=?",
+        [c.chain.context().vault.bytes()],
+    )?;
+    db.db
+        .execute("UPDATE members SET bundle=zeroblob(80)", [])?;
+    assert_eq!(db.session(c.a, &proof, 2).err(), Some(Error::Unavailable));
+    assert_eq!(db.batches(c.a, &t, &body, 2), Err(Error::Unavailable));
+    db.db.execute("UPDATE accounts SET pin=x''", [])?;
+    assert_eq!(db.challenge(c.a, &[0; 16], 2), Err(Error::Unavailable));
+    assert_eq!(db.challenge(c.a, &[0; 15], 2), Err(Error::Invalid));
+    Ok(())
+}
+
+#[test]
 fn full_database_rolls_back_the_entire_write() -> Test {
     let (dir, mut db) = database();
     let c = Client::new(&mut db)?;
