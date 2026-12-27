@@ -68,8 +68,11 @@ impl Bundle {
         let wrapping = input.array()?;
         input.finish()?;
         let key = VerifyingKey::from_bytes(&signing).map_err(|_| Error::Framing)?;
-        if key.is_weak()
-            || key.to_edwards().compress().to_bytes() != signing
+        let point = key.to_edwards();
+        if signing == wrapping
+            || key.is_weak()
+            || !point.is_torsion_free()
+            || point.compress().to_bytes() != signing
             || !valid_x25519(wrapping)
         {
             return Err(Error::Framing);

@@ -8470,6 +8470,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hkdf",
+ "hmac",
  "hpke",
  "idna",
  "rand_core 0.10.1",

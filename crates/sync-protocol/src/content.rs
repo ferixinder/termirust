@@ -106,9 +106,13 @@ pub(crate) fn unwrap_secret(
         )
         .map_err(|_| Error::Unusable)?,
     );
-    Ok(Secret(Zeroizing::new(
-        secret.as_slice().try_into().map_err(|_| Error::Unusable)?,
-    )))
+    if secret.len() != 32 {
+        return Err(Error::Unusable);
+    }
+    // Copied in place, so no unprotected copy stays on the stack.
+    let mut out = Secret(Zeroizing::new([0; 32]));
+    out.0.copy_from_slice(&secret);
+    Ok(out)
 }
 
 pub struct Plaintext(Zeroizing<Vec<u8>>);

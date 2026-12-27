@@ -395,3 +395,260 @@ fn mutation_never_advances_a_pin_or_opens_modified_content() -> Result<()> {
     fails(chain.clone().verify_batch(&trailing), Error::Framing);
     Ok(())
 }
+
+#[test]
+fn only_the_listed_keys_open_a_manifest() -> Result<()> {
+    let m = genesis();
+    let mut chain = Chain::new(context());
+    let manifest = chain.verify_manifest(&m.header)?;
+    let elsewhere = Context {
+        vault: id(9),
+        ..context()
+    };
+    for keys in [
+        Keys::recovery(context(), &secret(43))?,
+        Keys::recovery(elsewhere, &secret(42))?,
+        Keys::device(id(4), &secret(14), &secret(99))?,
+        Keys::device(id(4), &secret(99), &secret(24))?,
+        device(5),
+    ] {
+        fails(manifest.open(&keys, &m.blob), Error::Forbidden);
+    }
+    Ok(())
+}
+
+#[test]
+fn sealed_parts_do_not_work_in_another_place() -> Result<()> {
+    let a = device(4);
+    let m = genesis();
+    // The envelope of recovery, given to the device.
+    let mut bad = m.header.clone();
+    bad.copy_within(353..433, 449);
+    resign(&mut bad, "manifest", &a)?;
+    let mut chain = Chain::new(context());
+    let manifest = chain.verify_manifest(&bad)?;
+    fails(manifest.open(&a, &m.blob), Error::Unusable);
+
+    // An envelope of the previous epoch.
+    let (mut chain, old_key) = start();
+    let r = recovery().bundle();
+    let mut next = chain.propose_manifest(Action::Compact, &a, r, &[a.bundle()], b"")?;
+    next.header[449..529].copy_from_slice(&m.header[449..529]);
+    resign(&mut next.header, "manifest", &a)?;
+    let manifest = chain
+        .clone()
+        .verify_manifest(&next.header)?
+        .open(&a, &next.blob)
+        .err();
+    assert_eq!(manifest, Some(Error::Unusable));
+
+    // A snapshot as a batch.
+    let mut t = chain.propose_batch(&a, &old_key, b"x")?;
+    t.header[160..192].copy_from_slice(&hash(&m.blob));
+    resign(&mut t.header, "batch", &a)?;
+    let mut copy = chain.clone();
+    let batch = copy.verify_batch(&t.header)?;
+    fails(batch.open(&old_key, &m.blob), Error::Unusable);
+
+    // The key of the previous epoch.
+    let next = chain.propose_manifest(Action::Compact, &a, r, &[a.bundle()], b"")?;
+    let (key, _) = chain.verify_manifest(&next.header)?.open(&a, &next.blob)?;
+    let t = chain.propose_batch(&a, &key, b"x")?;
+    let batch = chain.verify_batch(&t.header)?;
+    fails(batch.open(&old_key, &t.blob), Error::InvalidChain);
+    Ok(())
+}
+
+#[test]
+fn signed_blobs_of_a_wrong_size() -> Result<()> {
+    let a = device(4);
+    let m = genesis();
+    for size in [0, 39, 40, 4096, 4135, 4137, 8231] {
+        let blob = vec![7; size];
+        let mut header = m.header.clone();
+        let at = header.len() - 96;
+        header[at..at + 32].copy_from_slice(&hash(&blob));
+        resign(&mut header, "manifest", &a)?;
+        let mut chain = Chain::new(context());
+        let manifest = chain.verify_manifest(&header)?;
+        fails(manifest.open(&a, &blob), Error::Unusable);
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_history_must_be_whole() -> Result<()> {
+    let a = device(4);
+    let b = device(5);
+    let (mut chain, _) = start();
+    let first = (chain.pin(), chain.roster().expect("roster").clone());
+    rotate(&mut chain, Action::Add, &a, &[a.bundle(), b.bundle()])?;
+    let two = chain.roster().expect("roster").clone();
+    rotate(&mut chain, Action::Remove, &a, &[a.bundle()])?;
+    let pin = chain.pin();
+    let whole = chain.roster().expect("roster").clone();
+    let resume = |pin, roster| Chain::resume(context(), pin, roster);
+    assert!(resume(first.0, first.1.clone()).is_ok());
+    assert!(resume(pin, whole.clone()).is_ok());
+
+    let mut no_keys = whole.clone();
+    no_keys.retired_keys.clear();
+    let mut no_ids = whole.clone();
+    no_ids.retired_ids.clear();
+    for bad in [no_keys, no_ids] {
+        fails(resume(pin, bad), Error::InvalidChain);
+    }
+    for bad in [two, whole.clone()] {
+        fails(resume(first.0, bad), Error::InvalidChain);
+    }
+    let r = recovery().bundle();
+    for key in [r.signing, r.wrapping, a.bundle().signing] {
+        let mut bad = whole.clone();
+        bad.retired_keys.pop_first();
+        bad.retired_keys.insert(key);
+        fails(resume(pin, bad), Error::Forbidden);
+    }
+    Ok(())
+}
+
+#[test]
+fn keys_do_not_change_roles() -> Result<()> {
+    let a = device(4);
+    let b = device(5).bundle();
+    let r = recovery().bundle();
+    let (mut chain, _) = start();
+    rotate(&mut chain, Action::Add, &a, &[a.bundle(), b])?;
+    rotate(&mut chain, Action::Remove, &a, &[a.bundle()])?;
+    let new = device(7).bundle();
+    let mut tried = 0;
+    // A signing key is not always a valid wrapping key, but some of these are.
+    for (signing, wrapping) in [
+        (r.signing, new.wrapping),
+        (new.signing, r.wrapping),
+        (new.signing, b.signing),
+        (b.wrapping, new.wrapping),
+        (new.signing, r.signing),
+        (r.wrapping, new.wrapping),
+        (new.signing, a.bundle().signing),
+    ] {
+        let mixed = Bundle {
+            signing,
+            wrapping,
+            ..new
+        };
+        let result = rotate(&mut chain, Action::Add, &a, &[a.bundle(), mixed]);
+        fails(result, Error::Forbidden);
+        tried += usize::from(Bundle::decode(&mixed.encode()).is_ok());
+    }
+    assert!(tried >= 2);
+    Ok(())
+}
+
+#[test]
+fn unusual_curve_points() -> Result<()> {
+    let point = |text| <[u8; 32]>::try_from(hex::decode(text).expect("hex")).expect("size");
+    let good = device(4).bundle().encode();
+    for low in [
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ] {
+        let mut bad = good;
+        bad[48..].copy_from_slice(&point(low));
+        fails(Bundle::decode(&bad), Error::Framing);
+    }
+
+    // The same bytes in both places. This signing key is also a valid wrapping key.
+    let both = Keys::device(id(4), &secret(1), &secret(2))?
+        .bundle()
+        .signing;
+    assert!(crate::keys::valid_x25519(both));
+    let mut bad = good;
+    bad[16..48].copy_from_slice(&both);
+    assert!(Bundle::decode(&bad).is_ok());
+    bad[48..].copy_from_slice(&both);
+    fails(Bundle::decode(&bad), Error::Framing);
+
+    // A real key plus the point of order two.
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&device(4).bundle().signing);
+    let mixed = key.expect("key").to_edwards() + curve25519_dalek::constants::EIGHT_TORSION[4];
+    let mut bad = good;
+    bad[16..48].copy_from_slice(&mixed.compress().to_bytes());
+    fails(Bundle::decode(&bad), Error::Framing);
+    Ok(())
+}
+
+#[test]
+fn a_changed_signature_scalar_is_refused() -> Result<()> {
+    let m = genesis();
+    // The order of the group: adding it gives another number with the same meaning.
+    let order = hex::decode("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+        .expect("hex");
+    let mut bad = m.header.clone();
+    let at = bad.len() - 32;
+    let mut carry = 0;
+    for (byte, add) in bad[at..].iter_mut().zip(order) {
+        let sum = u16::from(*byte) + u16::from(add) + carry;
+        *byte = sum as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    fails(
+        Chain::new(context()).verify_manifest(&bad),
+        Error::InvalidChain,
+    );
+    Ok(())
+}
+
+#[test]
+fn at_most_sixteen_devices() -> Result<()> {
+    let a = device(4);
+    let (mut chain, _) = start();
+    let mut devices = vec![a.bundle()];
+    for n in 5..20 {
+        devices.push(Keys::device(id(n), &secret(100 + n), &secret(150 + n))?.bundle());
+        rotate(&mut chain, Action::Add, &a, &devices)?;
+    }
+    assert_eq!(chain.roster().expect("roster").devices.len(), 16);
+    devices.push(Keys::device(id(20), &secret(120), &secret(170))?.bundle());
+    fails(
+        rotate(&mut chain, Action::Add, &a, &devices),
+        Error::Forbidden,
+    );
+    Ok(())
+}
+
+#[test]
+fn counters_end_instead_of_starting_over() -> Result<()> {
+    let a = device(4);
+    let (chain, key) = start();
+    let roster = chain.roster().expect("roster").clone();
+    let last = Pin {
+        sequence: MAX_COUNTER,
+        ..chain.pin()
+    };
+    let full = Chain::resume(context(), last, roster.clone())?;
+    fails(full.propose_batch(&a, &key, b""), Error::Framing);
+    let last = Pin {
+        epoch: MAX_COUNTER,
+        ..chain.pin()
+    };
+    let full = Chain::resume(context(), last, roster)?;
+    let r = recovery().bundle();
+    let next = full.propose_manifest(Action::Compact, &a, r, &[a.bundle()], b"");
+    fails(next, Error::Framing);
+    Ok(())
+}
+
+#[test]
+fn no_batch_before_the_first_manifest() -> Result<()> {
+    let (chain, key) = start();
+    let mut header = chain.propose_batch(&device(4), &key, b"")?.header;
+    // Epoch, manifest and previous head of an empty chain.
+    header[64..72].fill(0);
+    header[72..104].fill(0);
+    header[112..144].fill(0);
+    let mut empty = Chain::new(context());
+    fails(empty.verify_batch(&header), Error::InvalidChain);
+    Ok(())
+}

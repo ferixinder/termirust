@@ -52,6 +52,13 @@ fn check_set(recovery: Bundle, devices: &[Bundle], previous: Option<&Roster>) ->
     if recovery.id.is_some() || !(1..=MAX_DEVICES).contains(&devices.len()) {
         return Err(Error::Forbidden);
     }
+    if previous.is_some_and(|roster| {
+        [recovery.signing, recovery.wrapping]
+            .iter()
+            .any(|key| roster.retired_keys.contains(key))
+    }) {
+        return Err(Error::Forbidden);
+    }
     let mut keys = BTreeSet::new();
     let mut last = None;
     for bundle in std::iter::once(&recovery).chain(devices) {
@@ -115,6 +122,13 @@ impl Chain {
             || pin.epoch > MAX_COUNTER
             || pin.sequence > MAX_COUNTER
             || (pin.sequence == 0 && pin.head != pin.manifest)
+        {
+            return Err(Error::InvalidChain);
+        }
+        // Every retired device leaves one ID and two keys. Anything else was not stored whole.
+        let first = pin.epoch == 1;
+        if roster.retired_keys.len() != 2 * roster.retired_ids.len()
+            || (first && (roster.devices.len() != 1 || !roster.retired_ids.is_empty()))
         {
             return Err(Error::InvalidChain);
         }
@@ -293,6 +307,9 @@ impl Chain {
             sequence: 0,
             head: manifest,
         };
+        let recipients = std::iter::once(recovery)
+            .chain(devices.iter().copied())
+            .collect();
         self.install(pin, recovery, devices);
         Ok(VerifiedManifest {
             context,
@@ -300,6 +317,7 @@ impl Chain {
             action,
             author,
             prefix,
+            recipients,
             envelopes,
             header,
             digest,
@@ -352,7 +370,8 @@ impl Chain {
         let manifest = input.array()?;
         let sequence = input.counter()?;
         let previous = input.array::<32>()?;
-        if context != self.context
+        if self.pin.epoch == 0
+            || context != self.context
             || epoch != self.pin.epoch
             || manifest != self.pin.manifest
             || sequence != self.pin.sequence + 1
@@ -414,6 +433,8 @@ pub struct VerifiedManifest<'a> {
     action: Action,
     author: Bundle,
     prefix: &'a [u8],
+    /// In the order of the envelopes.
+    recipients: Vec<Bundle>,
     envelopes: &'a [u8],
     header: &'a [u8],
     digest: Hash,
@@ -436,6 +457,8 @@ impl VerifiedManifest<'_> {
         check_blob(blob, self.digest, MAX_SNAPSHOT)
     }
 
+    /// Keys that are not among the recipients are `Forbidden`. `Unusable` means that the
+    /// author sealed something this recipient cannot read.
     pub fn open(&self, keys: &Keys, blob: &[u8]) -> Result<(EpochKey, Plaintext)> {
         self.check_blob(blob)?;
         let envelope = self
@@ -443,8 +466,10 @@ impl VerifiedManifest<'_> {
             .as_chunks::<ENVELOPE>()
             .0
             .iter()
-            .find(|e| e[..16] == keys.bundle().recipient())
-            .ok_or(Error::Forbidden)?;
+            .zip(&self.recipients)
+            .find(|(_, recipient)| **recipient == keys.bundle())
+            .ok_or(Error::Forbidden)?
+            .0;
         let secret = content::unwrap_secret(self.context, self.prefix, &envelope[16..], keys)?;
         let state =
             Content::Snapshot.open(self.context, self.pin.epoch, &secret, self.header, blob)?;
