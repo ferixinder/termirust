@@ -209,6 +209,25 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   fingerprint verification before trust. Never replace or delete a local pin remotely.
   Stop an actual host-key mismatch even if another computer accepted it.
 
+### What stays on one computer
+
+The user decides about hosts and groups, on each computer for itself. The relay and the other
+devices do not learn of it.
+
+- Either everything is synced but what is marked as kept, or only what was picked. The mark of a
+  group counts for what comes into it later. Keep the marks when syncing is turned off or the
+  device is removed, so that joining again sends nothing by surprise.
+- A record that stays has no wire UUID, so nothing can send it. What came from the account
+  always has one, and so does everything that a synced host needs: jump hosts, groups, identity,
+  key, proxy and snippet. Otherwise the others would connect without the proxy, for example.
+  This also shares a kept record that the user puts into use there.
+- Everything else follows the hosts: forwards and host keys theirs, and what only kept hosts use
+  stays with them. A host that connects through a kept one stays too.
+- Keeping a synced host here deletes it, its forwards and the hosts that connect through it from
+  the account like any other deletion. What they used stays there, because the user did not
+  delete it. A change that others made at the same time is a conflict.
+- Sharing gives a new wire UUID, because a deletion is final.
+
 ### Sync loop and compaction
 
 1. While unlocked pull on unlock, change, focus, reconnect and every 60 s ±10 s.
