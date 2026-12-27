@@ -41,7 +41,8 @@ pub struct Dragged {
     paths: Rc<[String]>,
 }
 
-struct DragLabel(SharedString);
+/// Follows the pointer while something is dragged.
+pub struct DragLabel(pub SharedString);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

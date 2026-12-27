@@ -5,14 +5,15 @@ mod server;
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton,
-    TestAppContext, WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, ElementId, Entity, Modifiers,
+    MouseButton, TestAppContext, WindowOptions, point, px,
 };
 use termirust_files::Policy;
 use termirust_vault::{
@@ -28,7 +29,7 @@ use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::{Echo, Server};
 use crate::workspace::Workspace;
-use crate::{i18n, settings, shortcuts, store, theme, tunnels, workspace};
+use crate::{i18n, settings, shortcuts, store, theme, tunnels, updates, workspace};
 
 #[derive(Default)]
 struct MemoryKeys(Mutex<HashMap<String, Vec<u8>>>);
@@ -57,6 +58,22 @@ struct Window {
 
 fn open(cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
+    // The check runs on a thread of its own, which most tests do not allow.
+    let settings = r#"{"disable_update_check": true}"#;
+    std::fs::write(dir.path().join("settings.json"), settings).expect("settings");
+    open_in(dir, Arc::new(|| anyhow::bail!("offline")), cx)
+}
+
+fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
+    let settings = dir.path().join("settings.json");
+    if !settings.exists() {
+        // Otherwise it is the first start.
+        std::fs::write(settings, "{}").expect("settings");
+    }
+    open_new(dir, newest, cx)
+}
+
+fn open_new(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
     let path = dir.path().to_owned();
     let created = Arc::new(Mutex::new(None));
     let slot = created.clone();
@@ -68,6 +85,7 @@ fn open(cx: &mut TestAppContext) -> Window {
         store::init(Arc::new(MemoryKeys::default()), cx);
         tunnels::init(cx);
         shortcuts::init(cx);
+        updates::init(newest, cx);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));
             *slot.lock().expect("lock") = Some(workspace.clone());
@@ -86,7 +104,7 @@ fn open(cx: &mut TestAppContext) -> Window {
 }
 
 impl Window {
-    fn click(&self, id: &'static str, cx: &mut TestAppContext) {
+    fn click(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) {
         self.act(cx, |window, cx| window.click(id, cx));
     }
 
@@ -117,6 +135,10 @@ impl Window {
 
     fn tabs(&self, cx: &TestAppContext) -> usize {
         cx.read(|cx| self.workspace.read(cx).tab_count())
+    }
+
+    fn tab_ids(&self, cx: &TestAppContext) -> Vec<usize> {
+        cx.read(|cx| self.workspace.read(cx).tab_ids())
     }
 
     /// The network runs outside of the test's executor.
@@ -395,6 +417,136 @@ fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     window.input("exit", cx);
     window.press("enter", cx);
     window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+}
+
+#[gpui_kit::test]
+fn a_middle_click_closes_only_its_tab(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.connect(host, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let click = |button, id, cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| {
+            let options = ClickOptions::new().with_button(button);
+            window.click_with_options(("tab", id), options, cx);
+        });
+    };
+    click(MouseButton::Right, ids[0], cx);
+    assert_eq!(window.tab_ids(cx), ids);
+    click(MouseButton::Middle, ids[0], cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
+    window.wait_for_shells(1, cx);
+}
+
+/// Drags a tab to a place in the window.
+fn drag_tab(
+    window: &Window,
+    id: usize,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &mut TestAppContext,
+) {
+    window.act(cx, |window, cx| {
+        let from = window.find(("tab", id)).bounds().center();
+        window.pointer_down(from, MouseButton::Left, cx);
+        window.pointer_move(from + point(px(10.), px(0.)), Some(MouseButton::Left), cx);
+    });
+    window.act(cx, |window, cx| {
+        window.pointer_move(to, Some(MouseButton::Left), cx)
+    });
+    window.act(cx, |window, cx| {
+        window.pointer_up(to, MouseButton::Left, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_that_moves_a_little_is_still_a_click(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.connect(host, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let shaky_click = |element: ElementId, cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| {
+            let from = window.find(element).bounds().center();
+            let to = from + point(px(3.), px(0.));
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+    };
+    let active = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).active_id());
+    assert_eq!(active(cx), Some(ids[1]));
+    shaky_click(("tab", ids[0]).into(), cx);
+    assert_eq!(active(cx), Some(ids[0]));
+    shaky_click(("close", ids[0]).into(), cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
+}
+
+#[gpui_kit::test]
+fn dragged_tabs_share_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (left, right) = (Server::start(), Server::start());
+    let window = open(cx);
+    let first = known_host(&left, cx, |_| {});
+    let second = known_host(&right, cx, |_| {});
+    window.connect(first, cx);
+    window.wait_for_shells(1, cx);
+    window.connect(second, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let terminal = |window: &Window, cx: &mut TestAppContext| {
+        let mut bounds = None;
+        window.act(cx, |window, _| {
+            bounds = Some(window.find("terminal").bounds())
+        });
+        bounds.expect("a terminal")
+    };
+
+    // The second tab is in front. Dropping it on itself changes nothing.
+    let bounds = terminal(&window, cx);
+    let at_left = point(bounds.left() + px(20.), bounds.center().y);
+    drag_tab(&window, ids[1], at_left, cx);
+    assert_eq!(window.tab_ids(cx), ids);
+
+    // The first one goes to its left and gets the input alone.
+    drag_tab(&window, ids[0], at_left, cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
+    let focused = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).focused_pane());
+    assert_eq!(focused(cx), Some(0));
+    window.input("a", cx);
+    window.wait("input", cx, |_| left.typed() == "a");
+    assert_eq!(right.typed(), "");
+
+    // Neither connection ends when it gets its own tab again.
+    window.click("detach", cx);
+    let ids = window.tab_ids(cx);
+    assert_eq!(ids.len(), 2);
+    window.input("b", cx);
+    window.wait("input", cx, |_| left.typed() == "ab");
+
+    // On another tab it goes to the right, and is not typed into together with the others.
+    window.click(("tab", ids[0]), cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(3, cx);
+    window.click("broadcast", cx);
+    let mut target = None;
+    window.act(cx, |window, _| {
+        target = Some(window.find(("tab", ids[0])).bounds().center());
+    });
+    drag_tab(&window, ids[1], target.expect("a tab"), cx);
+    assert_eq!(window.tab_ids(cx), [ids[0]]);
+    assert_eq!(focused(cx), Some(2));
+    window.input("c", cx);
+    window.wait("input", cx, |_| left.typed() == "abc");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(right.typed(), "");
 }
 
 /// Right clicks into a terminal of a split, counted from the left.
@@ -850,6 +1002,103 @@ fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(server.typed(), "hellohello");
+}
+
+fn release(version: &'static str, asked: &Arc<AtomicUsize>) -> updates::Fetch {
+    let asked = asked.clone();
+    Arc::new(move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(format!(r#"{{"tag_name": "{version}"}}"#))
+    })
+}
+
+#[gpui_kit::test]
+fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let window = open_in(dir, release("v999.0.1", &asked), cx);
+    // The notice slides in.
+    let mut last = None;
+    window.wait("notice at rest", cx, |cx| {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let mut place = None;
+        window.act(cx, |window, _| {
+            let button = window.try_find("open-release").filter(|e| e.visible());
+            place = button.map(|e| e.bounds());
+        });
+        place.is_some() && std::mem::replace(&mut last, place) == place
+    });
+    window.click("open-release", cx);
+    let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
+    window.wait("closed notice", cx, |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        !window.shows("open-release", cx)
+    });
+
+    // It is found again the next day.
+    cx.executor()
+        .advance_clock(Duration::from_secs(25 * 60 * 60));
+    window.wait("daily check", cx, |cx| {
+        let status = cx.read(|cx| updates::updates(cx).read(cx).status);
+        asked.load(Ordering::SeqCst) == 2 && status != updates::Status::Checking
+    });
+    assert!(!window.shows("open-release", cx));
+}
+
+#[gpui_kit::test]
+fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().to_owned();
+    let window = open_new(dir, release("v0.0.1", &asked), cx);
+    window.wait_for("setup-done", cx);
+    // Shortcuts of the tabs do nothing yet.
+    window.act(cx, |window, cx| {
+        window.dispatch_action(Box::new(workspace::NewTerminal), cx)
+    });
+    assert_eq!(window.tabs(cx), 0);
+    window.click(("right-click", 1usize), cx);
+    window.click(("theme", 2usize), cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    window.act(cx, |window, cx| window.key_down("enter", true, cx));
+    let stored = || std::fs::read_to_string(path.join("settings.json")).expect("settings");
+    assert!(stored().contains(r#""setup_pending": true"#));
+
+    window.click("setup-done", cx);
+    window.wait_for("start-host", cx);
+    window.wait("update check", cx, |_| asked.load(Ordering::SeqCst) == 1);
+    window.wait("stored settings", cx, |_| {
+        let stored = stored();
+        [
+            r#""setup_pending": false"#,
+            r#""right_click_menu": true"#,
+            r#""theme": "dark""#,
+        ]
+        .iter()
+        .all(|part| stored.contains(part))
+    });
+}
+
+#[gpui_kit::test]
+fn nobody_is_asked_when_the_check_is_off(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let off = r#"{"disable_update_check": true}"#;
+    std::fs::write(dir.path().join("settings.json"), off).expect("settings");
+    let window = open_in(dir, release("v999.0.1", &asked), cx);
+    cx.executor()
+        .advance_clock(Duration::from_secs(25 * 60 * 60));
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(!window.shows("open-release", cx));
 }
 
 #[gpui_kit::test]

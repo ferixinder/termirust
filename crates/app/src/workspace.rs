@@ -14,6 +14,7 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_vault::{HostId, SnippetId, TemplateId, TemplateTab};
 
+use crate::browser::DragLabel;
 use crate::credential_editors::{IdentityEditor, KeyEditor, KnownHostView, SnippetEditor};
 use crate::editor::{Editor, EditorEvent, Item, vault_error};
 use crate::explorer::{Explorer, ExplorerEvent, New, Section};
@@ -21,11 +22,13 @@ use crate::files_view::FilesView;
 use crate::host_editor::HostEditor;
 use crate::i18n::{i18n, t};
 use crate::imports;
-use crate::layout::Node;
+use crate::layout::{Node, Side};
 use crate::network_editors::{ForwardEditor, ProxyEditor};
 use crate::pane::{Pane, PaneEvent, Source};
 use crate::recording::{self, LogView};
+use crate::settings::settings;
 use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::setup::{Done, Setup};
 use crate::shortcuts_page::ShortcutsPage;
 use crate::store::{State, data, store};
 use crate::templates::{self, ResolvedTab, TemplateEditor};
@@ -33,6 +36,7 @@ use crate::terminal_view::Typed;
 use crate::theme;
 use crate::tunnels::tunnels;
 use crate::unlock::Unlock;
+use crate::updates::{announce, updates};
 
 actions!(
     workspace,
@@ -68,6 +72,9 @@ struct Terminals {
     /// Whether everything typed goes to all terminals.
     broadcast: bool,
 }
+
+/// A tab with terminals that is dragged next to those of another one.
+struct DraggedTab(usize);
 
 impl Tab {
     fn terminals(&self) -> Option<&Terminals> {
@@ -129,9 +136,13 @@ pub struct Workspace {
     next_id: usize,
     /// Shown instead of everything else while the vault is not open.
     unlock: Option<Entity<Unlock>>,
+    /// Until the first start is finished.
+    setup: Option<Entity<Setup>>,
     importing: bool,
+    /// The terminal below a dragged tab, and the side where the tab would go.
+    drop_target: Option<(Entity<Pane>, Side)>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Workspace {
@@ -143,6 +154,9 @@ impl Workspace {
             window.observe_window_appearance(|_, cx| theme::apply(cx)),
             cx.observe_in(&store(cx), window, |this, _, window, cx| {
                 this.on_store(window, cx);
+            }),
+            cx.observe_in(&updates(cx), window, |_, _, window, cx| {
+                announce(window, cx);
             }),
             cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
                 this.on_explorer(event, window, cx);
@@ -157,12 +171,31 @@ impl Workspace {
             last: None,
             next_id: 0,
             unlock: Some(cx.new(|cx| Unlock::new(window, cx))),
+            setup: None,
             importing: false,
+            drop_target: None,
             focus,
             _subscriptions: subscriptions,
         };
         this.on_store(window, cx);
         this
+    }
+
+    fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setup = cx.new(|cx| Setup::new(window, cx));
+        cx.subscribe_in(&setup, window, |this, _, _: &Done, window, cx| {
+            this.setup = None;
+            this.activate(this.active, window, cx);
+            cx.notify();
+        })
+        .detach();
+        self.setup = Some(setup);
+        cx.notify();
+    }
+
+    /// Whether another page hides the tabs, so that nothing behind it may react.
+    fn is_covered(&self) -> bool {
+        self.unlock.is_some() || self.setup.is_some()
     }
 
     fn on_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,7 +205,11 @@ impl Workspace {
         }
         if open {
             self.unlock = None;
-            self.activate(self.active, window, cx);
+            if settings(cx).setup_pending {
+                self.show_setup(window, cx);
+            } else {
+                self.activate(self.active, window, cx);
+            }
         } else {
             // Pages hold decrypted secrets.
             self.detail = None;
@@ -346,7 +383,7 @@ impl Workspace {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let page = cx.new(|cx| SettingsPage::new(window, cx));
@@ -366,7 +403,7 @@ impl Workspace {
     }
 
     pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let page = cx.new(|cx| ShortcutsPage::new(window, cx));
@@ -398,7 +435,7 @@ impl Workspace {
     }
 
     pub fn save_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let captured = self.capture_tabs(cx);
@@ -417,7 +454,7 @@ impl Workspace {
     }
 
     pub fn open_template(&mut self, id: TemplateId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let Some(template) = data(cx).template(id).cloned() else {
@@ -527,7 +564,7 @@ impl Workspace {
             let result = imported.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.importing = false;
-                if this.unlock.is_none()
+                if !this.is_covered()
                     && let Some(result) = result
                 {
                     window.push_notification(imports::notification(result, cx).autohide(false), cx);
@@ -538,7 +575,7 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() || window.has_active_dialog(cx) {
+        if self.is_covered() || window.has_active_dialog(cx) {
             return;
         }
         let mut entries: Vec<_> = data(cx)
@@ -665,7 +702,7 @@ impl Workspace {
     }
 
     fn add_tab(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let pane = self.new_pane(source, window, cx);
@@ -684,7 +721,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return;
         }
         let files = cx.new(|cx| FilesView::new(host.map(Source::Host), window, cx));
@@ -748,7 +785,7 @@ impl Workspace {
         tab.terminals_mut()
     }
 
-    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+    fn split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let Some(terminals) = self.active_terminals() else {
             return;
         };
@@ -757,10 +794,70 @@ impl Workspace {
         let split_id = self.new_id();
         if let Some(terminals) = self.active_terminals() {
             let focused = &terminals.focused;
-            terminals.root.split(focused, pane.clone(), axis, split_id);
+            let new = Node::Leaf(pane.clone());
+            terminals.root.split(focused, new, side, split_id);
             terminals.focused = pane;
         }
         self.activate(self.active, window, cx);
+    }
+
+    /// Moves the terminals of a tab next to one of another tab, or to the one used last.
+    fn merge_tab(
+        &mut self,
+        from: usize,
+        to: usize,
+        at: Option<(Entity<Pane>, Side)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = |id| self.tabs.iter().position(|tab| tab.id == id);
+        let (Some(source), Some(target)) = (index(from), index(to)) else {
+            return;
+        };
+        if source == target || self.tabs[source].terminals().is_none() {
+            return;
+        }
+        let Some(terminals) = self.tabs[target].terminals() else {
+            return;
+        };
+        let (at, side) = at.unwrap_or_else(|| (terminals.focused.clone(), Side::Right));
+        if !terminals.root.leaves().contains(&at) {
+            return;
+        }
+        let split_id = self.new_id();
+        let Content::Terminals(moved) = self.tabs.remove(source).content else {
+            return;
+        };
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == to);
+        if let Some(terminals) = tab.and_then(Tab::terminals_mut) {
+            terminals.root.split(&at, moved.root, side, split_id);
+            terminals.focused = moved.focused;
+            // What is typed must not reach a host that was not there when this was turned on.
+            terminals.broadcast = false;
+        }
+        self.activate(Some(to), window, cx);
+    }
+
+    /// Gives the terminal in use a tab of its own again.
+    fn detach_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let split_id = self.new_id();
+        let Some(terminals) = self.active_terminals() else {
+            return;
+        };
+        let pane = terminals.focused.clone();
+        let Some(root) = terminals.root.clone().without(&pane, split_id) else {
+            return;
+        };
+        let panes = root.leaves();
+        terminals.root = root;
+        terminals.focused = panes[0].clone();
+        terminals.broadcast &= panes.len() > 1;
+        let terminals = Terminals {
+            root: Node::Leaf(pane.clone()),
+            focused: pane,
+            broadcast: false,
+        };
+        self.push_tab(Content::Terminals(terminals), window, cx);
     }
 
     fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -805,7 +902,7 @@ impl Workspace {
         self.active = id;
         self.last = id.or(self.last);
         // The password field keeps the focus while the vault is locked.
-        if self.unlock.is_none() {
+        if !self.is_covered() {
             match self.active_tab().map(|tab| &tab.content) {
                 Some(Content::Terminals(t)) => t.focused.focus_handle(cx).focus(window, cx),
                 Some(Content::Files(files)) => files.focus_handle(cx).focus(window, cx),
@@ -875,6 +972,16 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn active_id(&self) -> Option<usize> {
+        self.active
+    }
+
+    #[cfg(test)]
+    pub fn tab_ids(&self) -> Vec<usize> {
+        self.tabs.iter().map(|tab| tab.id).collect()
+    }
+
+    #[cfg(test)]
     pub fn pane_count(&self) -> usize {
         self.tabs
             .iter()
@@ -921,7 +1028,7 @@ impl Workspace {
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = TitleBar::new();
-        if self.unlock.is_some() {
+        if self.is_covered() {
             return bar;
         }
         let tabs: Vec<_> = self
@@ -1010,12 +1117,22 @@ impl Workspace {
                         .selected(terminals.broadcast)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_broadcast(cx))),
                 )
+                .child(
+                    Button::new("detach")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .tooltip(t(Msg::DetachTerminal, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.detach_pane(window, cx);
+                        })),
+                )
             })
             .child(right.on_click(cx.listener(|this, _, window, cx| {
-                this.split(Axis::Horizontal, window, cx);
+                this.split(Side::Right, window, cx);
             })))
             .child(down.on_click(cx.listener(|this, _, window, cx| {
-                this.split(Axis::Vertical, window, cx);
+                this.split(Side::Bottom, window, cx);
             })))
     }
 
@@ -1027,11 +1144,10 @@ impl Workspace {
         terminals: &Terminals,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Node::Split { .. } = terminals.root else {
-            return terminals.focused.clone().into_any_element();
-        };
+        let is_split = matches!(terminals.root, Node::Split { .. });
         let theme = cx.theme();
         let (focus_color, broadcast_color) = (theme.primary, theme.warning);
+        let drop_color = theme.primary.opacity(0.2);
         let this = cx.weak_entity();
         terminals.root.render(&|pane: &Entity<Pane>| {
             let color = match (terminals.broadcast, *pane == terminals.focused) {
@@ -1040,10 +1156,22 @@ impl Workspace {
                 (false, false) => transparent_black(),
             };
             let (this, target) = (this.clone(), pane.clone());
+            let (moving, over) = (this.clone(), pane.clone());
+            let (dropping, at) = (this.clone(), pane.clone());
+            let drop_side = self
+                .drop_target
+                .as_ref()
+                .and_then(|(target, side)| (target == pane).then_some(*side));
             v_flex()
+                .relative()
                 .size_full()
-                .border_t_2()
-                .border_color(color)
+                .when(is_split, |this| this.border_t_2().border_color(color))
+                .on_drag_move(move |event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let inside = event.bounds.contains(&event.event.position);
+                    let side = (inside && event.drag(cx).0 != tab_id)
+                        .then(|| Side::nearest(event.bounds, event.event.position));
+                    let _ = moving.update(cx, |this, cx| this.drag_over_pane(&over, side, cx));
+                })
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| {
                         let tab = this.tabs.iter_mut().find(|t| t.id == tab_id);
@@ -1054,8 +1182,41 @@ impl Workspace {
                     });
                 })
                 .child(pane.clone())
+                .children(drop_side.map(|side| {
+                    let place = div().absolute().bg(drop_color);
+                    let place = match side {
+                        Side::Left => place.top_0().left_0().h_full().w_1_2(),
+                        Side::Right => place.top_0().right_0().h_full().w_1_2(),
+                        Side::Top => place.top_0().left_0().w_full().h_1_2(),
+                        Side::Bottom => place.bottom_0().left_0().w_full().h_1_2(),
+                    };
+                    // Above everything, because the steps of a connection keep the pointer
+                    // from what is below them.
+                    div().absolute().inset_0().child(place).on_drop(
+                        move |dragged: &DraggedTab, window, cx| {
+                            let at = Some((at.clone(), side));
+                            let _ = dropping.update(cx, |this, cx| {
+                                this.merge_tab(dragged.0, tab_id, at, window, cx);
+                            });
+                        },
+                    )
+                }))
                 .into_any_element()
         })
+    }
+
+    /// Remembers where a dragged tab would go. `None` when it is not above this terminal.
+    fn drag_over_pane(&mut self, pane: &Entity<Pane>, side: Option<Side>, cx: &mut Context<Self>) {
+        let is_current = self.drop_target.as_ref().is_some_and(|(p, _)| p == pane);
+        let target = match side {
+            Some(side) => Some((pane.clone(), side)),
+            None if is_current => None,
+            None => return,
+        };
+        if self.drop_target != target {
+            self.drop_target = target;
+            cx.notify();
+        }
     }
 
     fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1070,8 +1231,12 @@ impl Workspace {
         let active = self.active == Some(id);
         let theme = cx.theme();
         let hover = theme.accent;
+        let drop_color = theme.primary.opacity(0.2);
+        let has_terminals = tab.terminals().is_some();
+        let label = title.clone();
         h_flex()
             .id(("tab", id))
+            .test_support()
             // Without this the title bar would start moving the window.
             .occlude()
             .h_full()
@@ -1095,17 +1260,49 @@ impl Workspace {
             .child(Icon::new(icon).small())
             .child(div().min_w_0().truncate().child(title))
             .child(
-                Button::new(("close", id))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .accessibility_label(t(Msg::TabClose, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(id, window, cx);
-                    })),
+                div()
+                    // Otherwise a small movement would drag the tab.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new(("close", id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label(t(Msg::TabClose, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(id, window, cx);
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(Some(id), window, cx)))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    this.close_tab(id, window, cx);
+                }
+            }))
+            .when(has_terminals, |this| {
+                this.on_drag(DraggedTab(id), move |_, _, _, cx| {
+                    cx.new(|_| DragLabel(label.clone()))
+                })
+                .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+                    if dragged.0 == id {
+                        style
+                    } else {
+                        style.bg(drop_color)
+                    }
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedTab, window, cx| {
+                        if dragged.0 == id {
+                            // The pointer moved a little during a click.
+                            this.activate(Some(id), window, cx);
+                        } else {
+                            this.merge_tab(dragged.0, id, None, window, cx);
+                        }
+                    },
+                ))
+            })
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1238,10 +1435,10 @@ impl Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split(Axis::Horizontal, window, cx);
+                this.split(Side::Right, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                this.split(Axis::Vertical, window, cx);
+                this.split(Side::Bottom, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NextPane, window, cx| {
                 this.focus_next_pane(window, cx);
@@ -1264,9 +1461,13 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.unlock {
-            Some(unlock) => unlock.clone().into_any_element(),
-            None => h_flex()
+        if !cx.has_active_drag() {
+            self.drop_target = None;
+        }
+        let content = match (&self.unlock, &self.setup) {
+            (Some(unlock), _) => unlock.clone().into_any_element(),
+            (None, Some(setup)) => setup.clone().into_any_element(),
+            (None, None) => h_flex()
                 .size_full()
                 .items_start()
                 .child(self.render_rail(cx))
@@ -1289,7 +1490,7 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             // Nothing behind the lock screen can be reached.
-            .when(self.unlock.is_none(), |this| Self::on_actions(this, cx))
+            .when(!self.is_covered(), |this| Self::on_actions(this, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))

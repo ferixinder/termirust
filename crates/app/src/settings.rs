@@ -12,6 +12,9 @@ use crate::theme::ThemeChoice;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The first start was not finished yet.
+    #[serde(deserialize_with = "or_default")]
+    pub setup_pending: bool,
     #[serde(deserialize_with = "or_default")]
     pub theme: ThemeChoice,
     #[serde(deserialize_with = "or_default")]
@@ -19,6 +22,11 @@ pub struct Settings {
     /// Opens the menu with a right click. Otherwise it copies the selection or pastes.
     #[serde(deserialize_with = "or_default")]
     pub right_click_menu: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub disable_update_check: bool,
+    /// The newest version the user was told about.
+    #[serde(deserialize_with = "or_default")]
+    pub announced_version: Option<String>,
     /// A language tag. `None` follows the system.
     #[serde(deserialize_with = "or_default")]
     pub language: Option<String>,
@@ -73,6 +81,10 @@ fn file(dir: &Path) -> PathBuf {
 
 /// `dir` is where this app keeps its files, usually [`data_dir`].
 pub fn init(dir: Option<PathBuf>, cx: &mut App) {
+    // Older versions may have left a vault without any settings.
+    let first = dir
+        .as_deref()
+        .is_some_and(|dir| !file(dir).exists() && !dir.join("vault.db").exists());
     // A missing or damaged file must not keep the app from starting.
     let settings = dir
         .as_deref()
@@ -80,6 +92,10 @@ pub fn init(dir: Option<PathBuf>, cx: &mut App) {
         .and_then(|text| serde_json::from_slice(&text).ok())
         .unwrap_or_default();
     cx.set_global(Current { settings, dir });
+    if first {
+        // Stored at once: the vault exists from now on.
+        update(cx, |settings| settings.setup_pending = true);
+    }
 }
 
 pub fn settings(cx: &App) -> &Settings {

@@ -6,7 +6,8 @@
 
 termirust is an open-source SSH client for Windows, macOS and Linux, written in Rust with
 [GPUI](https://gpui.rs). It keeps hosts, logins and keys in an encrypted vault on your own
-computer. There is no account, no cloud service and no telemetry.
+computer. There is no account, no cloud service and no telemetry. It asks GitHub at start
+and once a day whether there is a new version; you can turn that off in the settings.
 
 It is for people who work on several servers every day and want an alternative to
 subscription SSH clients that stays entirely on their machine.
@@ -73,6 +74,11 @@ subscription SSH clients that stays entirely on their machine.
 
 Split a tab to the right or downwards as often as you like. Broadcast sends what you type
 to all terminals of the tab. Yellow lines show that it is on.
+
+To see two hosts side by side, drag the tab of one onto the terminal of the other. The
+highlighted half shows where it goes: left, right, top or bottom. Dropping it on another tab
+works too. A button in the title bar moves a terminal back to its own tab. The middle mouse
+button closes a tab.
 
 ![One tab split into three terminals; the commands hostname and uptime were typed into all of them](docs/images/split.png)
 
