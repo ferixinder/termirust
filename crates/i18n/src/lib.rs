@@ -76,6 +76,20 @@ macro_rules! messages {
 }
 
 messages! {
+    Backups => "backups",
+    BackupHint => "backup-hint",
+    BackupPassword => "backup-password",
+    BackupExport => "backup-export",
+    BackupRestore => "backup-restore",
+    BackupSaved => "backup-saved",
+    BackupAdded => "backup-added",
+    BackupExisting => "backup-existing",
+    BackupEmpty => "backup-empty",
+    BackupInvalid => "backup-invalid",
+    BackupUnreadable => "backup-unreadable",
+    BackupNewer => "backup-newer",
+    BackupLarge => "backup-large",
+    BackupIo => "backup-io",
     ImportOpenssh => "import-openssh",
     ImportPutty => "import-putty",
     ImportCsv => "import-csv",

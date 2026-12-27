@@ -119,7 +119,6 @@ ancak arayüzü eksik.
 **Üzerinde çalışılanlar**
 
 - Mosh bağlantıları
-- Kasanın şifreli yedekleri
 
 **Daha sonra**
 
@@ -201,6 +200,12 @@ biraz uzun sürer.
 termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
 klasör ver.
 
+## Şifreli yedekler
+
+**Ayarlar** sayfasında kasayı ayrı bir parolayla dosyaya yedekle. Geri yüklemek için
+dosyayı seçip bu parolayı gir. Mevcut kayıtlar değişmez. Parolayı güvenli bir yerde
+sakla. Oturum kayıt dosyalarını ayrıca kopyalaman gerekir.
+
 ## Diğer kaynaklardan aktarma
 
 **Ayarlar** sayfasından yerel yapılandırma ve bilinen sunucular için OpenSSH'yi, kayıtlı
@@ -256,8 +261,6 @@ başlatıp durdurur.
 | [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
-
-Yedekler henüz uygulamaya bağlı değil.
 
 ### Testler ve denetimler
 

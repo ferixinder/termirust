@@ -5,6 +5,7 @@
 extern crate gpui_kit as gpui;
 
 mod assets;
+mod backups;
 mod browser;
 mod connect;
 mod credential_editors;

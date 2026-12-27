@@ -7,6 +7,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Password-protected vault backups and restore without overwriting existing records.
 - SSH with passwords, keys, agents, jump hosts and proxies; Telnet and serial ports.
 - Split view, broadcast, snippets, port forwards and encrypted session logs.
 - Two-pane file view for this computer and hosts.

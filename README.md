@@ -117,7 +117,6 @@ in the repository, but the interface for it is missing.
 **In progress**
 
 - Mosh connections
-- Encrypted backups of the vault
 
 **Later**
 
@@ -196,6 +195,12 @@ build takes a while.
 
 Set `TERMIRUST_DIR` to another folder to try termirust with a separate, empty profile.
 
+## Encrypted backups
+
+In **Settings**, export the vault to a file with its own password. To restore, select
+the file and enter that password. Existing records are left unchanged. Keep the password
+safe. Session log files are separate and must be copied separately.
+
 ## Other imports
 
 In **Settings**, choose OpenSSH for the local config and known hosts, PuTTY for saved
@@ -249,8 +254,6 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
-
-Backups are not connected to the app yet.
 
 ### Tests and checks
 
