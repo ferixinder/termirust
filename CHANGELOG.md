@@ -5,6 +5,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+Update the sync server first, then termirust on every computer. If the server already has
+accounts, `termirust-sync accounts` shows their IDs and `termirust-sync admin ACCOUNT` makes one
+of them the admin on the new page.
+
 ### Added
 
 - Sign in on a new computer with the address of your server, a user name and a password. Hosts,

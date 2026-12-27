@@ -242,7 +242,6 @@ impl Links {
         scope.kept.extend(&kept);
         let is_shared = |id: &Uuid| locals.contains_key(id) && !kept.contains(id);
         scope.shared.retain(is_shared);
-        scope.save(writer)?;
         let forwards = locals.iter().filter_map(|(id, local)| match local {
             Local::Forward(forward) => kept.contains(&forward.host.uuid()).then_some(*id),
             _ => None,
@@ -250,7 +249,20 @@ impl Links {
         for id in forwards.chain(kept.iter().copied()) {
             self.detach(id);
         }
-        Ok(())
+        // A login that was entered directly on a host belongs to it. Nobody would find it in
+        // the account, and this computer would lose it together with the account.
+        let is_other = |id: &Uuid| self.ids.contains_key(id) || !scope.kept.contains(id);
+        let others = locals.iter().filter(|(id, _)| is_other(id));
+        let used: BTreeSet<Uuid> = others.flat_map(|(_, local)| local.uses()).collect();
+        let own = kept.iter().flat_map(|id| locals[id].uses());
+        for id in own.filter(|id| !used.contains(id)) {
+            if matches!(&locals.get(&id), Some(Local::Identity(it)) if it.label.is_empty()) {
+                self.detach(id);
+                // The host may be gone before anything marks what it used.
+                scope.kept.insert(id);
+            }
+        }
+        scope.save(writer)
     }
 
     /// Syncs these from now on, whatever was said about them before.
