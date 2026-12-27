@@ -55,7 +55,7 @@ impl Login {
 
     pub fn encode(&self) -> [u8; 112] {
         let mut bytes = [0; 112];
-        bytes[..16].copy_from_slice(&self.device.map_or([0; 16], Id::bytes));
+        bytes[..16].copy_from_slice(&crate::relay::challenge_request(self.device));
         bytes[16..48].copy_from_slice(&self.challenge);
         bytes[48..].copy_from_slice(&self.signature);
         bytes
@@ -63,13 +63,8 @@ impl Login {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut input = Decoder::new(bytes, 112)?;
-        let raw = input.array()?;
         Ok(Self {
-            device: if raw == [0; 16] {
-                None
-            } else {
-                Some(Id::new(raw)?)
-            },
+            device: crate::relay::read_challenge_request(input.take(16)?)?,
             challenge: input.array()?,
             signature: input.array()?,
         })
