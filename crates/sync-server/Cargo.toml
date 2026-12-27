@@ -17,10 +17,9 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 termirust-sync-protocol = { path = "../sync-protocol" }
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
-zeroize.workspace = true
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-hex = { version = "0.4", default-features = false, features = ["alloc"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "test-util"] }
 tempfile = "3"
 

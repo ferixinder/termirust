@@ -24,6 +24,9 @@ pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<I
     }
     if parts.uri.query().is_some()
         || headers.contains_key(header::CONTENT_ENCODING)
+        || (headers.contains_key(header::TRANSFER_ENCODING)
+            && !single(headers, &header::TRANSFER_ENCODING)
+                .is_some_and(|s| s.eq_ignore_ascii_case("chunked")))
         || (parts.method == Method::POST
             && !single(headers, &header::CONTENT_TYPE)
                 .is_some_and(|s| s.eq_ignore_ascii_case("application/octet-stream")))
