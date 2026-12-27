@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::account::{Account, load_links, save_links};
 use crate::convert::{Local, Locals, read_all};
 use crate::merge::outer;
-use crate::{Error, Links, Result, Status};
+use crate::{Error, Hash, Links, Result, Status};
 
 /// Outlives the account, so that joining one again does not send what should stay here.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -26,6 +26,10 @@ pub(crate) struct Scope {
     pub kept: BTreeSet<Uuid>,
     /// Hosts and groups that the user wants everywhere.
     pub shared: BTreeSet<Uuid>,
+    /// Secrets that the user had not agreed to send to this account when syncing was turned
+    /// off.
+    pub secrets: BTreeMap<Uuid, Hash>,
+    pub account: Option<Uuid>,
 }
 
 impl Scope {
@@ -73,7 +77,11 @@ impl Scope {
 
 /// Forgets everything about syncing but what should stay here.
 pub(crate) fn delete_sync(writer: &Writer<'_>) -> Result<()> {
-    let scope = Scope::load(writer)?;
+    let mut scope = Scope::load(writer)?;
+    if let Some(account) = Account::load(writer)? {
+        scope.secrets = load_links(writer)?.kept_out();
+        scope.account = Some(outer(account.context().account));
+    }
     writer.delete_sync()?;
     match scope == Scope::default() {
         true => Ok(()),

@@ -447,3 +447,65 @@ fn a_long_chain_of_jump_hosts_is_followed_quickly() {
     assert_eq!(count(&account), 0);
     assert!(start.elapsed().as_secs() < 20);
 }
+
+#[test]
+fn what_changed_here_does_not_go_out_with_a_new_user_of_it() {
+    for is_group in [false, true] {
+        let mut account = Account::new(true);
+        let (mut a, mut b) = (Device::new(), Device::new());
+        let mut folder = group("folder");
+        let mut jump = host("jump");
+        a.put(&folder);
+        a.put(&jump);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        let kept = match is_group {
+            true => folder.id.uuid(),
+            false => jump.id.uuid(),
+        };
+        a.keep(&[kept]);
+        // Now this is private, together with what it starts to use.
+        let own = identity("private");
+        a.put(&own);
+        jump.notes = "private".into();
+        jump.settings.identity = Some(own.id);
+        folder.settings.identity = Some(own.id);
+        match is_group {
+            true => a.put(&folder),
+            false => a.put(&jump),
+        }
+        let mut late = host("late");
+        match is_group {
+            true => late.group = Some(b.one::<Group>().id),
+            false => late.settings.jump_hosts = Some(vec![b.one::<Host>().id]),
+        }
+        b.put(&late);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert!(b.all::<Identity>().is_empty());
+        assert!(b.all::<Host>().iter().all(|host| host.notes.is_empty()));
+        assert_eq!(a.open_conflicts(&account).len(), 1);
+
+        // The version of the others comes in beside the private one, and stays apart from it.
+        a.resolve(&account, Choice::Theirs);
+        late.id = HostId::new();
+        late.label = "later".into();
+        b.put(&late);
+        b.sync(&mut account);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert!(a.open_conflicts(&account).is_empty());
+        assert!(b.all::<Identity>().is_empty());
+        assert!(b.all::<Host>().iter().all(|host| host.notes.is_empty()));
+        let (hosts, groups) = (a.all::<Host>().len(), a.all::<Group>().len());
+        assert_eq!((hosts, groups), if is_group { (3, 2) } else { (4, 1) });
+        let all = a.all::<Host>().into_iter();
+        let mut later = all.filter(|host| host.label.starts_with("late"));
+        let is_whole = |host: Host| match is_group {
+            true => host.group.is_some_and(|group| group != folder.id),
+            false => host.settings.jump_hosts.is_some_and(|all| all != [jump.id]),
+        };
+        assert!(later.all(is_whole));
+    }
+}

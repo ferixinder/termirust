@@ -225,6 +225,8 @@ impl<'a> View<'a> {
         let Some(local) = self.names.get(&id).copied() else {
             return Ok(());
         };
+        // From now on this is the record here, and not the one that was taken out before.
+        self.links.detached.remove(&outer(id));
         let Some(theirs) = theirs else {
             if self.locals.remove(&local).is_some() {
                 delete(writer, kind, local)?;
@@ -275,25 +277,33 @@ impl<'a> View<'a> {
 }
 
 impl View<'_> {
-    /// What the vault lacks of this version of the account, except for groups.
+    /// What the vault lacks of this version of the account. Groups that are gone are cleaned up
+    /// instead, but one that only stays here can be what its hosts connect through.
     fn lacks(&self, theirs: &Value) -> Vec<Id> {
         // A forward is cleaned up together with its host.
         if matches!(theirs, Value::Forward(_)) {
             return Vec::new();
         }
+        let detached = &self.links.detached;
         let used = theirs.references().into_iter();
-        let used = used.filter(|(kind, id)| *kind != Kind::Group && self.local(*id).is_none());
+        let used = used.filter(|(kind, id)| {
+            let is_asked = *kind != Kind::Group || detached.contains_key(&outer(*id));
+            is_asked && self.local(*id).is_none()
+        });
         used.map(|(_, id)| id).collect()
     }
 
     /// Others can start to use a record that the user has just taken out of the account. It
-    /// stays there then, because connecting without a proxy could reveal what it hides.
-    fn take_back(&mut self, state: &State, theirs: &Value) {
+    /// stays there then, because connecting without a proxy could reveal what it hides. One
+    /// that has changed here since `old` does not come back like this: what is private would
+    /// go out with it.
+    fn take_back(&mut self, old: &State, theirs: &Value) {
         let used = |value: &Value| match value {
             Value::Forward(_) => Vec::new(),
             value => value.references(),
         };
         let mut next = used(theirs);
+        let mut back = BTreeMap::new();
         while let Some((_, id)) = next.pop() {
             let Some(local) = self.links.detached.get(&outer(id)).copied() else {
                 continue;
@@ -306,7 +316,23 @@ impl View<'_> {
             }
             self.links.detached.remove(&outer(id));
             self.links.assign(local, outer(id));
-            next.extend(value(state, id).map(used).unwrap_or_default());
+            back.insert(id, local);
+            next.extend(value(old, id).map(used).unwrap_or_default());
+        }
+        // They are compared together, because they can refer to each other.
+        let is_changed = |view: &Self, id: Id| {
+            // What it started to use here is not in the version for the account.
+            let used = view.local(id).into_iter();
+            let mut used = used.flat_map(|local| local.uses().into_iter().chain(local.above()));
+            let mine = view.mine(id, old.secrets());
+            used.any(|id| !view.links.ids.contains_key(&id)) || mine.as_ref() != value(old, id)
+        };
+        while let Some(id) = back.keys().copied().find(|id| is_changed(self, *id)) {
+            if let Some(local) = back.remove(&id)
+                && let Some(placeholder) = self.links.detach(local)
+            {
+                self.names.insert(id, placeholder);
+            }
         }
     }
 
@@ -378,16 +404,35 @@ impl Links {
         }
     }
 
-    /// For the account this is deleted. The vault keeps it.
-    pub(crate) fn detach(&mut self, local: Uuid) {
-        if let Some(id) = self.ids.remove(&local) {
-            // As if there had been another record that is gone now.
-            self.ids.insert(Uuid::now_v7(), id);
-            self.detached.insert(id, local);
-            let secrets = self.withheld.remove(&id);
-            if let Some(secrets) = secrets.or(self.set_aside.remove(&id)) {
-                self.held.insert(local, secrets);
-            }
+    /// For the account this is deleted. The vault keeps it. Returns what has its id now, as if
+    /// there had been another record that is gone.
+    pub(crate) fn detach(&mut self, local: Uuid) -> Option<Uuid> {
+        let id = self.ids.remove(&local)?;
+        let placeholder = Uuid::now_v7();
+        self.ids.insert(placeholder, id);
+        self.detached.insert(id, local);
+        let secrets = self.withheld.remove(&id);
+        if let Some(secrets) = secrets.or(self.set_aside.remove(&id)) {
+            self.held.insert(local, secrets);
+        }
+        Some(placeholder)
+    }
+
+    /// The secrets that the user has not agreed to send, by their records in the vault.
+    pub(crate) fn kept_out(&self) -> BTreeMap<Uuid, Hash> {
+        let mut all = self.held.clone();
+        for (local, id) in &self.ids {
+            let secrets = self.withheld.get(id).or(self.set_aside.get(id));
+            all.extend(secrets.map(|secrets| (*local, *secrets)));
+        }
+        all
+    }
+
+    /// For an account that the vault has not been in, or has left.
+    pub(crate) fn holding(secrets: BTreeMap<Uuid, Hash>) -> Self {
+        Self {
+            held: secrets,
+            ..Self::default()
         }
     }
 
@@ -486,7 +531,7 @@ impl Links {
             if let Some(theirs) = row.value()
                 && (added.contains(id) || view.local(*id).is_some())
             {
-                view.take_back(new, theirs);
+                view.take_back(old, theirs);
             }
         }
 
