@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 use super::*;
 
 mod enrollment;
+mod framing;
 mod vectors;
 
 fn endpoint() -> Endpoint {
