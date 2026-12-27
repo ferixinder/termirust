@@ -3,7 +3,7 @@
 mod server;
 mod sync;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,9 +25,9 @@ use termirust_vault::{
 };
 use zeroize::Zeroizing;
 
+use crate::deletion;
 use crate::editor::Item;
 use crate::files_view::FilesView;
-use crate::host_editor::delete_own;
 use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::{Echo, Server};
@@ -264,17 +264,188 @@ fn a_login_that_others_use_by_now_is_not_deleted(cx: &mut TestAppContext) {
         },
     };
     let group = user.id;
+    let mut mine = place("mine", None);
+    mine.settings.identity = Some(id);
+    let host = Item::Host(mine.id);
     change(cx, move |w| {
         w.put(&login)?;
         w.put(&user)?;
-        delete_own(w, Some(id))
+        w.put(&mine)?;
+        deletion::delete(w, &HashSet::from([host]), None).map(|_| ())
     });
     cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
     change(cx, move |w| {
-        w.delete::<Group>(group.uuid())?;
-        delete_own(w, Some(id))
+        deletion::delete(w, &HashSet::from([Item::Group(group)]), None).map(|_| ())
     });
     cx.read(|cx| assert!(data(cx).identities.is_empty()));
+}
+
+fn place(label: &str, group: Option<GroupId>) -> Host {
+    Host {
+        id: HostId::new(),
+        label: label.into(),
+        address: format!("{label}.example.org"),
+        protocol: Protocol::Ssh,
+        group,
+        tags: Vec::new(),
+        notes: String::new(),
+        settings: Settings::default(),
+    }
+}
+
+fn folder(label: &str, parent: Option<GroupId>) -> Group {
+    Group {
+        id: GroupId::new(),
+        label: label.into(),
+        parent,
+        settings: Settings::default(),
+    }
+}
+
+fn host_labels(cx: &TestAppContext) -> Vec<String> {
+    cx.read(|cx| data(cx).hosts.iter().map(|h| h.label.clone()).collect())
+}
+
+fn click_with(window: &Window, row: usize, modifiers: Modifiers, cx: &mut TestAppContext) {
+    window.act(cx, |window, cx| {
+        window.click_with_modifiers(("row", row), modifiers, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    change(cx, |w| {
+        ["a", "b", "c", "d", "e"]
+            .iter()
+            .try_for_each(|label| w.put(&place(label, None)))
+    });
+    // The first one is open next to the list.
+    window.click(("row", 0usize), cx);
+    assert!(window.shows("save", cx));
+    assert!(!window.shows("delete-selected", cx));
+    click_with(&window, 2, shift, cx);
+    let secondary = cx.read(Modifiers::secondary_key);
+    click_with(&window, 1, secondary, cx);
+    click_with(&window, 4, secondary, cx);
+    window.click("delete-selected", cx);
+    // Nothing happens before the answer.
+    assert_eq!(host_labels(cx).len(), 5);
+    window.click("ok", cx);
+    assert_eq!(host_labels(cx), ["b", "d"]);
+    assert!(!window.shows("save", cx));
+    assert!(!window.shows("delete-selected", cx));
+
+    // A right click elsewhere is about that entry, and the key works too.
+    window.click(("row", 0usize), cx);
+    window.act(cx, |window, cx| window.right_click(("row", 1usize), cx));
+    window.press("escape", cx);
+    window.press("delete", cx);
+    window.click("ok", cx);
+    assert_eq!(host_labels(cx), ["b"]);
+    // It was not the open one.
+    assert!(window.shows("save", cx));
+
+    // The menu does the same: connect, files, edit, delete.
+    window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
+    for key in ["down", "down", "down", "down", "enter"] {
+        window.press(key, cx);
+    }
+    window.click("ok", cx);
+    assert!(host_labels(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
+    let window = open(cx);
+    let group = folder("group", None);
+    let inside = place("inside", Some(group.id));
+    change(cx, move |w| {
+        w.put(&group)?;
+        w.put(&inside)?;
+        w.put(&place("one", None))?;
+        w.put(&place("two", None))
+    });
+    window.click(("row", 1usize), cx);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    click_with(&window, 3, shift, cx);
+    window.click(("toggle", 0usize), cx);
+    window.click("delete-selected", cx);
+    window.click("ok", cx);
+    assert_eq!(host_labels(cx), ["inside"]);
+}
+
+#[gpui_kit::test]
+fn groups_go_with_or_without_their_content(cx: &mut TestAppContext) {
+    let _window = open(cx);
+    let outer = folder("outer", None);
+    let middle = folder("middle", Some(outer.id));
+    let inner = folder("inner", Some(middle.id));
+    let (outer_id, middle_id, inner_id) = (outer.id, middle.id, inner.id);
+    let login = Identity {
+        id: IdentityId::new(),
+        label: "shared".into(),
+        username: "root".into(),
+        password: None,
+        key: None,
+    };
+    let login_id = login.id;
+    let mut user = place("user", None);
+    user.settings.identity = Some(login_id);
+    let deep = place("deep", Some(inner_id));
+    let deep_id = deep.id;
+    let forward = Forward {
+        id: ForwardId::new(),
+        label: String::new(),
+        host: deep_id,
+        kind: ForwardKind::Dynamic,
+        bind_address: String::new(),
+        bind_port: 1080,
+        target_address: String::new(),
+        target_port: 0,
+    };
+    let kept = Arc::new(AtomicUsize::new(0));
+    let count = kept.clone();
+    change(cx, move |w| {
+        for group in [outer, middle, inner] {
+            w.put(&group)?;
+        }
+        w.put(&login)?;
+        w.put(&user)?;
+        w.put(&deep)?;
+        w.put(&forward)?;
+        // Two groups on the way up go at once, and a login that is in use stays.
+        let items = [
+            Item::Group(middle_id),
+            Item::Group(inner_id),
+            Item::Identity(login_id),
+        ];
+        count.store(
+            deletion::delete(w, &HashSet::from(items), None)?,
+            Ordering::SeqCst,
+        );
+        Ok(())
+    });
+    assert_eq!(kept.load(Ordering::SeqCst), 1);
+    cx.read(|cx| {
+        let data = data(cx);
+        assert_eq!(data.identities.len(), 1);
+        assert_eq!(data.host(deep_id).expect("kept").group, Some(outer_id));
+    });
+
+    let items =
+        cx.read(|cx| deletion::with_content(&HashSet::from([Item::Group(outer_id)]), data(cx)));
+    assert_eq!(items.len(), 2);
+    change(cx, move |w| deletion::delete(w, &items, None).map(|_| ()));
+    assert_eq!(host_labels(cx), ["user"]);
+    cx.read(|cx| assert!(data(cx).forwards.is_empty() && data(cx).groups.is_empty()));
 }
 
 #[gpui_kit::test]

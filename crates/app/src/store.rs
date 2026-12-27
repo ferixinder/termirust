@@ -124,6 +124,21 @@ impl Data {
         }
     }
 
+    pub fn contains(&self, item: Item) -> bool {
+        match item {
+            Item::Host(id) => self.host(id).is_some(),
+            Item::Group(id) => self.group(id).is_some(),
+            Item::Identity(id) => self.identity(id).is_some(),
+            Item::Key(id) => self.key(id).is_some(),
+            Item::Snippet(id) => self.snippet(id).is_some(),
+            Item::KnownHost(id) => self.known_hosts.iter().any(|k| k.id == id),
+            Item::Forward(id) => self.forwards.iter().any(|f| f.id == id),
+            Item::Proxy(id) => self.proxy(id).is_some(),
+            Item::Log(id) => self.logs.iter().any(|l| l.id == id),
+            Item::Template(id) => self.template(id).is_some(),
+        }
+    }
+
     pub fn group(&self, id: GroupId) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
     }
