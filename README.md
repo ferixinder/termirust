@@ -122,8 +122,9 @@ You run the server yourself, on a VPS, at home or on a NAS, with or without a do
 until you set it up in the settings.
 
 - Everything is encrypted before it leaves your computer. The server cannot read it.
-- Passwords and private keys are only synced if you want that.
-- A new computer is added with a code, and you compare a short code on both screens.
+- Passwords and private keys are synced too, unless you turn that off.
+- A new computer signs in with the address of your server, a user name and a password, and has
+  everything at once. It can also be added with a code from another computer.
 - When a record was changed on two computers at once, you choose which version stays.
 - Remove a lost computer at any time. A recovery code brings everything back when none is left.
 

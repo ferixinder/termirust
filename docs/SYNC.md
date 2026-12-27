@@ -282,7 +282,7 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 
 ### Sign-in with a password
 
-Not built yet. A new computer needs only the address of the server, a user name and a
+A new computer needs only the address of the server, a user name and a
 password, and gets everything without another computer. The relay can read content only by
 guessing the password offline, one run of Argon2id per guess.
 

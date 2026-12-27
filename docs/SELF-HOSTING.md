@@ -48,6 +48,37 @@ Docker Desktop on Windows and macOS, rootless Docker and IPv6 often hide the add
 clients. They then share one set of limits, and a stranger can use it up. On such a machine,
 stay inside a VPN or run the program without Docker.
 
+## With Coolify
+
+Create a resource of the type **Docker Compose Empty** and paste this, with your own address:
+
+```yaml
+services:
+  sync:
+    image: ghcr.io/ferixinder/termirust-sync:latest
+    restart: unless-stopped
+    environment:
+      TERMIRUST_SYNC_ORIGIN: https://sync.example.org:8443
+    ports:
+      - "8443:8443"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
+```
+
+- Leave **Domains** empty. The program encrypts the connection itself, and the port has to reach
+  it directly. The domain only has to point to the machine.
+- Another port outside is fine, such as `"3423:8443"`. Then the address has that port too. Open it
+  in the firewall.
+- After the start, open **Terminal**, choose the container and run `/termirust-sync enroll`. If
+  there is no shell, run `docker exec CONTAINER /termirust-sync enroll` on the machine.
+- To update, press **Redeploy** with **Pull latest images**. The data stays in the volume.
+
 ## Without Docker
 
 Releases after 0.1.0 have a `termirust-sync` package for Windows, macOS and Linux, with a
@@ -103,10 +134,19 @@ that only your user can open.
 
 1. Run `enroll` for each person. The code works once and for 15 minutes. Whoever has it can use
    an account on your server, so send it privately.
-2. In termirust, open the settings and choose **Set up syncing**. Enter the code.
-3. Keep the recovery code. It is the only way back when all your computers are lost.
-4. On the other computers, choose **Join another computer**. The code for it comes from
-   **Add a computer** on the first one. Compare the short code on both screens.
+2. In termirust, open the settings and choose **Set up a new server**. Enter the code.
+3. Keep the recovery code. It is the only way back when all your computers are lost and nobody
+   knows the password.
+4. Choose a user name and a password. Every computer that syncs can change them later.
+5. On the other computers, choose **Sign in**, at the first start or in the settings. Enter the
+   address of the server, such as `sync.example.org:8443`, the user name and the password.
+   Everything arrives at once.
+
+The password opens everything, and whoever has the data of the server can try to guess it. So
+let termirust suggest one, and keep it in a password manager.
+
+Without a password, a computer can also be added with **Connect with a code**. The code comes
+from **Add a computer** on a connected one. Compare the short code on both screens.
 
 ## Look after it
 
