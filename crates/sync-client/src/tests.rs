@@ -542,22 +542,10 @@ fn an_excluded_password_stays_out_of_what_a_conflict_adds() {
         (true, Choice::Both),
         (true, Choice::Mine),
     ] {
-        let (mut account, mut a, mut b) = pair(false);
-        a.put(&identity("excluded"));
-        a.sync(&mut account);
-        b.sync(&mut account);
-        account.set_secrets(true);
-        a.sync(&mut account);
-        b.sync(&mut account);
-        let mut theirs = b.one::<Identity>();
-        theirs.password = Some(Secret::new("of b"));
-        b.put(&theirs);
-        b.sync(&mut account);
-        a.sync(&mut account);
-        assert_eq!(a.open_conflicts(&account).len(), 1);
+        let (mut account, mut a, mut b) = excluded_and_other();
         if is_deleted {
             b.vault
-                .delete::<Identity>(theirs.id.uuid())
+                .delete::<Identity>(b.one::<Identity>().id.uuid())
                 .expect("deleted");
             b.sync(&mut account);
             a.sync(&mut account);
@@ -576,6 +564,78 @@ fn an_excluded_password_stays_out_of_what_a_conflict_adds() {
         expected.extend((!is_deleted).then(|| Some("of b".to_owned())));
         assert_eq!(passwords(&b), expected);
         assert!(passwords(&a).contains(&Some("excluded".to_owned())));
+    }
+}
+
+/// A keeps "excluded" to itself, while the account has "of b" for the same record.
+fn excluded_and_other() -> (Account, Device, Device) {
+    let (mut account, mut a, mut b) = pair(false);
+    a.put(&identity("excluded"));
+    a.sync(&mut account);
+    b.sync(&mut account);
+    account.set_secrets(true);
+    a.sync(&mut account);
+    b.sync(&mut account);
+    let mut theirs = b.one::<Identity>();
+    theirs.password = Some(Secret::new("of b"));
+    b.put(&theirs);
+    b.sync(&mut account);
+    a.sync(&mut account);
+    assert_eq!(a.open_conflicts(&account).len(), 1);
+    (account, a, b)
+}
+
+#[test]
+fn an_excluded_password_stays_out_when_the_other_one_goes() {
+    // Because syncing of secrets went off and on, or because somebody removed it.
+    for is_flipped in [true, false] {
+        let (mut account, mut a, mut b) = excluded_and_other();
+        let before = account.0.len() - 1;
+        if is_flipped {
+            account.set_secrets(false);
+            account.set_secrets(true);
+        } else {
+            let mut theirs = b.one::<Identity>();
+            theirs.password = None;
+            b.put(&theirs);
+            b.sync(&mut account);
+        }
+        let preference = match is_flipped {
+            true => Preference::Flipped,
+            false => Preference::Same,
+        };
+        let states = [&account.0[before], account.state()];
+        let links = &mut a.links;
+        a.vault
+            .try_write(|w| links.pull(w, states[0], states[1], preference))
+            .expect("pulled");
+        a.seen = account.0.len() - 1;
+        a.push(&mut account);
+        let mut values = account.state().rows().filter_map(|(_, row)| row.value());
+        assert!(values.all(|value| !value.clone().hide()));
+        assert_eq!(password(&a).as_deref(), Some("excluded"));
+    }
+}
+
+#[test]
+fn a_password_changed_during_a_conflict_is_no_longer_excluded() {
+    let (mut account, mut a, mut b) = excluded_and_other();
+    let mut mine = a.one::<Identity>();
+    mine.password = Some(Secret::new("new"));
+    a.put(&mine);
+    b.vault
+        .delete::<Identity>(b.one::<Identity>().id.uuid())
+        .expect("deleted");
+    b.sync(&mut account);
+    a.sync(&mut account);
+    a.resolve(&account, Choice::Mine);
+    // Also when the user goes back to the first one.
+    for text in ["new", "excluded"] {
+        mine.password = Some(Secret::new(text));
+        a.put(&mine);
+        a.sync(&mut account);
+        b.sync(&mut account);
+        assert_eq!(password(&b).as_deref(), Some(text));
     }
 }
 

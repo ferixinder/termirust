@@ -155,11 +155,14 @@ impl<'a> View<'a> {
         self.links.conflicts.remove(&outer(id));
     }
 
-    /// The secret of a record that the user has not agreed to send.
+    /// The secret of a record that the user has not agreed to send. A changed one does not
+    /// count.
     fn kept_out(&self, id: Id) -> Option<Hash> {
+        let mine = self.local(id).and_then(Local::secrets);
         let id = outer(id);
         let secrets = self.links.withheld.get(&id);
-        secrets.or(self.links.set_aside.get(&id)).copied()
+        let secrets = secrets.or(self.links.set_aside.get(&id)).copied();
+        secrets.filter(|secrets| mine == Some(*secrets))
     }
 
     /// Continues a record under a new id. A secret that was kept out stays out.
@@ -343,6 +346,13 @@ impl Links {
         let mut accepted = Vec::new();
         for (id, row) in changed {
             let theirs = row.value();
+            // The account has no secret here any more, so ours is as private as before.
+            if theirs.is_some_and(|theirs| secrets(theirs).is_none())
+                && let Some(kept) = view.kept_out(id).filter(|_| new.secrets())
+            {
+                view.links.set_aside.remove(&outer(id));
+                view.links.withheld.insert(outer(id), kept);
+            }
             let mine = view.mine(id, new.secrets());
             if row.kind() == Kind::KnownHost {
                 // What this computer trusts only changes here. It sends a claim of its own.
@@ -499,8 +509,7 @@ impl Links {
         {
             let copy = mine.copy();
             copy.put(writer)?;
-            let withheld = view.kept_out(id);
-            if let Some(secrets) = withheld.filter(|old| copy.secrets() == Some(*old)) {
+            if let Some(secrets) = view.kept_out(id) {
                 view.withhold(copy.id(), secrets)?;
             }
         }
