@@ -11,7 +11,7 @@ mod json;
 mod value;
 
 pub use value::{
-    Forward, ForwardKind, Group, Hidden, Host, Identity, Kind, KnownHost, Protocol, Proxy,
+    Device, Forward, ForwardKind, Group, Hidden, Host, Identity, Kind, KnownHost, Protocol, Proxy,
     ProxyKind, Reference, Settings, Snippet, SshKey, Value,
 };
 

@@ -164,7 +164,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   row, no duplicate names, floats, BOM or trailing data. Hash original bytes.
   Integers match `0|-?[1-9][0-9]*` and the field's range. Every object, array and
   scalar counts as one node, names do not.
-  Kinds 1–8 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward and Snippet.
+  Kinds 1–9 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward, Snippet
+  and Device. The last one is the name that a device gives itself, under its own ID. It
+  only helps to recognize a device: the fingerprint decides.
   Exclude Serial hosts and require settings.log_sessions = null (local overlay).
   Never sync session logs or their keys, command history, device settings, serial
   ports or hardware handles by default. No v1 wire kind for local-only data.

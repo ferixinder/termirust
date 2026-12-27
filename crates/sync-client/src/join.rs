@@ -2,7 +2,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use termirust_sync_protocol::pairing::{History, NewDevice};
-use termirust_sync_protocol::records::State;
+use termirust_sync_protocol::records::{Kind, State};
 use termirust_sync_protocol::relay::{self, Object, Upload};
 use termirust_sync_protocol::{
     Action, Chain, Code, Context, Endpoint, EpochKey, Error as Content, Hash, Id, Invitation, Keys,
@@ -327,7 +327,10 @@ impl Recovery {
     /// How many records come back. `None` when nothing on the server can be read.
     pub fn records(&self) -> Option<usize> {
         let rows = self.state.as_ref()?.rows();
-        Some(rows.filter(|(_, row)| row.value().is_some()).count())
+        Some(
+            rows.filter(|(_, row)| row.kind() != Kind::Device && row.value().is_some())
+                .count(),
+        )
     }
 
     /// `false` when changes after the readable ones will be lost.

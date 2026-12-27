@@ -12,7 +12,7 @@ use crate::Result;
 
 /// A record of the vault that can be synced.
 #[derive(Clone, PartialEq, Eq)]
-pub enum Local {
+pub(crate) enum Local {
     Host(vault::Host),
     Group(vault::Group),
     Identity(vault::Identity),
@@ -62,6 +62,8 @@ pub(crate) fn delete(writer: &Writer<'_>, kind: Kind, id: Uuid) -> Result<()> {
         Kind::Proxy => writer.delete::<vault::Proxy>(id),
         Kind::Forward => writer.delete::<vault::Forward>(id),
         Kind::Snippet => writer.delete::<vault::Snippet>(id),
+        // Not a part of the vault.
+        Kind::Device => return Ok(()),
     }?)
 }
 
@@ -124,10 +126,6 @@ fn settings_from_wire(
 }
 
 impl Local {
-    pub fn uuid(&self) -> Uuid {
-        each!(self, record => record.uuid())
-    }
-
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Self::Host(_) => Kind::Host,
@@ -375,6 +373,7 @@ impl Local {
                 package: snippet.package,
                 script: snippet.script,
             }),
+            Value::Device(_) => return None,
             // Trust is never taken over from another device.
             Value::KnownHost(_) => return None,
         })

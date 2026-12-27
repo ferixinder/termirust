@@ -111,6 +111,10 @@ const SNIPPET: &str = r#"{"id":"07070707-0707-0707-0707-070707070707","label":"S
 
 #[test]
 fn the_format_is_frozen() -> Result<()> {
+    let laptop = Value::Device(Device {
+        id: reference(9),
+        name: "laptop".into(),
+    });
     let snippet = Value::Snippet(Snippet {
         id: reference(7),
         label: "Say \"hi\"".into(),
@@ -160,6 +164,11 @@ fn the_format_is_frozen() -> Result<()> {
     );
     let expected = hash(&row(1, 1, 1, 1, text.as_bytes()));
     assert_eq!(state.row(id(1)).map(Row::hash), Some(expected));
+
+    let state = put(&state, [laptop])?;
+    let text = r#"{"id":"09090909-0909-0909-0909-090909090909","name":"laptop"}"#;
+    let expected = hash(&row(9, 9, 1, 1, text.as_bytes()));
+    assert_eq!(state.row(id(9)).map(Row::hash), Some(expected));
     Ok(())
 }
 
@@ -509,7 +518,7 @@ fn malformed_lists_are_refused() -> Result<()> {
         fails(State::decode(&snapshot(&rows)), Error::Unusable);
     }
     for rows in [
-        row(6, 9, 2, 2, b""),
+        row(6, 10, 2, 2, b""),
         row(6, 0, 2, 2, b""),
         row(6, 8, 2, 3, b""),
     ] {

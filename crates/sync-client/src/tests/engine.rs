@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use termirust_sync_protocol::relay::Upload;
-use termirust_sync_protocol::{Endpoint, Pin, Proposal};
+use termirust_sync_protocol::{Endpoint, Pin, Proposal, records};
 use termirust_sync_server::{Relay, http};
 
 use super::*;
@@ -66,6 +66,8 @@ impl Server {
     }
 
     fn device(&self) -> Synced {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("computer {}", COUNT.fetch_add(1, Ordering::Relaxed));
         let vault = Device::new();
         let wire = Wire {
             address: self.address,
@@ -73,7 +75,7 @@ impl Server {
         };
         Synced {
             trouble: wire.trouble.clone(),
-            engine: Engine::new(vault.vault.clone(), wire.clone()),
+            engine: Engine::new(vault.vault.clone(), wire.clone(), &name),
             wire,
             vault,
         }
@@ -348,7 +350,8 @@ fn lost_answers_change_nothing() {
     rename(&a.vault, "two");
     a.sync();
     assert!(a.status().conflicts.is_empty());
-    assert_eq!(a.account().chain.pin().sequence, 2);
+    // Its own name and the host in both versions.
+    assert_eq!(a.account().chain.pin().sequence, 3);
 
     let mut b = add_device(&server, &mut a);
     assert_eq!(b.labels(), ["two"]);
@@ -359,6 +362,33 @@ fn lost_answers_change_nothing() {
     b.sync();
     assert!(!b.status().secrets);
     assert_eq!(b.account().chain.pin(), a.account().chain.pin());
+}
+
+#[test]
+fn computers_have_names_until_somebody_deletes_them() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    a.sync();
+    let name = |status: Status, is_this| {
+        let mut devices = status.devices.into_iter();
+        devices.find(|d| d.is_this == is_this).expect("listed").name
+    };
+    let own = name(b.status(), true);
+    assert!(own.starts_with("computer "));
+    assert_eq!(name(a.status(), false), own);
+    // Never a record of the vault.
+    assert!(a.labels().is_empty() && a.status().conflicts.is_empty());
+
+    let device = b.account().device;
+    let edit = a.account().state.edit(device, None).expect("deleted");
+    let changes = records::encode_changes(&[edit]).expect("encoded");
+    a.submit_batch(&changes);
+    b.vault.put(&host("one"));
+    b.sync();
+    a.sync();
+    assert_eq!(a.labels(), ["one"]);
+    assert_eq!(name(a.status(), false), crate::remote::short_id(device));
 }
 
 #[test]
@@ -409,6 +439,8 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     let (mut a, _) = server.first_device(true);
     let mut b = add_device(&server, &mut a);
     let mut c = add_device(&server, &mut b);
+    let b_name = b.status().devices.into_iter().find(|d| d.is_this);
+    let b_name = b_name.expect("listed").name;
     // The first one was away while c came and b went.
     let lost = b.account().device;
     c.vault.put(&host("from c"));
@@ -416,7 +448,11 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     assert!(matches!(b.engine.sync(), Err(Error::Removed)));
     a.sync();
     let c_name = c.status().devices.into_iter().find(|d| d.is_this);
-    let b_name = crate::remote::short_id(lost);
+    assert!(
+        c_name
+            .as_ref()
+            .is_some_and(|c| c.name.starts_with("computer "))
+    );
     let expected = [
         News::Added(b_name.clone()),
         News::Added(c_name.expect("listed").name),
@@ -505,7 +541,7 @@ fn unusable_content_stops_syncing_until_it_is_repaired() {
     // It is found again after a restart, and the server cannot hide it.
     let seen = a.account();
     assert_ne!(seen.newest, seen.chain.pin());
-    a.engine = Engine::new(a.vault.vault.clone(), a.wire.clone());
+    a.engine = Engine::new(a.vault.vault.clone(), a.wire.clone(), "computer");
     assert!(a.sync().problem.is_some());
     assert!(matches!(a.engine.sync_secrets(false), Err(Error::Paused)));
     a.trouble.lock().expect("lock").head = Some(seen.chain.pin());

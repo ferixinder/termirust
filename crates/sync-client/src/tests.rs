@@ -79,7 +79,7 @@ impl Device {
             let links = &mut self.links;
             let batch = self
                 .vault
-                .try_write(|w| links.changes(w, account.state()))
+                .try_write(|w| links.changes(w, account.state(), None))
                 .expect("compared");
             let Some(changes) = batch.changes else {
                 return count;

@@ -1,18 +1,19 @@
 //! Keeps the vault and the relay at the same point of the history.
 use termirust_sync_protocol::pairing::Trusted;
-use termirust_sync_protocol::records::{State, decode_changes};
+use termirust_sync_protocol::records::{self, Reference, State, decode_changes};
 use termirust_sync_protocol::relay::Upload;
 use termirust_sync_protocol::{
     Action, Bundle, Chain, EndpointChange, Hash, Id, Keys, Pin, Proposal, Secret, hash,
 };
-use termirust_vault::Vault;
+use termirust_vault::{Vault, Writer};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::account::{
-    Account, Device, News, Outbox, load_links, news, note_devices, save_links, save_news,
+    Account, Device, News, Outbox, load_links, name, news, note_devices, save_links, save_news,
 };
 use crate::join::{Compare, note_attempt};
+use crate::merge::inner;
 use crate::remote::{Remote, Transport};
 use crate::walk::{Fault, Known, Walk};
 use crate::{Choice, Conflict, Error, Result};
@@ -66,11 +67,18 @@ impl Status {
             let mut links = load_links(w)?;
             let conflicts = links.conflicts(w, &account.state)?;
             save_links(w, &links)?;
+            let named = |id| Ok::<_, Error>(name(&account.state, inner(id)?));
+            let news = news(w)?.into_iter().map(|news| {
+                Ok(match news {
+                    News::Added(id) => News::Added(named(id)?),
+                    News::Removed(id) => News::Removed(named(id)?),
+                })
+            });
             Ok(Some(Self {
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
                 devices: account.devices(),
-                news: news(w)?,
+                news: news.collect::<Result<_>>()?,
                 conflicts,
             }))
         })
@@ -106,15 +114,18 @@ enum Change {
 pub struct Engine<T> {
     vault: Vault,
     transport: T,
+    name: String,
     token: Option<Secret>,
     broken: Option<Broken>,
 }
 
 impl<T: Transport> Engine<T> {
-    pub fn new(vault: Vault, transport: T) -> Self {
+    /// The other devices show `name` for this one.
+    pub fn new(vault: Vault, transport: T, name: &str) -> Self {
         Self {
             vault,
             transport,
+            name: name.trim().chars().take(64).collect(),
             token: None,
             broken: None,
         }
@@ -125,6 +136,7 @@ impl<T: Transport> Engine<T> {
         let account = account.ok_or(Error::Off)?;
         let mut run = Run {
             vault: &self.vault,
+            name: &self.name,
             keys: account.keys()?,
             remote: Remote {
                 transport: &mut self.transport,
@@ -226,6 +238,7 @@ impl<T: Transport> Engine<T> {
 
 struct Run<'a> {
     vault: &'a Vault,
+    name: &'a str,
     remote: Remote<'a>,
     account: Account,
     keys: Keys,
@@ -241,6 +254,16 @@ impl Run<'_> {
             problem: self.broken.as_ref().map(|broken| broken.problem.clone()),
             too_large: self.too_large.clone(),
         }
+    }
+
+    /// Only while this account is in use: the user can turn syncing off at any time.
+    fn write<R>(&self, change: impl FnOnce(&Writer<'_>) -> Result<R>) -> Result<R> {
+        self.vault.try_write(|w| {
+            if Account::load(w)?.map(|account| account.device) != Some(self.account.device) {
+                return Err(Error::Off);
+            }
+            change(w)
+        })
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -262,7 +285,7 @@ impl Run<'_> {
         let Some(token) = &self.account.token else {
             return Ok(());
         };
-        let genesis = self.vault.try_write(Outbox::load)?;
+        let genesis = self.write(Outbox::load)?;
         let genesis = genesis.ok_or(Error::Expired)?;
         let upload = Upload {
             header: &genesis.header,
@@ -278,7 +301,7 @@ impl Run<'_> {
             Err(err) => return Err(err),
         }
         self.account.token = None;
-        self.vault.try_write(|w| {
+        self.write(|w| {
             self.account.save(w)?;
             Outbox::clear(w)
         })
@@ -304,7 +327,7 @@ impl Run<'_> {
         }
         self.broken = None;
         let mut walk = self.walk(target)?;
-        let outbox = self.vault.try_write(Outbox::load)?;
+        let outbox = self.write(Outbox::load)?;
         if let Some(outbox) = outbox
             && walk.first == Some(hash(&outbox.header))
         {
@@ -334,7 +357,7 @@ impl Run<'_> {
         }
         self.account.journal = taken.journal;
         self.account.newest = end.pin();
-        self.vault.try_write(|w| {
+        self.write(|w| {
             let mut links = load_links(w)?;
             links.pull(w, &old_state, &self.account.state, false)?;
             save_links(w, &links)?;
@@ -347,7 +370,7 @@ impl Run<'_> {
         self.broken = taken.broken.map(|found| Broken {
             problem: Problem {
                 fault: found.fault,
-                author: Device::new(&found.author, self.account.device),
+                author: Device::new(&found.author, self.account.device, &self.account.state),
                 skipped: found.skipped,
             },
             id: found.id,
@@ -359,7 +382,7 @@ impl Run<'_> {
     /// Returns whether there may be more to do.
     fn push(&mut self) -> Result<bool> {
         let account = &self.account;
-        let outbox = self.vault.try_write(Outbox::load)?;
+        let outbox = self.write(Outbox::load)?;
         let is_long = account.chain.pin().sequence >= BATCHES || account.journal >= JOURNAL;
         if outbox.is_none() && is_long {
             self.change(&Change::Compact)?;
@@ -376,7 +399,7 @@ impl Run<'_> {
             Ok(()) => self.settle(outbox)?,
             Err(Error::Refused(409)) => (),
             Err(Error::Refused(507)) if !outbox.is_epoch => {
-                self.vault.try_write(Outbox::clear)?;
+                self.write(Outbox::clear)?;
                 if self.account.chain.pin().sequence == 0 {
                     return Err(Error::Full);
                 }
@@ -390,9 +413,13 @@ impl Run<'_> {
     /// Signs what changed here, and keeps it until its fate is known.
     fn next_batch(&mut self) -> Result<Option<Outbox>> {
         let account = &self.account;
-        let (outbox, too_large) = self.vault.try_write(|w| {
+        let device = (!self.name.is_empty()).then(|| records::Device {
+            id: Reference(account.device),
+            name: self.name.to_owned(),
+        });
+        let (outbox, too_large) = self.write(|w| {
             let mut links = load_links(w)?;
-            let batch = links.changes(w, &account.state)?;
+            let batch = links.changes(w, &account.state, device)?;
             save_links(w, &links)?;
             let outbox = match batch.changes {
                 None => None,
@@ -442,7 +469,7 @@ impl Run<'_> {
         if was_newest {
             account.newest = account.chain.pin();
         }
-        self.vault.try_write(|w| {
+        self.write(|w| {
             let mut links = load_links(w)?;
             if chose_secrets {
                 links.pull(w, &old, &self.account.state, true)?;
@@ -492,7 +519,7 @@ impl Run<'_> {
         // A repair is not the next object from here, so it is found again by walking there.
         let is_next = self.broken.is_none();
         if is_next {
-            self.vault.try_write(|w| outbox.save(w))?;
+            self.write(|w| outbox.save(w))?;
         }
         match self.submit(&outbox) {
             Err(Error::Refused(409)) => return Ok(false),

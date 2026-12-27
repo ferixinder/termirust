@@ -1,13 +1,15 @@
 //! What this device remembers about its account, inside the encrypted vault.
 use serde::{Deserialize, Serialize};
-use termirust_sync_protocol::records::State;
+use termirust_sync_protocol::records::{Row, State, Value};
 use termirust_sync_protocol::{
     Bundle, Chain, Context, Decoder, Encoder, Endpoint, EpochKey, Hash, Id, Keys, MAX_SNAPSHOT,
     Pin, Roster, Secret, hash,
 };
 use termirust_vault::Writer;
+use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::merge::outer;
 use crate::remote::short_id;
 use crate::{Links, Result};
 
@@ -17,31 +19,38 @@ const LIMIT: usize = 64 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub id: Id,
-    /// Short enough to compare in person.
+    /// What it calls itself, or a part of its id until that is known.
     pub name: String,
     pub fingerprint: String,
     pub is_this: bool,
 }
 
 impl Device {
-    pub(crate) fn new(bundle: &Bundle, this: Id) -> Option<Self> {
+    pub(crate) fn new(bundle: &Bundle, this: Id, state: &State) -> Option<Self> {
         let id = bundle.id()?;
         let print = crate::remote::hex(&hash(&bundle.encode())[..16]);
         let groups = print.as_bytes().chunks(4).map(String::from_utf8_lossy);
         Some(Self {
             id,
-            name: short_id(id),
+            name: name(state, id),
             fingerprint: groups.collect::<Vec<_>>().join(" "),
             is_this: id == this,
         })
     }
 }
 
+pub(crate) fn name(state: &State, id: Id) -> String {
+    match state.row(id).and_then(Row::value) {
+        Some(Value::Device(device)) => device.name.clone(),
+        _ => short_id(id),
+    }
+}
+
 /// Something about the devices that the user has not seen yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum News {
-    Added(String),
-    Removed(String),
+pub enum News<T = String> {
+    Added(T),
+    Removed(T),
 }
 
 pub(crate) struct Account {
@@ -97,7 +106,7 @@ impl Account {
         let devices = self.chain.roster().map_or(&[][..], |r| &r.devices);
         let devices = devices.iter();
         devices
-            .filter_map(|bundle| Device::new(bundle, self.device))
+            .filter_map(|bundle| Device::new(bundle, self.device, &self.state))
             .collect()
     }
 
@@ -244,11 +253,11 @@ pub(crate) fn save_links(writer: &Writer<'_>, links: &Links) -> Result<()> {
     Ok(writer.put_sync_part("links", links)?)
 }
 
-pub(crate) fn news(writer: &Writer<'_>) -> Result<Vec<News>> {
+pub(crate) fn news(writer: &Writer<'_>) -> Result<Vec<News<Uuid>>> {
     Ok(writer.sync_part("news")?.unwrap_or_default())
 }
 
-pub(crate) fn save_news(writer: &Writer<'_>, news: &Vec<News>) -> Result<()> {
+pub(crate) fn save_news(writer: &Writer<'_>, news: &Vec<News<Uuid>>) -> Result<()> {
     Ok(writer.put_sync_part("news", news)?)
 }
 
@@ -271,8 +280,8 @@ pub(crate) fn note_devices(
     };
     let known = ids(old);
     let added = ids(new).into_iter().filter(|id| !known.contains(id));
-    news.extend(added.map(|id| News::Added(short_id(id))));
+    news.extend(added.map(|id| News::Added(outer(id))));
     let removed = new.retired_ids.difference(&old.retired_ids);
-    news.extend(removed.map(|id| News::Removed(short_id(*id))));
+    news.extend(removed.map(|id| News::Removed(outer(*id))));
     save_news(writer, &news)
 }

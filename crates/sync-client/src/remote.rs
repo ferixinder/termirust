@@ -30,6 +30,16 @@ pub trait Transport: Send {
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer>;
 }
 
+impl Transport for Box<dyn Transport> {
+    fn connect(&mut self, endpoint: &Endpoint) -> Result<()> {
+        self.as_mut().connect(endpoint)
+    }
+
+    fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
+        self.as_mut().send(ask)
+    }
+}
+
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         // Writing to a string cannot fail.

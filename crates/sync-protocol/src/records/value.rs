@@ -184,6 +184,14 @@ pub struct Snippet {
     pub script: String,
 }
 
+/// What a device calls itself. Its id is that of the device.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    pub id: Reference,
+    pub name: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
@@ -195,6 +203,7 @@ pub enum Kind {
     Proxy = 6,
     Forward = 7,
     Snippet = 8,
+    Device = 9,
 }
 
 /// No `Debug`: most fields can hold passwords or tokens.
@@ -208,6 +217,7 @@ pub enum Value {
     Proxy(Proxy),
     Forward(Forward),
     Snippet(Snippet),
+    Device(Device),
 }
 
 /// Applies the same expression to whatever record a value holds.
@@ -222,6 +232,7 @@ macro_rules! each {
             Value::Proxy($record) => $body,
             Value::Forward($record) => $body,
             Value::Snippet($record) => $body,
+            Value::Device($record) => $body,
         }
     };
 }
@@ -263,6 +274,7 @@ impl Kind {
             6 => Self::Proxy,
             7 => Self::Forward,
             8 => Self::Snippet,
+            9 => Self::Device,
             _ => return Err(Error::Newer),
         })
     }
@@ -279,6 +291,7 @@ impl Value {
             Self::Proxy(_) => Kind::Proxy,
             Self::Forward(_) => Kind::Forward,
             Self::Snippet(_) => Kind::Snippet,
+            Self::Device(_) => Kind::Device,
         }
     }
 
@@ -309,6 +322,7 @@ impl Value {
             Kind::Proxy => Self::Proxy(json::read(json)?),
             Kind::Forward => Self::Forward(json::read(json)?),
             Kind::Snippet => Self::Snippet(json::read(json)?),
+            Kind::Device => Self::Device(json::read(json)?),
         })
     }
 
@@ -377,7 +391,11 @@ impl Value {
             }
             Self::Identity(identity) => add(Kind::SshKey, identity.key),
             Self::Forward(forward) => add(Kind::Host, Some(forward.host)),
-            Self::SshKey(_) | Self::KnownHost(_) | Self::Proxy(_) | Self::Snippet(_) => (),
+            Self::SshKey(_)
+            | Self::KnownHost(_)
+            | Self::Proxy(_)
+            | Self::Snippet(_)
+            | Self::Device(_) => (),
         }
         found
     }

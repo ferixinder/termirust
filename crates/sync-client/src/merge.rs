@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{
-    Edit, Kind, MAX_CHANGES, MAX_EDITS, Reference, State, Value, encode_changes,
+    Device, Edit, Kind, MAX_CHANGES, MAX_EDITS, Reference, State, Value, encode_changes,
 };
 use termirust_sync_protocol::{Hash, Id};
 use termirust_vault::Writer;
@@ -33,7 +33,9 @@ pub struct Links {
 /// A record that changed on both sides. `None` stands for a deletion.
 pub struct Conflict {
     pub id: Id,
-    pub mine: Option<Local>,
+    pub kind: Kind,
+    /// Without secrets when they are not synced.
+    pub mine: Option<Value>,
     pub theirs: Option<Value>,
 }
 
@@ -53,11 +55,11 @@ pub struct Batch {
     pub too_large: Vec<Uuid>,
 }
 
-fn outer(id: Id) -> Uuid {
+pub(crate) fn outer(id: Id) -> Uuid {
     Uuid::from_bytes(id.bytes())
 }
 
-fn inner(id: Uuid) -> Result<Id> {
+pub(crate) fn inner(id: Uuid) -> Result<Id> {
     Ok(Id::new(id.into_bytes())?)
 }
 
@@ -213,7 +215,7 @@ impl Links {
 
         let changed: Vec<_> = new
             .rows()
-            .filter(|(id, row)| old.row(*id) != Some(*row))
+            .filter(|(id, row)| row.kind() != Kind::Device && old.row(*id) != Some(*row))
             .collect();
         // New records first, because the others can refer to them in any order.
         let mut added = BTreeSet::new();
@@ -293,17 +295,22 @@ impl Links {
         for id in ids {
             let id = inner(id)?;
             let theirs = value(state, id);
+            let mine = view.mine(id, state.secrets());
             // The user may have made both the same in the meantime.
-            if view.mine(id, state.secrets()).as_ref() == theirs {
+            if mine.as_ref() == theirs {
                 view.links.conflicts.remove(&outer(id));
                 if theirs.is_none() {
                     view.unlink(id);
                 }
                 continue;
             }
+            let Some(row) = state.row(id) else {
+                continue;
+            };
             open.push(Conflict {
                 id,
-                mine: view.local(id).cloned(),
+                kind: row.kind(),
+                mine,
                 theirs: theirs.cloned(),
             });
         }
@@ -342,8 +349,14 @@ impl Links {
     }
 
     /// The next changes of the vault that the account does not have yet. Each batch leaves
-    /// the account in a valid state, so they can be sent one after another.
-    pub fn changes(&mut self, writer: &Writer<'_>, state: &State) -> Result<Batch> {
+    /// the account in a valid state, so they can be sent one after another. `device` is what
+    /// this one calls itself.
+    pub fn changes(
+        &mut self,
+        writer: &Writer<'_>,
+        state: &State,
+        device: Option<Device>,
+    ) -> Result<Batch> {
         let mut view = View::new(writer, self, state)?;
         view.break_cycles(writer, state)?;
 
@@ -367,6 +380,15 @@ impl Links {
                     Err(_) => too_large.push(*local),
                 },
                 _ => (),
+            }
+        }
+        if let Some(device) = device {
+            let (id, device) = (device.id.0, Value::Device(device));
+            // Fails when another device deleted the name. That must not stop the rest.
+            if value(state, id) != Some(&device)
+                && let Ok(edit) = state.edit(id, Some(device.clone()))
+            {
+                puts.insert(id, (device, edit));
             }
         }
         drop_unresolved(state, &mut puts, &mut deletes);

@@ -13,7 +13,6 @@ mod walk;
 mod tests;
 
 pub use account::{Device, News};
-pub use convert::Local;
 pub use engine::{Engine, Problem, Report, Status};
 pub use https::Https;
 pub use join::{Compare, Draft, Recovery, join};
@@ -55,6 +54,8 @@ pub enum Error {
 }
 
 pub use remote::{Answer, Ask, Transport};
+pub use termirust_sync_protocol::records::{Kind, Value};
+pub use termirust_sync_protocol::{Endpoint, Id};
 pub use walk::Fault;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
