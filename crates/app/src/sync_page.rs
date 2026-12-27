@@ -9,7 +9,9 @@ use gpui::component::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use termirust_i18n::Msg;
-use termirust_sync_client::{Choice, Conflict, Device, Draft, Fault, Kind, Problem, Status, Value};
+use termirust_sync_client::{
+    Choice, Conflict, Device, Draft, Fault, Id, Kind, Problem, Status, Value,
+};
 
 use crate::form::{field, input, password, password_input, section, text, value};
 use crate::i18n::{i18n, t};
@@ -40,16 +42,35 @@ pub struct SyncPage {
     form: Option<Form>,
     sign_in: Option<Entity<SignInForm>>,
     error: Option<SharedString>,
+    /// A computer that may know the password. Once it is gone, a new one is asked for.
+    leaving: Option<Id>,
     _sync: Subscription,
 }
 
 impl SyncPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             form: None,
             sign_in: None,
             error: None,
-            _sync: cx.observe(&sync(cx), |_, _, cx| cx.notify()),
+            leaving: None,
+            _sync: cx.observe_in(&sync(cx), window, |this, _, window, cx| {
+                this.on_sync(window, cx);
+                cx.notify();
+            }),
+        }
+    }
+
+    fn on_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = sync(cx).read(cx);
+        let Some(status) = &state.status else {
+            self.leaving = None;
+            return;
+        };
+        let is_gone = |id: &mut Id| status.devices.iter().all(|device| device.id != *id);
+        let is_free = !state.busy && self.sign_in.is_none() && self.form.is_none();
+        if is_free && self.leaving.take_if(is_gone).is_some() {
+            self.open_sign_in(Purpose::AfterRemoval, window, cx);
         }
     }
 
@@ -547,14 +568,11 @@ impl SyncPage {
                                 ask(
                                     question,
                                     hint,
-                                    move |window, cx| {
+                                    move |_, cx| {
                                         send(Command::Remove(vec![id]), cx);
-                                        if has_password {
-                                            let _ = page.update(cx, |page, cx| {
-                                                let purpose = Purpose::AfterRemoval;
-                                                page.open_sign_in(purpose, window, cx);
-                                            });
-                                        }
+                                        let _ = page.update(cx, |page, _| {
+                                            page.leaving = has_password.then_some(id);
+                                        });
                                     },
                                     window,
                                     cx,

@@ -44,7 +44,7 @@ impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             backups: cx.new(|_| Backups::default()),
-            sync: cx.new(SyncPage::new),
+            sync: cx.new(|cx| SyncPage::new(window, cx)),
             current: password("", window, cx),
             new: password("", window, cx),
             repeat: password("", window, cx),

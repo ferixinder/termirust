@@ -61,10 +61,10 @@ impl SignInForm {
         first.update(cx, |input, cx| input.focus(window, cx));
         let mut subscriptions: Vec<_> = [&address, &name, &password]
             .map(|input| {
-                cx.subscribe(input, |this: &mut Self, _, event, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit(cx);
-                    }
+                cx.subscribe(input, |this: &mut Self, _, event, cx| match event {
+                    InputEvent::PressEnter { .. } => this.submit(cx),
+                    InputEvent::Change => this.check_suggested(cx),
+                    _ => {}
                 })
             })
             .into();
@@ -87,11 +87,24 @@ impl SignInForm {
         if self.is_sent && !state.busy {
             self.is_sent = false;
             self.has_answer = true;
-            if state.error.is_none() {
+            // Once the computer is connected, an error is about something later.
+            let is_in = self.purpose == Purpose::SignIn && state.status.is_some();
+            if state.error.is_none() || is_in {
                 cx.emit(Outcome::Done);
             }
+            self.check_suggested(cx);
         }
         cx.notify();
+    }
+
+    /// Nobody must write down another password than the one that is set.
+    fn check_suggested(&mut self, cx: &mut Context<Self>) {
+        let typed = self.password.read(cx).value();
+        let is_other = |suggested: &mut Zeroizing<String>| suggested.as_str() != typed.as_str();
+        // While it is sent, the suggested one counts.
+        if !self.is_sent && self.suggested.take_if(is_other).is_some() {
+            cx.notify();
+        }
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {

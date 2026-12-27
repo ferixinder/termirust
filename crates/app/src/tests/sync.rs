@@ -391,6 +391,12 @@ fn a_password_is_set_changed_and_turned_off_in_the_settings(cx: &mut TestAppCont
     window.click("sign-in-submit", cx);
     assert!(window.shows("sign-in-error", cx));
     window.click("sign-in-suggest", cx);
+    // Another one than the shown one would be lost.
+    window.click("sign-in-suggest", cx);
+    assert!(window.shows("sign-in-copy", cx));
+    window.input("x", cx);
+    assert!(!window.shows("sign-in-copy", cx));
+    window.click("sign-in-suggest", cx);
     window.click("sign-in-copy", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     let password = copied.expect("a password");
@@ -420,8 +426,13 @@ fn a_password_is_set_changed_and_turned_off_in_the_settings(cx: &mut TestAppCont
 
     // Whoever goes may know the password, so there is a new one.
     let index = index(cx).expect("listed");
+    service.is_away.store(true, Ordering::Relaxed);
     window.click(("sync-remove", index), cx);
     window.click("ok", cx);
+    window.wait_for("sync-error", cx);
+    assert!(!window.shows("sign-in-submit", cx));
+    service.is_away.store(false, Ordering::Relaxed);
+    window.click("sync-now", cx);
     window.wait_for("sign-in-submit", cx);
     window.wait("removal", cx, |cx| devices(cx) == 2);
     window.input(PASSWORD, cx);

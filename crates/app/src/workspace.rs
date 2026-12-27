@@ -220,6 +220,7 @@ impl Workspace {
         } else {
             // Pages hold decrypted secrets.
             self.detail = None;
+            self.setup = None;
             self.explorer
                 .update(cx, |explorer, cx| explorer.select(None, cx));
             window.close_all_dialogs(cx);
