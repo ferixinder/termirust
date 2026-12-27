@@ -273,12 +273,26 @@ impl Chain {
     }
 
     pub fn verify_manifest<'a>(&mut self, bytes: &'a [u8]) -> Result<VerifiedManifest<'a>> {
+        self.verify_manifest_at_head(bytes, |_| Ok::<_, Error>(false))?
+            .ok_or(Error::InvalidChain)
+    }
+
+    /// A different cut in this context returns None, without verifying the signature.
+    /// Relays with an external retirement index supply a lookup for each proposed ID and key.
+    pub fn verify_manifest_at_head<'a, E: From<Error>>(
+        &mut self,
+        bytes: &'a [u8],
+        mut retired: impl FnMut(&[u8]) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<Option<VerifiedManifest<'a>>, E> {
         let mut input = Decoder::new(bytes, MAX_HEADER)?;
         let context = Context::read(&mut input)?;
         let epoch = input.counter()?;
         let prior = Pin::decode(input.take(80)?)?;
-        if context != self.context || epoch != self.pin.epoch + 1 || prior != self.pin {
-            return Err(Error::InvalidChain);
+        if context != self.context {
+            return Err(Error::InvalidChain.into());
+        }
+        if epoch != self.pin.epoch + 1 || prior != self.pin {
+            return Ok(None);
         }
         let action = Action::read(&mut input)?;
         let signer = input.array()?;
@@ -291,7 +305,7 @@ impl Chain {
         let author = self.authorize(action, signer, recovery, &devices)?;
         let prefix = &bytes[..bytes.len() - input.remaining()];
         if input.count(MAX_DEVICES + 1)? != count + 1 {
-            return Err(Error::Framing);
+            return Err(Error::Framing.into());
         }
         let envelopes = input.take((count + 1) * ENVELOPE)?;
         for (recipient, envelope) in std::iter::once(&recovery)
@@ -299,11 +313,21 @@ impl Chain {
             .zip(envelopes.as_chunks::<ENVELOPE>().0)
         {
             if envelope[..16] != recipient.recipient() {
-                return Err(Error::Framing);
+                return Err(Error::Framing.into());
             }
         }
         let header = &bytes[..bytes.len() - input.remaining()];
         let digest = verify_tail(context, "manifest", author, bytes, input)?;
+        for bundle in std::iter::once(&recovery).chain(&devices) {
+            if let Some(id) = bundle.id
+                && retired(&id.bytes())?
+            {
+                return Err(Error::Forbidden.into());
+            }
+            if retired(&bundle.signing)? || retired(&bundle.wrapping)? {
+                return Err(Error::Forbidden.into());
+            }
+        }
         let manifest = hash(bytes);
         let pin = Pin {
             epoch,
@@ -315,7 +339,7 @@ impl Chain {
             .chain(devices.iter().copied())
             .collect();
         self.install(pin, recovery, devices);
-        Ok(VerifiedManifest {
+        Ok(Some(VerifiedManifest {
             context,
             pin,
             action,
@@ -325,7 +349,7 @@ impl Chain {
             envelopes,
             header,
             digest,
-        })
+        }))
     }
 
     fn author(&self, id: Id) -> Result<Bundle> {
@@ -368,20 +392,29 @@ impl Chain {
     }
 
     pub fn verify_batch<'a>(&mut self, bytes: &'a [u8]) -> Result<VerifiedBatch<'a>> {
+        self.verify_batch_at_head(bytes)?.ok_or(Error::InvalidChain)
+    }
+
+    /// A different cut in this context returns None, without verifying the signature.
+    pub fn verify_batch_at_head<'a>(
+        &mut self,
+        bytes: &'a [u8],
+    ) -> Result<Option<VerifiedBatch<'a>>> {
         let mut input = Decoder::new(bytes, MAX_HEADER)?;
         let context = Context::read(&mut input)?;
         let epoch = input.counter()?;
         let manifest = input.array()?;
         let sequence = input.counter()?;
         let previous = input.array::<32>()?;
-        if self.pin.epoch == 0
-            || context != self.context
-            || epoch != self.pin.epoch
+        if self.pin.epoch == 0 || context != self.context {
+            return Err(Error::InvalidChain);
+        }
+        if epoch != self.pin.epoch
             || manifest != self.pin.manifest
             || sequence != self.pin.sequence + 1
             || previous != self.pin.head
         {
-            return Err(Error::InvalidChain);
+            return Ok(None);
         }
         let author = self.author(Id::new(input.array()?)?)?;
         let header = &bytes[..bytes.len() - input.remaining()];
@@ -392,13 +425,13 @@ impl Chain {
             sequence,
             head: hash(bytes),
         };
-        Ok(VerifiedBatch {
+        Ok(Some(VerifiedBatch {
             context,
             pin: self.pin,
             author,
             header,
             digest,
-        })
+        }))
     }
 }
 

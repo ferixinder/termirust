@@ -1,0 +1,284 @@
+//! HTTP/1 transport for the personal sync relay.
+mod limits;
+mod wire;
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Extension, Router,
+    extract::{Request, State},
+    http::{HeaderName, StatusCode, header},
+    response::{IntoResponse, Response},
+    serve::Listener,
+};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use termirust_sync_protocol::{Id, Secret, hash, relay};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    task::{JoinSet, spawn_blocking},
+    time::timeout,
+};
+
+use self::{
+    limits::{Key, Limits},
+    wire::Operation,
+};
+use crate::{Error, Relay, Result, auth};
+
+pub struct Options {
+    /// Only these exact listener peers may supply a single bare client IP.
+    pub proxy: Option<(Vec<IpAddr>, HeaderName)>,
+    /// Unix time for SQLite and rolling limits. Transport deadlines use Tokio time.
+    pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            proxy: None,
+            clock: Arc::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+            }),
+        }
+    }
+}
+
+struct Server {
+    options: Options,
+    requests: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
+    limits: Mutex<Limits>,
+    idle: tokio::sync::Mutex<mpsc::Receiver<Relay>>,
+    recycle: mpsc::Sender<Relay>,
+}
+
+// Keep permits through response writes, including backpressure from a slow reader.
+struct Connection {
+    peer: IpAddr,
+    request: OnceLock<OwnedSemaphorePermit>,
+    upload: OnceLock<OwnedSemaphorePermit>,
+}
+
+/// Serve an initialized database on a TCP listener or a listener yielding TLS streams.
+/// Drop the future to stop accepting and cancel all connections.
+pub async fn serve(
+    mut listener: impl Listener<Addr = SocketAddr>,
+    path: PathBuf,
+    account_limit: u32,
+    options: Options,
+) -> Result<()> {
+    let (recycle, idle) = mpsc::channel(4);
+    let pool = recycle.clone();
+    spawn_blocking(move || {
+        for _ in 0..pool.max_capacity() {
+            let mut relay = Relay::reopen(&path)?;
+            relay.account_limit = account_limit;
+            pool.try_send(relay).map_err(|_| Error::Unavailable)?;
+        }
+        Ok::<_, Error>(())
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    let state = Arc::new(Server {
+        options,
+        requests: Arc::new(Semaphore::new(16)),
+        uploads: Arc::new(Semaphore::new(2)),
+        limits: Mutex::default(),
+        idle: tokio::sync::Mutex::new(idle),
+        recycle,
+    });
+    // Match raw path segments ourselves: no percent decoding or implicit HEAD.
+    let router = Router::new().fallback(handle).with_state(state);
+    let mut connections = JoinSet::new();
+    loop {
+        if connections.len() >= 32 {
+            connections.join_next().await;
+        }
+        let (stream, peer) = listener.accept().await;
+        let app = router.clone().layer(Extension(Arc::new(Connection {
+            peer: peer.ip().to_canonical(),
+            request: OnceLock::new(),
+            upload: OnceLock::new(),
+        })));
+        connections.spawn(async move {
+            // A single deadline covers the request line through the last response byte.
+            let mut http = http1::Builder::new();
+            http.keep_alive(false)
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(10))
+                .max_headers(32)
+                .max_buf_size(16 * 1024);
+            let connection =
+                http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+            let _ = timeout(Duration::from_secs(60), connection).await;
+        });
+    }
+}
+
+async fn handle(
+    State(server): State<Arc<Server>>,
+    Extension(conn): Extension<Arc<Connection>>,
+    request: Request,
+) -> Response {
+    let (status, bytes) = server
+        .process(&conn, request)
+        .await
+        .unwrap_or_else(|error| {
+            (
+                StatusCode::from_u16(error.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                Vec::new(),
+            )
+        });
+    let mut response = (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+    }
+    response
+}
+
+type Reply = (StatusCode, Vec<u8>);
+
+fn reserve(slot: &OnceLock<OwnedSemaphorePermit>, limit: &Arc<Semaphore>) -> Result<()> {
+    let permit = limit
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Throttled)?;
+    slot.set(permit).map_err(|_| Error::Unavailable)
+}
+
+impl Server {
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Relay, i64) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let mut db = self
+            .idle
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(Error::Unavailable)?;
+        let recycle = self.recycle.clone();
+        let clock = self.options.clock.clone();
+        // Cancellation drops the join handle. The worker still returns the connection.
+        spawn_blocking(move || {
+            let now = i64::try_from(clock().as_secs()).map_err(|_| Error::Unavailable);
+            let result = now.and_then(|time| work(&mut db, time));
+            let _ = recycle.try_send(db);
+            result
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
+    }
+
+    fn charge(&self, key: Key) -> Result<()> {
+        self.limits
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .charge((self.options.clock)(), key)
+    }
+
+    async fn process(&self, conn: &Connection, request: Request) -> Result<Reply> {
+        reserve(&conn.request, &self.requests)?;
+        let (parts, body) = request.into_parts();
+        let ip = wire::client(&parts, conn.peer, &self.options)?;
+        let route = wire::route(&parts)?;
+        let cap = match route {
+            None => relay::MAX_ACCOUNT_BODY,
+            Some((_, Operation::Batch)) => relay::MAX_BATCH_BODY,
+            Some((_, Operation::Epoch)) => relay::MAX_EPOCH_BODY,
+            _ => relay::MAX_CONTROL,
+        };
+        if cap > relay::MAX_CONTROL {
+            reserve(&conn.upload, &self.uploads)?;
+        }
+        let Some((account, op)) = route else {
+            self.charge(Key::Enroll(ip))?;
+            let bytes = wire::read(&parts, body, cap).await?;
+            return self
+                .run(move |db, now| {
+                    Ok((
+                        StatusCode::CREATED,
+                        db.enroll(&bytes, now)?.pin.encode()?.to_vec(),
+                    ))
+                })
+                .await;
+        };
+        let token = self.admit(ip, account, op, &parts.headers).await?;
+        let bytes = wire::read(&parts, body, cap).await?;
+        self.run(move |db, now| {
+            let bearer = token.as_ref().map_or(&[][..], |s| s.0.as_slice());
+            op.execute(db, account, bearer, &bytes, now)
+        })
+        .await
+    }
+
+    async fn admit(
+        &self,
+        ip: IpAddr,
+        account: Id,
+        op: Operation,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Option<Secret>> {
+        use Operation::*;
+        match op {
+            Challenge => {
+                self.charge(Key::ChallengeIp(ip))?;
+                self.charge(Key::ChallengeAccount(account))?;
+                return Ok(None);
+            }
+            Session => {
+                self.charge(Key::LoginIp(ip))?;
+                self.charge(Key::LoginAccount(account))?;
+                return Ok(None);
+            }
+            Commitment(_) | Opening(_) => {
+                self.charge(Key::Anonymous(ip))?;
+                return Ok(None);
+            }
+            Pairs | PostOpen(_) | PostReply(_) => {
+                self.charge(Key::PairIp(ip))?;
+                self.charge(Key::PairAccount(account))?;
+                if matches!(op, PostReply(_)) {
+                    return Ok(None);
+                }
+            }
+            Head | After(..) | Blob(_) | Reply(_) => self.charge(Key::Read(ip))?,
+            Batch | Epoch => (),
+        }
+        let token = wire::bearer(headers)?;
+        // Never trust the upload's claimed author. Relay reauthorizes inside the transaction.
+        let (token, device) = self
+            .run(move |db, now| {
+                let access = auth::authorize(&db.db, account, token.0.as_ref(), now)?;
+                Ok((token, access.device))
+            })
+            .await?;
+        self.charge(match op {
+            Batch | Epoch | Pairs | PostOpen(_) => Key::Write(account, device),
+            _ => Key::Session(hash(token.0.as_ref())),
+        })?;
+        Ok(Some(token))
+    }
+}

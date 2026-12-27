@@ -88,6 +88,9 @@ impl<'a> Upload<'a> {
             blob: input.bytes(limit)?,
         };
         input.finish()?;
+        if !crate::content::valid_blob_len(upload.blob.len()) {
+            return Err(Error::Framing);
+        }
         Ok(upload)
     }
 

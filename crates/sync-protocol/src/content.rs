@@ -126,6 +126,10 @@ impl AsRef<[u8]> for Plaintext {
 const BLOCK: usize = 4096;
 const OVERHEAD: usize = 24 + 16;
 
+pub(crate) fn valid_blob_len(len: usize) -> bool {
+    len >= BLOCK + OVERHEAD && (len - OVERHEAD).is_multiple_of(BLOCK)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Content {
     Snapshot,
@@ -188,9 +192,7 @@ impl Content {
         blob: &[u8],
     ) -> Result<Plaintext> {
         let (tag, limit) = self.parameters();
-        if !(BLOCK + OVERHEAD..=limit).contains(&blob.len())
-            || !(blob.len() - OVERHEAD).is_multiple_of(BLOCK)
-        {
+        if blob.len() > limit || !valid_blob_len(blob.len()) {
             return Err(Error::Unusable);
         }
         let (nonce, body) = blob.split_at(24);

@@ -1,0 +1,274 @@
+//! Personal sync relay with synchronous storage and an HTTP/1 transport. All times are Unix seconds.
+//! Use one connection per worker. The transport handles request and rate limits,
+//! including rejecting nonempty GET bodies and decoding paths and bearer tokens.
+
+mod auth;
+mod history;
+pub mod http;
+mod pairs;
+
+#[cfg(test)]
+mod tests;
+
+use std::{path::Path, time::Duration};
+
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+use termirust_sync_protocol::{
+    self as protocol, Context, Endpoint, EndpointChange, Id, Keys, Pin, Secret,
+};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[repr(u16)]
+pub enum Error {
+    #[error("invalid request")]
+    Invalid = 400,
+    #[error("unauthorized")]
+    Unauthorized = 401,
+    #[error("forbidden")]
+    Forbidden = 403,
+    #[error("not found")]
+    Missing = 404,
+    #[error("conflict")]
+    Conflict = 409,
+    #[error("gone")]
+    Gone = 410,
+    #[error("too large")]
+    TooLarge = 413,
+    #[error("invalid signed object")]
+    InvalidObject = 422,
+    #[error("rate limited")]
+    Throttled = 429,
+    #[error("unavailable")]
+    Unavailable = 503,
+    #[error("quota exceeded")]
+    Quota = 507,
+}
+
+impl Error {
+    pub fn status(self) -> u16 {
+        self as u16
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
+impl From<protocol::Error> for Error {
+    fn from(error: protocol::Error) -> Self {
+        match error {
+            protocol::Error::Random => Self::Unavailable,
+            protocol::Error::Framing | protocol::Error::UnsupportedVersion => Self::Invalid,
+            _ => Self::InvalidObject,
+        }
+    }
+}
+
+fn stored<T>(value: protocol::Result<T>) -> Result<T> {
+    value.map_err(|_| Error::Unavailable)
+}
+
+fn limit(body: &[u8], max: usize) -> Result<()> {
+    if body.len() > max {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: Id,
+    pub disabled: bool,
+    pub history: u32,
+    pub snapshot: u32,
+    pub journal: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub pin: Pin,
+    pub created: bool,
+}
+
+pub struct Relay {
+    db: Connection,
+    dummy: [u8; 80],
+    pub account_limit: u32,
+}
+
+fn config(db: &Connection) -> Result<EndpointChange> {
+    let (instance, bytes): (_, Vec<u8>) =
+        db.query_row("SELECT instance, endpoint FROM config", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    Ok(EndpointChange {
+        instance: stored(Id::new(instance))?,
+        endpoint: stored(Endpoint::decode(&bytes))?,
+    })
+}
+
+fn context(db: &Connection, account: Id) -> Result<Context> {
+    let (instance, vault) = db
+        .query_row(
+            "SELECT instance, vault FROM config, accounts WHERE id=? AND NOT disabled",
+            [account.bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Error::Missing)?;
+    Ok(Context {
+        account,
+        instance: stored(Id::new(instance))?,
+        vault: stored(Id::new(vault))?,
+    })
+}
+
+fn clear_auth(db: &Connection, account: Id) -> Result<()> {
+    db.execute("DELETE FROM sessions WHERE account=?", [account.bytes()])?;
+    db.execute("DELETE FROM challenges WHERE account=?", [account.bytes()])?;
+    Ok(())
+}
+
+impl Relay {
+    /// The supplied endpoint is used only when creating the database.
+    pub fn open(path: impl AsRef<Path>, initial: Endpoint) -> Result<Self> {
+        Self::connect(path.as_ref(), Some(initial))
+    }
+
+    pub fn reopen(path: impl AsRef<Path>) -> Result<Self> {
+        Self::connect(path.as_ref(), None)
+    }
+
+    fn connect(path: &Path, initial: Option<Endpoint>) -> Result<Self> {
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if initial.is_some() {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;
+                          PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
+        )?;
+        let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+        if mode != "wal" {
+            return Err(Error::Unavailable);
+        }
+        db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update_and_check(None, "journal_size_limit", 4 * 1024 * 1024, |r| {
+            r.get::<_, i64>(0)
+        })?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        match version {
+            0 => {
+                let endpoint = initial.ok_or(Error::Unavailable)?;
+                tx.execute_batch(include_str!("schema.sql"))?;
+                tx.execute(
+                    "INSERT INTO config VALUES(1,?,?)",
+                    params![Id::generate()?.bytes(), endpoint.encode()?],
+                )?;
+            }
+            1 | 2 => {
+                config(&tx)?;
+            }
+            _ => return Err(Error::Unavailable),
+        }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires);
+                 ALTER TABLE config ADD COLUMN challenge_bit INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
+        tx.commit()?;
+        let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
+            .bundle()
+            .encode();
+        Ok(Self {
+            db,
+            dummy,
+            account_limit: 8,
+        })
+    }
+
+    fn write(&mut self) -> Result<Transaction<'_>> {
+        Ok(self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    pub fn config(&self) -> Result<EndpointChange> {
+        config(&self.db)
+    }
+
+    pub fn change_endpoint(&mut self, endpoint: Endpoint) -> Result<EndpointChange> {
+        let tx = self.write()?;
+        tx.execute("UPDATE config SET endpoint=?", [endpoint.encode()?])?;
+        tx.execute_batch("DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots; DELETE FROM enrollments;")?;
+        let result = config(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id,disabled,history,snapshot,journal FROM accounts ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        let mut accounts = Vec::new();
+        while let Some(row) = rows.next()? {
+            accounts.push(Account {
+                id: stored(Id::new(row.get(0)?))?,
+                disabled: row.get(1)?,
+                history: row.get(2)?,
+                snapshot: row.get(3)?,
+                journal: row.get(4)?,
+            });
+        }
+        Ok(accounts)
+    }
+
+    pub fn disable(&mut self, account: Id) -> Result<()> {
+        let tx = self.write()?;
+        if tx.execute(
+            "UPDATE accounts SET disabled=1 WHERE id=?",
+            [account.bytes()],
+        )? == 0
+        {
+            return Err(Error::Missing);
+        }
+        clear_auth(&tx, account)?;
+        tx.execute("DELETE FROM slots WHERE account=?", [account.bytes()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn enable(&mut self, account: Id) -> Result<()> {
+        if self.db.execute(
+            "UPDATE accounts SET disabled=0 WHERE id=?",
+            [account.bytes()],
+        )? == 0
+        {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+
+    pub fn delete(&mut self, account: Id) -> Result<()> {
+        if self
+            .db
+            .execute("DELETE FROM accounts WHERE id=?", [account.bytes()])?
+            == 0
+        {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+}
