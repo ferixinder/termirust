@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use axum::serve::Listener;
+use rcgen::PublicKeyData as _;
 use rustls::{
     ServerConfig,
     client::verify_server_name,
@@ -22,7 +23,7 @@ use rustls::{
     server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
-use termirust_sync_protocol::{Endpoint, hash};
+use termirust_sync_protocol::{Endpoint, Hash, hash};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
@@ -111,8 +112,17 @@ fn own_key(path: &Path, use_key: UseKey) -> Result<rcgen::KeyPair> {
         drop(file);
         std::fs::rename(&draft, path).with_context(at)?;
     }
-    let bytes = std::fs::read(path).with_context(at)?;
-    rcgen::KeyPair::try_from(bytes).with_context(|| format!("{} is damaged", at()))
+    load(path)
+}
+
+fn load(path: &Path) -> Result<rcgen::KeyPair> {
+    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    rcgen::KeyPair::try_from(bytes).with_context(|| format!("{} is damaged", path.display()))
+}
+
+/// What the devices know about the key in this file.
+pub fn fingerprint(path: &Path) -> Result<Hash> {
+    Ok(hash(&load(path)?.subject_public_key_info()))
 }
 
 fn read(certificate: &Path, key: &Path, host: &ServerName<'_>) -> Result<CertifiedKey> {

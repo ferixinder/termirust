@@ -149,3 +149,5 @@ sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.
   porttan daha güvenlidir.
 - Caddy dışında bir vekil sunucu kullanıyorsan yalnızca TLS 1.3'e izin vermeli, early data'yı
   kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a kadar gövdeleri kabul etmeli.
+  Vekil ile sunucu arasındaki yol şifreli değildir; ikisini aynı makinede ya da yalnızca onlara
+  ait bir ağda tut.

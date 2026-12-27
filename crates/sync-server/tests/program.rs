@@ -210,12 +210,34 @@ fn a_backup_is_a_whole_server() {
     let copy = admin.dir.path().join("copy");
     let path = copy.display().to_string();
     let running = admin.serve();
+    // Named like something that a backup could use, but not made by one.
+    let others = ["copy.new", "copy.old"].map(|name| admin.dir.path().join(name));
+    for other in &others {
+        std::fs::create_dir(other).expect("created");
+        std::fs::write(other.join("mine"), "").expect("written");
+    }
     admin.ok(&["backup", &path]);
     // Only over an older one, and only on request.
     admin.fails(&["backup", &path]);
     admin.ok(&["backup", &path, "--replace"]);
     // This is what completion in a shell makes of it.
     admin.ok(&["backup", &format!("{path}/"), "--replace"]);
+    for other in &others {
+        assert!(other.join("mine").exists());
+        std::fs::remove_dir_all(other).expect("deleted");
+    }
+    // A copy without the right key does not replace one that has it.
+    let key = admin.dir.path().join("data").join("tls-key.der");
+    let bytes = std::fs::read(&key).expect("the key");
+    std::fs::remove_file(&key).expect("deleted");
+    admin.fails(&["backup", &path, "--replace"]);
+    std::fs::write(&key, "damaged").expect("written");
+    admin.fails(&["backup", &path, "--replace"]);
+    assert_eq!(
+        std::fs::read(copy.join("tls-key.der")).expect("kept"),
+        bytes
+    );
+    std::fs::write(&key, bytes).expect("restored");
     let mut names: Vec<_> = std::fs::read_dir(admin.dir.path())
         .expect("listed")
         .map(|entry| entry.expect("listed").file_name())
