@@ -11,6 +11,12 @@ pub struct Encoder {
     limit: usize,
 }
 
+impl AsRef<[u8]> for Encoder {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl Encoder {
     pub fn new(limit: usize) -> Self {
         Self {
