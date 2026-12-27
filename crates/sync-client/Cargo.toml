@@ -1,0 +1,23 @@
+[package]
+name = "termirust-sync-client"
+description = "Keeps a vault in sync with the other devices of its owner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+termirust-sync-protocol = { path = "../sync-protocol" }
+termirust-vault.workspace = true
+serde.workspace = true
+thiserror = "2"
+uuid = { version = "1", features = ["serde", "v7"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

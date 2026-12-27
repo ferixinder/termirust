@@ -365,15 +365,25 @@ impl Vault {
     /// Runs several changes as one: either all of them are stored or none. `change` must only
     /// use the writer; calling the vault itself in there would wait forever.
     pub fn write<R>(&self, change: impl FnOnce(&Writer<'_>) -> Result<R>) -> Result<R> {
+        self.try_write(change)
+    }
+
+    /// The same for changes that can fail for other reasons too.
+    pub fn try_write<R, E: From<Error>>(
+        &self,
+        change: impl FnOnce(&Writer<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
         let mut db = self.0.db.lock();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::from)?;
         let Session { key, .. } = self.session(&tx)?;
         let result = change(&Writer {
             vault: self,
             key,
             tx: &tx,
         })?;
-        tx.commit()?;
+        tx.commit().map_err(Error::from)?;
         Ok(result)
     }
 

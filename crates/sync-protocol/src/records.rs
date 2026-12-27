@@ -22,6 +22,8 @@ use crate::{
 
 pub const MAX_ROWS: usize = 32_768;
 pub const MAX_EDITS: usize = 128;
+/// For the edits of a batch together.
+pub const MAX_CHANGES: usize = max_plaintext(MAX_BATCH) - 4;
 pub const MAX_VALUE: usize = 1024 * 1024;
 const PUT: u8 = 1;
 const DELETE: u8 = 2;
@@ -124,6 +126,11 @@ impl Edit {
         &self.row
     }
 
+    /// How much of a batch this takes.
+    pub fn size(&self) -> usize {
+        40 + self.row.bytes.len()
+    }
+
     fn read(input: &mut Decoder<'_>) -> Result<Self> {
         let revision = input.counter()?;
         let hash = input.array()?;
@@ -156,8 +163,7 @@ pub fn decode_changes(bytes: &[u8]) -> Result<Vec<Edit>> {
 }
 
 fn changes_size(edits: &[Edit]) -> usize {
-    let size = |edit: &Edit| 40 + edit.row.bytes.len();
-    4 + edits.iter().map(size).sum::<usize>()
+    4 + edits.iter().map(Edit::size).sum::<usize>()
 }
 
 /// Whether these can be one batch.
