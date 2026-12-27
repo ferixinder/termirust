@@ -5,7 +5,14 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+mod enrollment;
+mod framing;
+mod pairing;
 mod vectors;
+
+fn endpoint() -> Endpoint {
+    Endpoint::new("https://[::1]:8443", [23; 32]).expect("origin")
+}
 
 struct Stream(u8);
 

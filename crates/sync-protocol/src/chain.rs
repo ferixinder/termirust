@@ -108,6 +108,10 @@ pub struct Proposal {
 }
 
 impl Chain {
+    pub fn context(&self) -> Context {
+        self.context
+    }
+
     pub fn new(context: Context) -> Self {
         Self {
             context,

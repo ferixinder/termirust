@@ -16,6 +16,16 @@ pub fn hash(bytes: &[u8]) -> Hash {
 pub struct Secret(pub Zeroizing<[u8; 32]>);
 
 impl Secret {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self> {
+        let mut value = Self(Zeroizing::new([0; 32]));
+        value.0.copy_from_slice(input.take(32)?);
+        Ok(value)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::read(&mut Decoder::new(bytes, 32)?)
+    }
+
     pub fn generate() -> Result<Self> {
         let mut secret = Self(Zeroizing::new([0; 32]));
         getrandom::fill(secret.0.as_mut()).map_err(|_| Error::Random)?;
