@@ -5,6 +5,9 @@ mod content;
 mod keys;
 mod wire;
 
+#[cfg(test)]
+mod tests;
+
 pub use chain::{Action, Chain, EpochKey, Proposal, Roster, VerifiedBatch, VerifiedManifest};
 pub use content::Plaintext;
 pub use keys::{Bundle, Keys, Secret, hash};
