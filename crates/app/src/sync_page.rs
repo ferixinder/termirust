@@ -76,7 +76,9 @@ impl SyncPage {
     fn open_sign_in(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
         let status = sync(cx).read(cx).status.as_ref();
         let user = status.and_then(|status| status.signin.as_ref());
-        let user = user.map(|signin| signin.name.clone()).unwrap_or_default();
+        let user = user
+            .and_then(|signin| signin.name.clone())
+            .unwrap_or_default();
         let form = cx.new(|cx| SignInForm::new(purpose, &user, window, cx));
         cx.subscribe(&form, |this, form, _: &Outcome, cx| {
             if this.sign_in.as_ref() == Some(&form) {
@@ -444,7 +446,7 @@ impl SyncPage {
     fn render_password(&self, status: &Status, state: &Sync, cx: &Context<Self>) -> Div {
         let text = match &status.signin {
             Some(signin) => {
-                let name = signin.name.clone();
+                let name = signin.name.clone().unwrap_or_else(|| "?".into());
                 i18n(cx).text_with(Msg::SignInIsSet, "name", name).into()
             }
             None => t(Msg::SignInIsNot, cx),
@@ -506,12 +508,11 @@ impl SyncPage {
             name = format!("{name} · {}", t(Msg::SyncThisDevice, cx));
         }
         let id = device.id;
-        let signin = state.status.as_ref().and_then(|s| s.signin.as_ref());
-        let is_signin = signin.is_some_and(|signin| signin.device == id);
+        let is_signin = device.is_signin;
         if is_signin {
-            // With its own name, because only the server says that it is none of the computers.
-            name = format!("{name} · {}", t(Msg::SignInDevice, cx));
+            name = format!("{} ({name})", t(Msg::SignInDevice, cx));
         }
+        let signin = state.status.as_ref().and_then(|s| s.signin.as_ref());
         let page = cx.entity().downgrade();
         let has_password = signin.is_some() && !is_signin;
         card(cx).child(

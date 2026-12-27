@@ -374,7 +374,7 @@ fn sign_in(service: &Service, vault: &Vault, password: &str) -> Result<(), Error
 fn user_name(cx: &mut TestAppContext) -> Option<String> {
     cx.read(|cx| {
         let status = sync(cx).read(cx).status.as_ref();
-        Some(status?.signin.as_ref()?.name.clone())
+        status?.signin.as_ref()?.name.clone()
     })
 }
 
@@ -406,7 +406,6 @@ fn a_password_is_set_changed_and_turned_off_in_the_settings(cx: &mut TestAppCont
     assert_eq!(other.list::<Host>().expect("read").len(), 1);
     window.click("sync-now", cx);
     window.wait("second computer", cx, |cx| devices(cx) == 3);
-    // It says its name, so nothing takes it for the device of a password.
     let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
     engine.sync().expect("synced");
     window.click("sync-now", cx);
