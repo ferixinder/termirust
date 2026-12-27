@@ -1,16 +1,20 @@
 //! Personal vault sync v1. See docs/SYNC.md.
 
 mod chain;
+mod codes;
 mod content;
 mod keys;
+mod login;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
 pub use chain::{Action, Chain, EpochKey, Proposal, Roster, VerifiedBatch, VerifiedManifest};
+pub use codes::{Code, EndpointChange, Invitation, RecoveryCode, SetupCode, Slot};
 pub use content::Plaintext;
 pub use keys::{Bundle, Keys, Secret, hash};
+pub use login::Login;
 pub use wire::{Context, Decoder, Encoder, Endpoint, Id, MAX_COUNTER, Pin};
 
 pub const MAX_HEADER: usize = 8 * 1024;

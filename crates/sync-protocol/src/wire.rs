@@ -241,14 +241,19 @@ impl Endpoint {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut input = Decoder::new(bytes, 336)?;
+        let endpoint = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(endpoint)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self> {
         let origin = std::str::from_utf8(input.bytes(300)?).map_err(|_| Error::Framing)?;
         let fingerprint = input.array()?;
-        input.finish()?;
         Self::new(origin, fingerprint)
     }
 }
 
-fn valid_origin(origin: &str) -> bool {
+pub(crate) fn valid_origin(origin: &str) -> bool {
     let Some(authority) = origin.strip_prefix("https://") else {
         return false;
     };
