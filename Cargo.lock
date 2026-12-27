@@ -7174,6 +7174,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -8770,6 +8771,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-sync-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "rustls-webpki",
+ "serde",
+ "serde_bytes",
+ "tempfile",
+ "termirust-sync-protocol",
+ "termirust-sync-server",
+ "termirust-vault",
+ "thiserror 2.0.24",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "termirust-sync-protocol"
 version = "0.1.0"
 dependencies = [
@@ -8784,8 +8807,11 @@ dependencies = [
  "hpke",
  "idna",
  "rand_core 0.10.1",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.24",
+ "uuid",
  "zeroize",
 ]
 

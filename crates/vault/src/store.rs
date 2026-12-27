@@ -8,6 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,6 +18,8 @@ use crate::model::Record;
 use crate::{Error, KnownHost, Result, Secret};
 
 const FORMAT: i64 = 1;
+/// With a table for syncing, which version 1 would forget when the password changes.
+const SYNC_FORMAT: i64 = 2;
 /// The vault key wrapped by a key in the system keychain.
 #[derive(Serialize, Deserialize)]
 struct DeviceWrap {
@@ -80,7 +83,7 @@ impl Vault {
         db.busy_timeout(Duration::from_secs(3))?;
         db.pragma_update(None, "trusted_schema", false)?;
         // Before anything that could change the file.
-        if format(&db)? > FORMAT {
+        if format(&db)? > SYNC_FORMAT {
             return Err(Error::NewerFormat);
         }
         // A rollback journal together with overwriting deleted content leaves no old
@@ -106,7 +109,7 @@ impl Vault {
             };
             return Ok(Opened::Unlocked(Self(Arc::new(inner), 0)));
         }
-        if format(&db)? != FORMAT {
+        if !(FORMAT..=SYNC_FORMAT).contains(&format(&db)?) {
             return Err(Error::Damaged);
         }
 
@@ -266,6 +269,19 @@ impl Vault {
                 .execute(params![id, new.key.seal(&record, &context)?])?;
         }
 
+        if format(&tx)? == SYNC_FORMAT {
+            let parts: Vec<(String, i64, Vec<u8>)> = tx
+                .prepare("SELECT name, revision, data FROM sync")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            for (name, revision, data) in parts {
+                let context = self.0.sync_context(&name, revision);
+                let part = old.key.open(&data, &context).ok_or(Error::Damaged)?;
+                tx.prepare_cached("UPDATE sync SET data = ?2 WHERE name = ?1")?
+                    .execute(params![name, new.key.seal(&part, &context)?])?;
+            }
+        }
+
         tx.execute(
             "DELETE FROM meta WHERE name IN ('device_wrap', 'password_wrap', 'retired')",
             [],
@@ -349,15 +365,25 @@ impl Vault {
     /// Runs several changes as one: either all of them are stored or none. `change` must only
     /// use the writer; calling the vault itself in there would wait forever.
     pub fn write<R>(&self, change: impl FnOnce(&Writer<'_>) -> Result<R>) -> Result<R> {
+        self.try_write(change)
+    }
+
+    /// The same for changes that can fail for other reasons too.
+    pub fn try_write<R, E: From<Error>>(
+        &self,
+        change: impl FnOnce(&Writer<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
         let mut db = self.0.db.lock();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::from)?;
         let Session { key, .. } = self.session(&tx)?;
         let result = change(&Writer {
             vault: self,
             key,
             tx: &tx,
         })?;
-        tx.commit()?;
+        tx.commit().map_err(Error::from)?;
         Ok(result)
     }
 
@@ -420,8 +446,67 @@ impl Writer<'_> {
         Ok(move |host: &KnownHost| known.contains(&endpoint(host)))
     }
 
+    pub fn list<T: Record>(&self) -> Result<Vec<T>> {
+        self.vault.list_in(self.tx, &self.key)
+    }
+
     pub fn put<T: Record>(&self, record: &T) -> Result<()> {
         self.put_encoded(T::KIND, record.uuid(), &encode(record)?)
+    }
+
+    /// What syncing keeps besides the records. It is not part of backups.
+    pub fn sync_part<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        if format(self.tx)? < SYNC_FORMAT {
+            return Ok(None);
+        }
+        let row: Option<(i64, Vec<u8>)> = self
+            .tx
+            .prepare_cached("SELECT revision, data FROM sync WHERE name = ?1")?
+            .query_row([name], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((revision, data)) = row else {
+            return Ok(None);
+        };
+        let context = self.vault.0.sync_context(name, revision);
+        let part = self.key.open(&data, &context).ok_or(Error::Damaged)?;
+        decode(&part).map(Some)
+    }
+
+    pub fn put_sync_part(&self, name: &str, part: &impl Serialize) -> Result<()> {
+        self.check_transaction()?;
+        if format(self.tx)? < SYNC_FORMAT {
+            self.tx.execute_batch(
+                "CREATE TABLE sync (
+                   name TEXT PRIMARY KEY,
+                   revision INTEGER NOT NULL,
+                   data BLOB NOT NULL
+                 ) WITHOUT ROWID;",
+            )?;
+            self.tx.pragma_update(None, "user_version", SYNC_FORMAT)?;
+        }
+        let revision: i64 = self
+            .tx
+            .prepare_cached("SELECT revision FROM sync WHERE name = ?1")?
+            .query_row([name], |row| row.get(0))
+            .optional()?
+            .unwrap_or(0);
+        let revision = revision.checked_add(1).ok_or(Error::Damaged)?;
+        let context = self.vault.0.sync_context(name, revision);
+        let data = self.key.seal(&encode(part)?, &context)?;
+        self.tx
+            .prepare_cached("INSERT OR REPLACE INTO sync VALUES (?1, ?2, ?3)")?
+            .execute(params![name, revision, data])?;
+        Ok(())
+    }
+
+    /// Forgets everything about syncing.
+    pub fn delete_sync(&self) -> Result<()> {
+        self.check_transaction()?;
+        if format(self.tx)? == SYNC_FORMAT {
+            self.tx.execute_batch("DROP TABLE sync;")?;
+            self.tx.pragma_update(None, "user_version", FORMAT)?;
+        }
+        Ok(())
     }
 
     fn put_encoded(&self, kind: u8, id: Uuid, record: &[u8]) -> Result<()> {
@@ -454,12 +539,17 @@ impl Writer<'_> {
         self.store(id, T::KIND, revision, now_millis(), None)
     }
 
-    fn next_revision(&self, id: Uuid, kind: u8) -> Result<i64> {
-        // SQLite ends the transaction by itself on some errors. Whatever follows would be
-        // stored right away.
+    /// SQLite ends the transaction by itself on some errors. Whatever follows would be
+    /// stored right away.
+    fn check_transaction(&self) -> Result<()> {
         if self.tx.is_autocommit() {
             return Err(Error::Damaged);
         }
+        Ok(())
+    }
+
+    fn next_revision(&self, id: Uuid, kind: u8) -> Result<i64> {
+        self.check_transaction()?;
         let current: Option<(i64, u8)> = self
             .tx
             .prepare_cached("SELECT revision, kind FROM records WHERE id = ?1")?
@@ -579,6 +669,17 @@ impl Inner {
         context.extend_from_slice(&revision.to_be_bytes());
         context.extend_from_slice(&updated_at.to_be_bytes());
         context
+    }
+
+    fn sync_context(&self, name: &str, revision: i64) -> Vec<u8> {
+        let revision = revision.to_be_bytes();
+        [
+            b"termirust sync 1 ".as_slice(),
+            &self.vault_id,
+            &revision,
+            name.as_bytes(),
+        ]
+        .concat()
     }
 }
 
@@ -860,6 +961,42 @@ mod tests {
         assert_eq!(vault.list::<Host>().expect("list")[0].label, "a");
         vault.delete::<Host>(a.id.uuid()).expect("deleted");
         assert!(vault.write(|w| w.add(&a)).expect("stored"));
+    }
+
+    #[test]
+    fn sync_state_is_kept_apart_and_encrypted_again() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        let read = |vault: &Vault, name: &str| vault.write(|w| w.sync_part::<String>(name));
+        let write = |vault: &Vault, name: &str, text: &str| {
+            vault.write(|w| w.put_sync_part(name, &text.to_owned()))
+        };
+        assert_eq!(read(&vault, "a").expect("nothing"), None);
+        assert_eq!(format(&vault.0.db.lock()).expect("format"), FORMAT);
+        write(&vault, "a", "old-state").expect("stored");
+        write(&vault, "a", "one-state").expect("stored");
+        write(&vault, "b", "two").expect("stored");
+        let password = Secret::new("password");
+        vault.set_password(Some(&password)).expect("password");
+        drop(vault);
+
+        let file = std::fs::read(f.path()).expect("file");
+        assert!(!file.windows(6).any(|part| part == b"-state"));
+        let Opened::Locked(locked) = f.open().expect("opens") else {
+            panic!("has a password");
+        };
+        let vault = locked.unlock(&password).expect("unlocked");
+        assert_eq!(read(&vault, "a").expect("a").as_deref(), Some("one-state"));
+
+        // Parts cannot take each other's place.
+        let swap = "UPDATE sync SET data = (SELECT data FROM sync WHERE name = 'b')";
+        vault.0.db.lock().execute(swap, []).expect("swapped");
+        assert!(matches!(read(&vault, "a"), Err(Error::Damaged)));
+
+        vault.write(|w| w.delete_sync()).expect("deleted");
+        assert_eq!(read(&vault, "a").expect("nothing"), None);
+        // Version 0.1.0 can open the vault again.
+        assert_eq!(format(&vault.0.db.lock()).expect("format"), FORMAT);
     }
 
     #[test]
@@ -1161,7 +1298,7 @@ mod tests {
         let f = Fixture::new();
         drop(f.unlocked());
         Connection::open(f.path())
-            .and_then(|db| db.pragma_update(None, "user_version", FORMAT + 1))
+            .and_then(|db| db.pragma_update(None, "user_version", SYNC_FORMAT + 1))
             .expect("changed");
         assert!(matches!(f.open(), Err(Error::NewerFormat)));
     }

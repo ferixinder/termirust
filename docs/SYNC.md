@@ -130,7 +130,11 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   and all successors. Require any saved pin on that path. Without a
   recent pin, allow recovery after confirming **“The server could be showing an old
   vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
-  verify inclusion with the replacement device and wipe recovery material on exit.
+  verify inclusion with the replacement device and wipe recovery material on exit. Keep
+  the replacement keys and the exact request under local encryption before sending it. After
+  a lost reply send the same bytes if the user agrees to the same content, or go on with
+  those keys once the verified roster lists them. Keep the keys of every request that may
+  have arrived, and require the cut that it continued on every later path.
   If the current snapshot or R's envelope is unusable and no local state exists, warn,
   then sign action 4 with an empty snapshot. The old secrets flag is unreadable, so ask
   again and default to 0. Later pushes and imports follow the new flag. Data then comes
@@ -155,23 +159,31 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   resolve and other fields sync. Drop an overlay value from use, and ask again, when a
   remote edit changes what it was meant for: public material for a private key or
   passphrase, username for an identity password, kind, address, port, command or
-  username for a proxy password.
+  username for a proxy password. When such an edit meets a secret that only this device
+  has, it is a conflict, and so is a deletion of its record. The comment of a public key
+  does not count.
   Old copies, offline clients and backups may retain secrets. Rotate if exposed.
   Turning on preserves rows then offers local secrets as ordinary edits from the
   initiating device. Other devices never auto-publish previously excluded values.
+  This also holds when a device only sees that the flag went off and on again. Two different
+  secrets for one row are a conflict. Empty secrets are invalid on the wire, null means none.
 - Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
   Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
   row, no duplicate names, floats, BOM or trailing data. Hash original bytes.
   Integers match `0|-?[1-9][0-9]*` and the field's range. Every object, array and
   scalar counts as one node, names do not.
-  Kinds 1–8 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward and Snippet.
+  Kinds 1–9 are Host, Group, Identity, SshKey, KnownHost, Proxy, Forward, Snippet
+  and Device. The last one is the name that a device gives itself, under its own ID. It
+  only helps to recognize a device: the fingerprint decides.
   Exclude Serial hosts and require settings.log_sessions = null (local overlay).
   Never sync session logs or their keys, command history, device settings, serial
   ports or hardware handles by default. No v1 wire kind for local-only data.
 - Decode with separate wire types in the sync crate, `deny_unknown_fields` and no
-  defaults, after one streaming pass for duplicate names, floats and limits. Never
+  defaults, from a strict parser that refuses duplicate names, floats, lists in place of
+  objects and values over the limits, and wipes its copies. Never
   decode wire data into the vault model directly. Unknown fields, kinds, enum variants
-  or versions pause sync before that object. Preserve received bytes within limits,
+  or versions pause sync before that object. A row that is wrong in several ways may be
+  reported as either; both refuse it. Preserve received bytes within limits,
   the old pin and pending work. Require upgrade before rewriting or compacting. Except for
   action 5, copy accepted rows byte for byte.
 - Map (I,A,V,UUID) to local IDs and translate references both ways. No implicit link to
@@ -188,7 +200,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   start a listener on arrival. Keep KnownHost claims separate from local trust.
   On the wire address is lowercase A-label DNS or a canonical IP without brackets, no
   patterns or hashes, and key is exactly `algorithm SP canonical-base64`, one key, with
-  the inner algorithm equal. Compare endpoint, port, algorithm and key bytes. Coalesce
+  the inner algorithm equal and nothing after the key. Known are Ed25519, RSA and ECDSA
+  over P-256, P-384 and P-521. Another algorithm counts as newer content, and is not
+  sent. Compare endpoint, port, algorithm and key bytes. Coalesce
   identical claims. New or differing keys including another algorithm require local
   fingerprint verification before trust. Never replace or delete a local pin remotely.
   Stop an actual host-key mismatch even if another computer accepted it.
@@ -207,11 +221,15 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
 3. Validate every resulting graph after each atomic batch, snapshot, local merge and
    resolution. Check existence, type and same vault for group parents, host groups,
    inherited identities, keys, proxies, jump hosts, forwards' hosts and startup
-   snippets. Reject group and effective jump cycles including indirect self jumps.
+   snippets. Reject group cycles. Jump lists may repeat a host, since one inherited from
+   a group often names the bastion itself. The app passes each host once.
    For a broken overlay keep its edits in conflicts and use the last valid graph.
 4. Rebase unsent changes only on unchanged bases. Coalesce identical outcomes.
    Otherwise preserve both versions, including delete versus edit. Let the user
    choose, edit or save a copy. Recheck against the latest base before submission.
+   A record in an open conflict still exists for all others. A deletion of a record that
+   something here uses, such as a proxy or an identity, is a conflict too. Groups and the
+   forwards of a host are cleaned up instead.
    Never discard newer local work when clearing an earlier submission. Commit
    accepted state, pin, conflicts and outbox together. For bad signatures, hashes,
    links, actions or rollback, stop at the last good pin and keep evidence and edits.
@@ -232,7 +250,10 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
      removing their authors, after a warning that those edits will be lost.
    - An unknown field or version pauses first. If the newest app still cannot read it,
      offer the same repair after an explicit warning that newer data will be dropped.
-5. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
+5. Actions 2, 3 and 5 go out before pending edits, so that nobody who leaves can read them
+   and nothing that cannot be sent delays them. Remember the wish to remove a device or to
+   turn secrets off before asking the server, and send no edits until it is done, also after
+   a failure or restart. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
    after verifying the signed ID in history. On 409 pull, check inclusion, reconcile
    and rebuild with new randomness. Treat proposed envelopes as disclosed even if
    the response was lost. Never reuse proposal keys or silently repeat an admission.
@@ -241,10 +262,12 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    overlays. All epoch changes atomically install M and Z at the exact cut, invalidate
    sessions and retire earlier blobs. Keep every M and T indexed for proofs and retry.
    No device acknowledgments. Offline clients verify the signed path and resume from
-   the latest snapshot. At a fully known cut require byte-identical rows. For action 5
+   the latest snapshot. Every row that was known before keeps its kind and
+   never goes back in revision. At a fully known cut require byte-identical rows. For action 5
    from 1 to 0 instead require exactly the null fields and one revision step on affected
    rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
-   the last valid state. If a valid snapshot differs, pause and show
+   the last valid state. Across unknown cuts the flag must match the number of actions 5
+   on the signed path, unless there was a recovery. If a valid snapshot differs, pause and show
    the difference. The user either accepts it, with the lost edits kept as conflicts, or
    removes its signer with action 2 from the last valid state. This also resolves two honest
    devices that saw different content. Across pruned data clients trust the authorized
@@ -337,7 +360,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
      and the client itself refuses anything below 1.3. Allow plain HTTP
      only on its loopback or private socket hop. Trust only configured proxy headers.
   2. Serve supplied certificate chain and key with rustls. In both modes verify
-     hostname and chain against WebPKI roots or an explicit private CA.
+     hostname and chain like the system does, including authorities that the user or a
+     company added there. Such an authority could see the metadata, never the content.
   3. Without a domain (default), generate a self-signed P-256 certificate for the
      advertised DNS/IP SAN. Pin H(leaf DER SubjectPublicKeyInfo) from the setup code.
      The key persists in the data directory (owner-only) and in backups. The client

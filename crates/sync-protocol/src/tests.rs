@@ -121,3 +121,4 @@ fn vectors() -> Result<()> {
 }
 
 mod negative;
+mod records;
