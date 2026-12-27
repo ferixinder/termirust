@@ -1,7 +1,7 @@
 //! Syncing through the settings, against the real relay over loopback.
 
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,6 +15,7 @@ use crate::sync::{Connect, Pairing, sync};
 struct Service {
     address: SocketAddr,
     path: std::path::PathBuf,
+    is_away: Arc<AtomicBool>,
     _runtime: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
@@ -44,6 +45,7 @@ impl Service {
         Self {
             address,
             path,
+            is_away: Arc::default(),
             _runtime: runtime,
             _dir: dir,
         }
@@ -56,12 +58,17 @@ impl Service {
     }
 
     fn connect(&self) -> Connect {
-        let address = self.address;
-        Arc::new(move || Box::new(Wire(address)))
+        let wire = self.wire();
+        Arc::new(move || Box::new(wire.clone()))
+    }
+
+    fn wire(&self) -> Wire {
+        Wire(self.address, self.is_away.clone())
     }
 }
 
-struct Wire(SocketAddr);
+#[derive(Clone)]
+struct Wire(SocketAddr, Arc<AtomicBool>);
 
 impl Transport for Wire {
     fn connect(&mut self, _: &Endpoint) -> termirust_sync_client::Result<()> {
@@ -69,6 +76,9 @@ impl Transport for Wire {
     }
 
     fn send(&mut self, ask: Ask<'_>) -> termirust_sync_client::Result<Answer> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(Error::Offline("away".into()));
+        }
         let method = if ask.post { "POST" } else { "GET" };
         let mut head = format!("{method} {} HTTP/1.1\r\nHost: sync.example\r\n", ask.path);
         if ask.post {
@@ -102,7 +112,7 @@ struct Agrees(std::sync::mpsc::Sender<String>);
 impl Compare for Agrees {
     fn show_invitation(&mut self, _: &str) {}
 
-    fn matches(&mut self, digits: &str) -> bool {
+    fn matches(&mut self, digits: &str, _: Duration) -> bool {
         self.0.send(digits.to_owned()).expect("told");
         true
     }
@@ -199,7 +209,7 @@ fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContex
     let other = vault(&dir);
     let (tell, told) = std::sync::mpsc::channel();
     let joining = std::thread::spawn({
-        let (other, mut wire) = (other.clone(), Wire(service.address));
+        let (other, mut wire) = (other.clone(), service.wire());
         let code = code.expect("a code");
         move || join(&other, &mut wire, &code, &mut Agrees(tell))
     });
@@ -220,7 +230,7 @@ fn a_second_computer_is_added_and_removed_in_the_settings(cx: &mut TestAppContex
     window.wait("second computer", cx, |cx| devices(cx) == 2);
 
     // What the other one writes shows up here without a click on anything but "now".
-    let mut engine = Engine::new(other.clone(), Wire(service.address), "laptop");
+    let mut engine = Engine::new(other.clone(), service.wire(), "laptop");
     engine.sync().expect("synced");
     let second = labeled("second");
     other.write(|w| w.put(&second)).expect("written");
@@ -287,9 +297,15 @@ fn the_recovery_code_restores_in_the_settings(cx: &mut TestAppContext) {
     window.wait_for("sync-restore", cx);
     cx.read(|cx| {
         let found = sync(cx).read(cx).found.expect("found");
-        assert_eq!((found.records, found.is_complete), (Some(1), true));
+        assert_eq!((found.records, found.fault), (Some(1), None));
         assert!(data(cx).hosts.is_empty());
     });
+    // Without the server the user can try again.
+    service.is_away.store(true, Ordering::Relaxed);
+    window.click("sync-restore", cx);
+    window.wait_for("sync-error", cx);
+    assert!(cx.read(|cx| data(cx).hosts.is_empty()));
+    service.is_away.store(false, Ordering::Relaxed);
     window.click("sync-restore", cx);
     window.wait("host", cx, |cx| cx.read(|cx| data(cx).hosts.len()) == 1);
     window.wait("status", cx, |cx| {

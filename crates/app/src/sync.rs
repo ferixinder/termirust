@@ -1,9 +1,10 @@
 //! Keeps the vault in sync in the background. A thread waits for the network, and this
 //! entity shows what it does. Without an account there is no thread and no traffic.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
@@ -11,8 +12,8 @@ use gpui::*;
 use jiff::Timestamp;
 use termirust_i18n::Msg;
 use termirust_sync_client::{
-    Choice, Compare, Engine, Error, Id, News, Problem, Recovery, Report, Result, Status, Transport,
-    join,
+    Choice, Compare, Engine, Error, Fault, Id, News, Problem, Recovery, Report, Result, Status,
+    Transport, join,
 };
 use termirust_vault::Vault;
 
@@ -31,7 +32,10 @@ const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 40
 const LONGEST_RETRY: Duration = Duration::from_secs(300);
 
 pub enum Command {
+    /// The user wants it now.
     Sync,
+    /// Something changed here. Goes out as soon as the server may be asked again.
+    Changed,
     Secrets(bool),
     Remove(Vec<Id>),
     /// Goes on without content that cannot be used.
@@ -45,6 +49,8 @@ pub enum Command {
     Recover(String),
     /// Goes through with it. Whether secrets are synced only matters without any content.
     Restore(bool),
+    /// Drops what the recovery code has opened.
+    Forget,
 }
 
 /// Two computers on the way to know each other.
@@ -59,23 +65,26 @@ pub enum Pairing {
 
 #[derive(Clone, Copy)]
 pub struct Found {
+    /// `None` when there is content, but nothing of it can be read.
     pub records: Option<usize>,
-    pub is_complete: bool,
+    pub fault: Option<Fault>,
 }
 
 enum Event {
     Pairing(Pairing),
-    Found(Found),
+    Found(Option<Found>),
     Finished {
         result: Result<Report>,
         status: Result<Option<Status>>,
+        /// Whether the vault may have other content now, also when the rest failed.
+        changed: bool,
         is_command: bool,
     },
 }
 
 struct Worker {
-    commands: Sender<Command>,
-    answers: Sender<bool>,
+    commands: Sender<(u64, Command)>,
+    answers: Sender<(u64, bool)>,
     _events: Task<()>,
 }
 
@@ -86,6 +95,12 @@ pub struct Sync {
     pub busy: bool,
     pub synced: Option<Timestamp>,
     pub error: Option<Error>,
+    /// Whether the error is about something the user did. A later round does not clear it.
+    is_answer: bool,
+    /// Counts commands, so that an answer only counts for the one it was meant for.
+    count: u64,
+    /// The content of the store that the last round knew about.
+    revision: u64,
     pub problem: Option<Problem>,
     pub too_large: usize,
     pub pairing: Option<Pairing>,
@@ -107,6 +122,9 @@ pub fn init(connect: Connect, cx: &mut App) {
         busy: false,
         synced: None,
         error: None,
+        is_answer: false,
+        count: 0,
+        revision: 0,
         problem: None,
         too_large: 0,
         pairing: None,
@@ -156,9 +174,11 @@ pub fn error_text(err: &Error, cx: &App) -> SharedString {
 
 impl Sync {
     fn on_store(&mut self, cx: &mut Context<Self>) {
-        let is_open = store(cx).read(cx).is_open();
+        let store = store(cx).read(cx);
+        let is_open = store.is_open();
+        let is_new = std::mem::replace(&mut self.revision, store.revision) != store.revision;
         if is_open == self.was_open {
-            if self.status.is_some() {
+            if self.status.is_some() && is_new {
                 self.sync_soon(cx);
             }
             return;
@@ -207,10 +227,17 @@ impl Sync {
         .detach();
     }
 
+    /// After an account was set up on this computer.
+    pub fn set_up(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.send(Command::Sync, cx);
+        self.refresh(cx);
+    }
+
     fn sync_soon(&mut self, cx: &mut Context<Self>) {
         self.settle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |this, cx| this.send(Command::Sync, cx));
+            let _ = this.update(cx, |this, cx| this.send(Command::Changed, cx));
         }));
     }
 
@@ -221,16 +248,19 @@ impl Sync {
         if self.worker.is_none() {
             self.worker = Some(Self::start(vault.clone(), self.connect.clone(), cx));
         }
-        if !matches!(command, Command::Sync) {
+        if !matches!(command, Command::Changed | Command::Forget) {
             self.error = None;
+        }
+        if is_command(&command) {
             self.busy = true;
+            self.count += 1;
         }
         self.pairing = matches!(command, Command::Invite | Command::Join(_))
             .then_some(Pairing::Waiting)
             .or(self.pairing.take());
         if let Some(worker) = &self.worker {
             // Fails only when the thread ended because the vault was locked.
-            let _ = worker.commands.send(command);
+            let _ = worker.commands.send((self.count, command));
         }
         cx.notify();
     }
@@ -243,8 +273,9 @@ impl Sync {
             let user = User {
                 events: events.clone(),
                 answers: given,
+                count: 0,
             };
-            work(&vault, &connect, &wanted, &events, user);
+            work(&vault, &connect, wanted, &events, user);
         });
         Worker {
             commands,
@@ -265,10 +296,11 @@ impl Sync {
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Pairing(pairing) => self.pairing = Some(pairing),
-            Event::Found(found) => self.found = Some(found),
+            Event::Found(found) => self.found = found,
             Event::Finished {
                 result,
                 status,
+                changed,
                 is_command,
             } => {
                 if is_command {
@@ -284,19 +316,24 @@ impl Sync {
                     }
                     Err(err) => self.error = Some(err),
                 }
+                if changed {
+                    self.reload(cx);
+                }
                 match result {
                     Ok(report) => {
                         self.synced = self.status.as_ref().map(|_| Timestamp::now());
-                        self.error = None;
+                        if is_command || !self.is_answer {
+                            self.error = None;
+                        }
                         self.problem = report.problem;
                         self.too_large = report.too_large.len();
-                        if report.changed {
-                            self.reload(cx);
-                        }
                     }
                     // Without an account there is nothing to say about a round of its own.
                     Err(Error::Off) if !is_command => (),
-                    Err(err) => self.error = Some(err),
+                    Err(err) => {
+                        self.error = Some(err);
+                        self.is_answer = is_command;
+                    }
                 }
             }
         }
@@ -319,7 +356,7 @@ impl Sync {
     /// Whether the digits are the same, or `false` to stop connecting two computers.
     pub fn answer(&mut self, matches: bool, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
-            let _ = worker.answers.send(matches);
+            let _ = worker.answers.send((self.count, matches));
         }
         self.pairing = Some(Pairing::Waiting);
         cx.notify();
@@ -358,9 +395,16 @@ impl Sync {
     }
 
     pub fn forget_found(&mut self, cx: &mut Context<Self>) {
-        self.found = None;
+        if self.found.take().is_some() {
+            self.send(Command::Forget, cx);
+        }
         cx.notify();
     }
+}
+
+/// Whether the user waits for it to finish.
+fn is_command(command: &Command) -> bool {
+    !matches!(command, Command::Sync | Command::Changed | Command::Forget)
 }
 
 /// Tells about devices that came or went, wherever the user is.
@@ -385,10 +429,27 @@ pub fn news_text(news: &News, cx: &App) -> SharedString {
 /// Passes on what the user sees and decides while two computers are connected.
 struct User {
     events: async_channel::Sender<Event>,
-    answers: Receiver<bool>,
+    answers: Receiver<(u64, bool)>,
+    /// Which command the user is asked about.
+    count: u64,
 }
 
 impl User {
+    /// `None` when there is no answer in this time.
+    fn answer(&self, wait: Duration) -> Option<bool> {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.answers.recv_timeout(left) {
+                Ok((count, matches)) if count == self.count => return Some(matches),
+                // A click that was meant for something before.
+                Ok(_) => (),
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => return Some(false),
+            }
+        }
+    }
+
     fn show(&self, pairing: Pairing) {
         // Nobody is there any more when the app is closing.
         let _ = self.events.send_blocking(Event::Pairing(pairing));
@@ -400,82 +461,147 @@ impl Compare for User {
         self.show(Pairing::Code(code.to_owned()));
     }
 
-    fn matches(&mut self, digits: &str) -> bool {
+    fn matches(&mut self, digits: &str, left: Duration) -> bool {
         self.show(Pairing::Digits(digits.to_owned()));
-        self.answers.recv().unwrap_or(false)
+        self.answer(left).unwrap_or(false)
     }
 
     fn wait(&mut self) -> bool {
         // An answer that nobody asked for means that the user gave up.
-        let answer = self.answers.recv_timeout(ASK_AGAIN);
-        answer == Err(RecvTimeoutError::Timeout)
+        self.answer(ASK_AGAIN).is_none()
+    }
+}
+
+/// What to do next and when.
+struct Queue {
+    commands: Receiver<(u64, Command)>,
+    waiting: VecDeque<(u64, Command)>,
+    /// The next round without a reason.
+    next: Instant,
+    /// Changes wait until then, for example because the server asked for it.
+    earliest: Instant,
+}
+
+impl Queue {
+    /// `None` when nobody is interested any more.
+    fn take(&mut self) -> Option<(u64, Command)> {
+        loop {
+            self.waiting.extend(self.commands.try_iter());
+            let is_sync = |command: &Command| matches!(command, Command::Sync | Command::Changed);
+            if self.waiting.iter().any(|(_, command)| !is_sync(command)) {
+                // Every command ends with a round.
+                self.waiting.retain(|(_, command)| !is_sync(command));
+                return self.waiting.pop_front();
+            }
+            if self
+                .waiting
+                .iter()
+                .any(|(_, command)| matches!(command, Command::Sync))
+            {
+                self.waiting.clear();
+                return Some((0, Command::Sync));
+            }
+            if !self.waiting.is_empty() {
+                self.waiting.clear();
+                self.next = self.next.min(self.earliest);
+            }
+            let left = self.next.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Some((0, Command::Changed));
+            }
+            match self.commands.recv_timeout(left) {
+                Ok(command) => self.waiting.push_back(command),
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 }
 
 fn work(
     vault: &Vault,
     connect: &Connect,
-    commands: &Receiver<Command>,
+    commands: Receiver<(u64, Command)>,
     events: &async_channel::Sender<Event>,
     mut user: User,
 ) {
     let computer = gethostname::gethostname().to_string_lossy().into_owned();
     let mut engine = Engine::new(vault.clone(), connect(), &computer);
     let mut recovery = None;
-    let mut wait = INTERVAL;
     let mut retry = Duration::from_secs(1);
-    loop {
-        let (command, is_command) = match commands.recv_timeout(wait) {
-            Ok(command) => {
-                let is_command = !matches!(command, Command::Sync);
-                (command, is_command)
-            }
-            Err(RecvTimeoutError::Timeout) => (Command::Sync, false),
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        // Clicks from before belong to something else.
-        while user.answers.try_recv().is_ok() {}
+    let mut queue = Queue {
+        commands,
+        waiting: VecDeque::new(),
+        next: Instant::now() + INTERVAL,
+        earliest: Instant::now(),
+    };
+    while let Some((count, command)) = queue.take() {
+        user.count = count;
+        let is_command = is_command(&command);
+        // Whether the vault looks different, not only through what a round brought.
+        let mut is_other = false;
         let result = match command {
-            Command::Sync => engine.sync(),
+            Command::Sync | Command::Changed => engine.sync(),
             Command::Secrets(secrets) => engine.sync_secrets(secrets),
             Command::Remove(ids) => engine.remove(ids),
             Command::Repair => engine.repair(),
             Command::Accept => engine.accept(),
             Command::Endpoint(code) => engine.change_endpoint(&code).and_then(|()| engine.sync()),
             Command::Invite => engine.invite(&mut user).and_then(|()| engine.sync()),
-            Command::Join(code) => join(vault, &mut connect(), &code, &mut user)
-                .and_then(|()| engine.sync())
-                .map(all_new),
+            Command::Join(code) => join(vault, &mut connect(), &code, &mut user).and_then(|()| {
+                is_other = true;
+                engine.sync()
+            }),
             Command::Recover(code) => Recovery::open(vault, &mut connect(), &code).map(|opened| {
-                let _ = events.send_blocking(Event::Found(Found {
+                let _ = events.send_blocking(Event::Found(Some(Found {
                     records: opened.records(),
-                    is_complete: opened.is_complete(),
-                }));
+                    fault: opened.fault(),
+                })));
                 recovery = Some(opened);
                 Report::default()
             }),
-            Command::Restore(secrets) => recovery
-                .take()
-                .ok_or(Error::Expired)
-                .and_then(|opened| opened.finish(vault, &mut connect(), secrets))
-                .and_then(|()| engine.sync())
-                .map(all_new),
-        };
-        wait = match &result {
-            Ok(_) => {
-                retry = Duration::from_secs(1);
-                INTERVAL + jitter(Duration::from_secs(20))
+            Command::Restore(secrets) => {
+                let opened = recovery.as_ref().ok_or(Error::Expired);
+                let result = opened
+                    .and_then(|opened: &Recovery| opened.finish(vault, &mut connect(), secrets));
+                // Without an answer from the server the user can try again.
+                if !matches!(result, Err(Error::Offline(_) | Error::Busy { .. })) {
+                    recovery = None;
+                    let _ = events.send_blocking(Event::Found(None));
+                }
+                result.and_then(|()| {
+                    is_other = true;
+                    engine.sync()
+                })
             }
+            Command::Forget => {
+                recovery = None;
+                continue;
+            }
+        };
+        let now = Instant::now();
+        let wait = match &result {
             Err(Error::Busy { wait }) => Duration::from_secs(u64::from(*wait)),
             Err(Error::Offline(_)) => {
                 retry = (retry * 2).min(LONGEST_RETRY);
                 retry / 2 + jitter(retry / 2)
             }
-            Err(_) => LONGEST_RETRY,
+            // What a command could not do says nothing about the next round.
+            Err(_) if !is_command => LONGEST_RETRY,
+            _ => {
+                retry = Duration::from_secs(1);
+                Duration::ZERO
+            }
+        };
+        queue.earliest = now + wait;
+        queue.next = match result {
+            Ok(_) => now + INTERVAL + jitter(Duration::from_secs(20)),
+            Err(_) => queue.earliest,
         };
         let finished = Event::Finished {
             result,
             status: Status::read(vault),
+            changed: engine.take_changed() || is_other,
             is_command,
         };
         if events.send_blocking(finished).is_err() {
@@ -484,17 +610,74 @@ fn work(
     }
 }
 
-/// The whole vault may look different, not only what came with the last round.
-fn all_new(report: Report) -> Report {
-    Report {
-        changed: true,
-        ..report
-    }
-}
-
 /// So that several devices do not always ask at the same moment.
 fn jitter(most: Duration) -> Duration {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let part = now.map_or(0, |now| now.subsec_micros() % 1000);
     most * part / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    // Not everything: gpui has a `test` of its own.
+    use super::{
+        Command, Compare as _, Duration, INTERVAL, Instant, Queue, Sender, User, VecDeque, channel,
+    };
+
+    fn queue() -> (Sender<(u64, Command)>, Queue) {
+        let (sender, commands) = channel();
+        let queue = Queue {
+            commands,
+            waiting: VecDeque::new(),
+            next: Instant::now() + INTERVAL,
+            earliest: Instant::now(),
+        };
+        (sender, queue)
+    }
+
+    #[test]
+    fn many_changes_make_one_round_and_wait_for_the_server() {
+        let (sender, mut queue) = queue();
+        queue.earliest = Instant::now() + Duration::from_millis(100);
+        for _ in 0..50 {
+            sender.send((1, Command::Changed)).expect("sent");
+        }
+        assert!(matches!(queue.take(), Some((_, Command::Changed))));
+        assert!(Instant::now() >= queue.earliest);
+        queue.next = Instant::now() + INTERVAL;
+        assert!(queue.waiting.is_empty() && queue.commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn what_the_user_wants_comes_first() {
+        let (sender, mut queue) = queue();
+        queue.earliest = Instant::now() + INTERVAL;
+        for command in [Command::Changed, Command::Sync, Command::Invite] {
+            sender.send((1, command)).expect("sent");
+        }
+        assert!(matches!(queue.take(), Some((1, Command::Invite))));
+        sender.send((1, Command::Changed)).expect("sent");
+        sender.send((1, Command::Sync)).expect("sent");
+        assert!(matches!(queue.take(), Some((_, Command::Sync))));
+        drop(sender);
+        assert!(queue.take().is_none());
+    }
+
+    #[test]
+    fn answers_only_count_for_their_own_question() {
+        let (sender, answers) = channel();
+        let (events, _shown) = async_channel::unbounded();
+        let mut user = User {
+            events,
+            answers,
+            count: 2,
+        };
+        sender.send((1, false)).expect("sent");
+        assert!(user.wait());
+        sender.send((1, false)).expect("sent");
+        sender.send((2, true)).expect("sent");
+        assert!(user.matches("123456", Duration::from_secs(5)));
+        // Nobody answers in time.
+        assert!(!user.matches("123456", Duration::from_millis(10)));
+    }
 }

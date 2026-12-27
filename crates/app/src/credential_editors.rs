@@ -19,6 +19,7 @@ use crate::store::data;
 pub struct IdentityEditor {
     identity: Identity,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     username: Entity<InputState>,
@@ -26,7 +27,7 @@ pub struct IdentityEditor {
     key: Entity<Choices<Option<KeyId>>>,
 }
 
-editor!(IdentityEditor);
+editor!(IdentityEditor, seen);
 
 impl IdentityEditor {
     pub fn new(identity: Option<Identity>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -48,7 +49,9 @@ impl IdentityEditor {
         if is_new {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
+        let seen = (!is_new).then(|| data(cx).print(Item::Identity(identity.id)));
         Self {
+            seen,
             label,
             username: text(&identity.username, window, cx),
             password: password(secret, window, cx),
@@ -79,7 +82,7 @@ impl IdentityEditor {
         self.is_new = false;
         let identity = self.identity.clone();
         let event = EditorEvent::Saved(Item::Identity(identity.id));
-        commit(cx, event, move |w| w.put(&identity));
+        commit(self, cx, event, move |w| w.put(&identity));
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
@@ -87,7 +90,9 @@ impl IdentityEditor {
             return reject(self, Msg::ErrorIdentityInUse, cx);
         }
         let id = self.identity.id.uuid();
-        commit(cx, EditorEvent::Closed, move |w| w.delete::<Identity>(id));
+        commit(self, cx, EditorEvent::Closed, move |w| {
+            w.delete::<Identity>(id)
+        });
     }
 }
 
@@ -118,6 +123,7 @@ impl Render for IdentityEditor {
 pub struct KeyEditor {
     key: SshKey,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     private: Entity<TextareaState>,
@@ -127,7 +133,7 @@ pub struct KeyEditor {
     revealed: bool,
 }
 
-editor!(KeyEditor);
+editor!(KeyEditor, seen);
 
 /// Far above any real key file.
 const MAX_KEY_FILE: u64 = 1024 * 1024;
@@ -148,7 +154,9 @@ impl KeyEditor {
         if is_new {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
+        let seen = (!is_new).then(|| data(cx).print(Item::Key(key.id)));
         Self {
+            seen,
             label,
             private: area("", window, cx),
             passphrase: password(passphrase, window, cx),
@@ -243,7 +251,7 @@ impl KeyEditor {
         self.is_new = false;
         self.revealed = false;
         let key = self.key.clone();
-        commit(cx, EditorEvent::Saved(Item::Key(key.id)), move |w| {
+        commit(self, cx, EditorEvent::Saved(Item::Key(key.id)), move |w| {
             w.put(&key)
         });
     }
@@ -253,7 +261,7 @@ impl KeyEditor {
         if data(cx).identities.iter().any(|i| i.key == Some(id)) {
             return reject(self, Msg::ErrorKeyInUse, cx);
         }
-        commit(cx, EditorEvent::Closed, move |w| {
+        commit(self, cx, EditorEvent::Closed, move |w| {
             w.delete::<SshKey>(id.uuid())
         });
     }
@@ -303,13 +311,14 @@ impl Render for KeyEditor {
 pub struct SnippetEditor {
     snippet: Snippet,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     package: Entity<InputState>,
     script: Entity<TextareaState>,
 }
 
-editor!(SnippetEditor);
+editor!(SnippetEditor, seen);
 
 impl SnippetEditor {
     pub fn new(snippet: Option<Snippet>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -324,7 +333,9 @@ impl SnippetEditor {
         if is_new {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
+        let seen = (!is_new).then(|| data(cx).print(Item::Snippet(snippet.id)));
         Self {
+            seen,
             label,
             package: text(&snippet.package, window, cx),
             script: area(&snippet.script, window, cx),
@@ -348,12 +359,14 @@ impl SnippetEditor {
         self.is_new = false;
         let snippet = self.snippet.clone();
         let event = EditorEvent::Saved(Item::Snippet(snippet.id));
-        commit(cx, event, move |w| w.put(&snippet));
+        commit(self, cx, event, move |w| w.put(&snippet));
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
         let id = self.snippet.id.uuid();
-        commit(cx, EditorEvent::Closed, move |w| w.delete::<Snippet>(id));
+        commit(self, cx, EditorEvent::Closed, move |w| {
+            w.delete::<Snippet>(id)
+        });
     }
 }
 
@@ -401,7 +414,9 @@ impl KnownHostView {
 
     fn delete(&mut self, cx: &mut Context<Self>) {
         let id = self.known.id.uuid();
-        commit(cx, EditorEvent::Closed, move |w| w.delete::<KnownHost>(id));
+        commit(self, cx, EditorEvent::Closed, move |w| {
+            w.delete::<KnownHost>(id)
+        });
     }
 }
 

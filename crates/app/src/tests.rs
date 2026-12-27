@@ -212,6 +212,31 @@ fn new_hosts_are_saved_and_listed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_open_form_does_not_undo_a_change_from_elsewhere(cx: &mut TestAppContext) {
+    let window = open(cx);
+    window.click("start-host", cx);
+    window.input("db.example.org", cx);
+    window.click("save", cx);
+    window.input("2", cx);
+    window.click("save", cx);
+    let address = |cx: &mut TestAppContext| cx.read(|cx| data(cx).hosts[0].address.clone());
+    assert_eq!(address(cx), "db.example.org2");
+
+    let mut host = cx.read(|cx| data(cx).hosts[0].clone());
+    host.address = "new.example.org".into();
+    change(cx, move |w| w.put(&host));
+    window.input("3", cx);
+    window.click("save", cx);
+    assert_eq!(address(cx), "new.example.org");
+    // Now the user knows.
+    window.click("save", cx);
+    assert_eq!(address(cx), "db.example.org23");
+    window.input("4", cx);
+    window.click("save", cx);
+    assert_eq!(address(cx), "db.example.org234");
+}
+
+#[gpui_kit::test]
 fn locking_hides_everything_until_the_password_is_entered(cx: &mut TestAppContext) {
     let window = open(cx);
     window.click("start-host", cx);

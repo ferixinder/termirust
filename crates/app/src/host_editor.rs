@@ -43,6 +43,7 @@ struct Port {
 pub struct HostEditor {
     target: Target,
     is_new: bool,
+    seen: Option<u64>,
     error: Option<SharedString>,
     label: Entity<InputState>,
     address: Entity<InputState>,
@@ -80,6 +81,10 @@ impl EventEmitter<EditorEvent> for HostEditor {}
 impl Editor for HostEditor {
     fn set_error(&mut self, error: Option<SharedString>) {
         self.error = error;
+    }
+
+    fn seen(&mut self) -> Option<&mut Option<u64>> {
+        Some(&mut self.seen)
     }
 }
 
@@ -221,7 +226,12 @@ impl HostEditor {
         ];
         let bits = |bits: u8| (bits, bits.to_string());
 
+        let item = match &target {
+            Target::Host(host) => Item::Host(host.id),
+            Target::Group(group) => Item::Group(group.id),
+        };
         let mut editor = Self {
+            seen: (!is_new).then(|| data(cx).print(item)),
             protocol: options(kinds, &kind, window, cx),
             baud: text(&line.baud.to_string(), window, cx),
             data_bits: options([8, 7, 6, 5].map(bits), &line.data_bits, window, cx),
@@ -481,15 +491,20 @@ impl HostEditor {
                     settings,
                 };
                 *host = host_new.clone();
-                commit(cx, EditorEvent::Saved(Item::Host(host_new.id)), move |w| {
-                    if let Some(login) = login {
-                        w.put(&login)?;
-                    }
-                    if let Some(id) = unused {
-                        w.delete::<Identity>(id.uuid())?;
-                    }
-                    w.put(&host_new)
-                });
+                commit(
+                    self,
+                    cx,
+                    EditorEvent::Saved(Item::Host(host_new.id)),
+                    move |w| {
+                        if let Some(login) = login {
+                            w.put(&login)?;
+                        }
+                        if let Some(id) = unused {
+                            w.delete::<Identity>(id.uuid())?;
+                        }
+                        w.put(&host_new)
+                    },
+                );
             }
             Target::Group(group_old) => {
                 if label.is_empty() {
@@ -503,6 +518,7 @@ impl HostEditor {
                 };
                 *group_old = group_new.clone();
                 commit(
+                    self,
                     cx,
                     EditorEvent::Saved(Item::Group(group_new.id)),
                     move |w| {
@@ -532,7 +548,7 @@ impl HostEditor {
                     .filter(|f| f.host == id)
                     .map(|f| f.id)
                     .collect();
-                commit(cx, EditorEvent::Closed, move |w| {
+                commit(self, cx, EditorEvent::Closed, move |w| {
                     if let Some(own) = own {
                         w.delete::<Identity>(own.uuid())?;
                     }
@@ -549,7 +565,7 @@ impl HostEditor {
                 hosts.retain(|h| h.group == Some(id));
                 let mut groups: Vec<_> = all.groups.clone();
                 groups.retain(|g| g.parent == Some(id));
-                commit(cx, EditorEvent::Closed, move |w| {
+                commit(self, cx, EditorEvent::Closed, move |w| {
                     for mut host in hosts {
                         host.group = parent;
                         w.put(&host)?;

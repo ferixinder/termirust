@@ -10,7 +10,7 @@ use termirust_vault::{
 };
 
 use crate::i18n::{i18n, t};
-use crate::store::store;
+use crate::store::{Data, store};
 
 /// Something that can be selected in the side panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +41,12 @@ pub enum EditorEvent {
 
 pub trait Editor: Render + EventEmitter<EditorEvent> {
     fn set_error(&mut self, error: Option<SharedString>);
+
+    /// [`Data::print`] of what the form was filled with. `None` for new entries, and once
+    /// the user knows that saving replaces something else.
+    fn seen(&mut self) -> Option<&mut Option<u64>> {
+        None
+    }
 }
 
 pub fn vault_error(err: &Error, cx: &App) -> SharedString {
@@ -61,17 +67,44 @@ pub fn vault_error(err: &Error, cx: &App) -> SharedString {
 }
 
 /// Stores changes made in an editor and reports the result to the workspace.
+///
+/// An entry can have changed since it was opened, for example through syncing. Saving the
+/// form would then silently undo that, so the user is told first.
 pub fn commit<E: Editor>(
+    editor: &mut E,
     cx: &mut Context<E>,
     event: EditorEvent,
     change: impl FnOnce(&Writer<'_>) -> Result<()> + Send + 'static,
 ) {
+    let saved = match event {
+        EditorEvent::Saved(item) => Some(item),
+        _ => None,
+    };
+    let seen = editor.seen().and_then(|seen| *seen);
+    let change = move |w: &Writer<'_>| {
+        let print = || Data::editable(w).map(|data| saved.map(|item| data.print(item)));
+        if saved.is_some() && seen.is_some() && print()? != seen {
+            return Ok(None);
+        }
+        change(w)?;
+        Ok(Some(print()?))
+    };
     let stored = store(cx).update(cx, |store, cx| store.change(cx, change));
     cx.spawn(async move |this, cx| {
         let result = stored.await;
         let _ = this.update(cx, |this, cx| {
             match result {
-                Ok(()) => cx.emit(event),
+                Ok(print) => {
+                    let is_stored = print.is_some();
+                    if let Some(seen) = this.seen() {
+                        *seen = print.flatten();
+                    }
+                    if is_stored {
+                        cx.emit(event);
+                    } else {
+                        this.set_error(Some(t(Msg::ErrorChanged, cx)));
+                    }
+                }
                 Err(err) => this.set_error(Some(vault_error(&err, cx))),
             }
             cx.notify();
@@ -90,7 +123,12 @@ pub fn save_button<E: Editor>(cx: &Context<E>, save: fn(&mut E, &mut Context<E>)
     Button::new("save")
         .primary()
         .label(t(Msg::Save, cx))
-        .on_click(cx.listener(move |this, _, _, cx| save(this, cx)))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            // The second half of a double click must not confirm what the first one asks.
+            if event.click_count() < 2 {
+                save(this, cx);
+            }
+        }))
         .into_any_element()
 }
 
@@ -124,13 +162,17 @@ pub fn delete_button<E: Editor>(
 }
 
 macro_rules! editor {
-    ($name:ident) => {
+    ($name:ident $(, $seen:ident)?) => {
         impl EventEmitter<EditorEvent> for $name {}
 
         impl Editor for $name {
             fn set_error(&mut self, error: Option<SharedString>) {
                 self.error = error;
             }
+
+            $(fn seen(&mut self) -> Option<&mut Option<u64>> {
+                Some(&mut self.$seen)
+            })?
         }
     };
 }

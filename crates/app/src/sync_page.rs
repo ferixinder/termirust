@@ -11,7 +11,7 @@ use gpui::*;
 use termirust_i18n::Msg;
 use termirust_sync_client::{Choice, Conflict, Device, Draft, Fault, Kind, Problem, Value};
 
-use crate::form::{field, input, password, password_input, section, value};
+use crate::form::{field, input, password, password_input, section, text, value};
 use crate::i18n::{i18n, t};
 use crate::recording::local_time;
 use crate::store::store;
@@ -50,7 +50,11 @@ impl SyncPage {
 
     fn begin(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        let code = password("", window, cx);
+        let code = match way {
+            // Nothing in these can open anything.
+            Way::Join | Way::Endpoint => text("", window, cx),
+            Way::Create | Way::Recover => password("", window, cx),
+        };
         code.update(cx, |code, cx| code.focus(window, cx));
         self.form = Some(Form {
             way,
@@ -117,7 +121,7 @@ impl SyncPage {
                 match result {
                     Ok((_, Ok(()))) => {
                         this.form = None;
-                        sync(cx).update(cx, |sync, cx| sync.refresh(cx));
+                        sync(cx).update(cx, |sync, cx| sync.set_up(cx));
                     }
                     Ok((draft, Err(err))) => {
                         if let Some(form) = &mut this.form {
@@ -194,7 +198,6 @@ impl SyncPage {
             Way::Endpoint => (Msg::SyncEndpointHint, Msg::SyncEndpointCode),
         };
         let code = match form.way {
-            // Nothing in these can open anything.
             Way::Join | Way::Endpoint => input(label, &form.code, cx),
             _ => password_input(label, &form.code, cx),
         };
@@ -233,31 +236,37 @@ impl SyncPage {
         h_flex().flex_wrap().gap_2().children(ways)
     }
 
-    fn render_found(&self, found: Found, cx: &Context<Self>) -> Div {
+    fn render_found(&self, found: Found, busy: bool, cx: &Context<Self>) -> Div {
         let text = match found.records {
             Some(count) => i18n(cx).text_with(Msg::SyncFound, "count", count).into(),
-            None => t(Msg::SyncFoundNothing, cx),
+            None => t(Msg::SyncFoundUnreadable, cx),
         };
+        let is_newer = found.fault == Some(Fault::Newer);
+        let lost = found.fault.map(|_| match (found.records, is_newer) {
+            (_, true) => Msg::SyncFoundNewer,
+            (Some(_), false) => Msg::SyncFoundPart,
+            (None, false) => Msg::SyncFoundReplaced,
+        });
         let restore = |id: &'static str, label: Msg, secrets: bool| {
             Button::new(id)
                 .primary()
                 .label(t(label, cx))
+                .disabled(busy)
                 .on_click(move |_, _, cx| send(Command::Restore(secrets), cx))
         };
-        let buttons = if found.records.is_some() {
-            vec![restore("sync-restore", Msg::SyncRestore, false)]
-        } else {
-            vec![
+        let buttons = match found.records {
+            Some(_) => vec![restore("sync-restore", Msg::SyncRestore, false)],
+            // An update can still read it.
+            None if is_newer => Vec::new(),
+            None => vec![
                 restore("sync-restore", Msg::SyncRestoreWithout, false),
                 restore("sync-restore-secrets", Msg::SyncRestoreWith, true).outline(),
-            ]
+            ],
         };
         v_flex()
             .gap_3()
             .child(div().text_sm().child(text))
-            .when(found.records.is_some() && !found.is_complete, |this| {
-                this.child(warning(t(Msg::SyncFoundPart, cx), cx))
-            })
+            .children(lost.map(|msg| warning(t(msg, cx), cx)))
             .child(warning(t(Msg::SyncFoundOld, cx), cx))
             .child(
                 h_flex().gap_2().children(buttons).child(
@@ -678,7 +687,7 @@ impl Render for SyncPage {
             } else if let Some(form) = &self.form {
                 self.render_form(form, cx)
             } else if let Some(found) = found {
-                self.render_found(found, cx)
+                self.render_found(found, busy, cx)
             } else if is_on {
                 self.render_on(state, cx)
             } else {
