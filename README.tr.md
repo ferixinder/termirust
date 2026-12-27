@@ -260,6 +260,8 @@ kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
 | Yan paneli göster / gizle | Ctrl+Shift+B | Cmd+B |
 | Ayarlar | Ctrl+, | Cmd+, |
 | Kopyala / yapıştır | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Seçimi kopyala veya yapıştır | Sağ tık | Sağ tık |
+| Terminal menüsü | Shift+sağ tık | Shift+sağ tık |
 | Otomatik tamamlama önerilerine odaklan | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Bir sayfa kaydır | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 

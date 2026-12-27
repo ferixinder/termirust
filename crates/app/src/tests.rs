@@ -9,8 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::test::{ClickOptions, TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Entity, Modifiers, MouseButton,
+    TestAppContext, WindowOptions, point, px,
+};
 use termirust_files::Policy;
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
@@ -394,6 +397,59 @@ fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
 }
 
+/// Right clicks into a terminal of a split, counted from the left.
+fn right_click_pane(window: &Window, index: usize, cx: &mut TestAppContext) {
+    window.act(cx, |window, cx| {
+        let place = window.find_all("terminal")[index].bounds().center();
+        window.pointer_down(place, MouseButton::Right, cx);
+        window.pointer_up(place, MouseButton::Right, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_right_click_uses_the_pane_below_the_pointer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    // Focus events need an active window.
+    window.act(cx, |window, _| window.activate_window());
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.input("a", cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(2, cx);
+    window.input("b", cx);
+    window.wait("both terminals", cx, |cx| !window.shows("connecting", cx));
+    let focused = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).focused_pane());
+    assert_eq!(focused(cx), Some(1));
+    let item = ClipboardItem::new_string("paste".into());
+    cx.update(|cx| cx.write_to_clipboard(item));
+    right_click_pane(&window, 0, cx);
+    window.wait("pasted text", cx, |_| server.typed() == "abpaste");
+    window.wait("focus", cx, |cx| {
+        window.act(cx, |_, _| ());
+        focused(cx) == Some(0)
+    });
+
+    // One that ended takes nothing, and does not pass it on either.
+    window.click("broadcast", cx);
+    window.input("crash", cx);
+    window.click("broadcast", cx);
+    window.press("enter", cx);
+    window.wait_for_shells(1, cx);
+    window.click("broadcast", cx);
+    let before = server.typed();
+    right_click_pane(&window, 0, cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(server.typed(), before);
+
+    // Enter still connects again.
+    window.press("enter", cx);
+    window.wait_for_shells(2, cx);
+}
+
 #[gpui_kit::test]
 fn sessions_are_recorded_only_when_wanted(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -705,6 +761,95 @@ fn confirmed_history_is_encrypted_ordered_and_clearable(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(data(cx).history.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_silent_server_shows_progress_until_something_is_typed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Off);
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    assert!(window.shows("connecting", cx));
+    window.input("a", cx);
+    window.wait("typed below the progress", cx, |_| server.typed() == "a");
+    assert!(!window.shows("connecting", cx));
+}
+
+#[gpui_kit::test]
+fn the_first_output_replaces_the_progress(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let snippet = Snippet {
+        id: SnippetId::new(),
+        label: "Example".into(),
+        package: String::new(),
+        script: "hello".into(),
+    };
+    let id = known_host(&server, cx, |settings| {
+        settings.startup_snippet = Some(snippet.id)
+    });
+    change(cx, move |w| w.put(&snippet));
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    // Only the startup script was sent, whose echo is the first output.
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+}
+
+#[gpui_kit::test]
+fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("hello", cx);
+    window.wait("echo", cx, |_| server.typed() == "hello");
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+    let clipboard = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|i| i.text());
+
+    let word = ClickOptions::new()
+        .with_offset(point(px(12.), px(14.)))
+        .with_count(2);
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", word, cx);
+        window.right_click("terminal", cx);
+    });
+    assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    assert_eq!(server.typed(), "hello");
+
+    // The selection is gone, so the next click pastes.
+    window.act(cx, |window, cx| window.right_click("terminal", cx));
+    window.wait("pasted text", cx, |_| server.typed() == "hellohello");
+
+    // Neither happens where the menu opens.
+    let menu = |shift| {
+        ClickOptions::new()
+            .with_button(MouseButton::Right)
+            .with_modifiers(Modifiers {
+                shift,
+                ..Modifiers::default()
+            })
+    };
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", menu(true), cx);
+    });
+    // Closing the menu this way does not paste either.
+    window.act(cx, |window, cx| {
+        let corner = window.find("terminal").bounds().origin + point(px(4.), px(4.));
+        window.pointer_down(corner, MouseButton::Right, cx);
+        window.pointer_up(corner, MouseButton::Right, cx);
+    });
+    cx.update(|cx| settings::update(cx, |s| s.right_click_menu = true));
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", menu(false), cx);
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(server.typed(), "hellohello");
 }
 
 #[gpui_kit::test]

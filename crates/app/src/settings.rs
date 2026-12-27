@@ -16,6 +16,9 @@ pub struct Settings {
     pub theme: ThemeChoice,
     #[serde(deserialize_with = "or_default")]
     pub disable_completion: bool,
+    /// Opens the menu with a right click. Otherwise it copies the selection or pastes.
+    #[serde(deserialize_with = "or_default")]
+    pub right_click_menu: bool,
     /// A language tag. `None` follows the system.
     #[serde(deserialize_with = "or_default")]
     pub language: Option<String>,

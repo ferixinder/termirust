@@ -1,0 +1,2 @@
+// GPUI shows the icon with the number 1 in windows and the taskbar.
+1 ICON "assets/termirust.ico"

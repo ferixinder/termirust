@@ -116,6 +116,26 @@ impl SettingsPage {
         .detach();
     }
 
+    fn render_right_click(&self, cx: &mut Context<Self>) -> Div {
+        let current = crate::settings::settings(cx).right_click_menu;
+        let choices = [
+            (false, Msg::RightClickCopyPaste),
+            (true, Msg::RightClickMenu),
+        ]
+        .map(|(menu, label)| {
+            Button::new(("right-click", usize::from(menu)))
+                .outline()
+                .label(t(label, cx))
+                .selected(current == menu)
+                .on_click(move |_, _, cx| {
+                    crate::settings::update(cx, |s| s.right_click_menu = menu);
+                    cx.refresh_windows();
+                })
+        });
+        section(Msg::RightClick, Some(Msg::RightClickHint), cx)
+            .child(h_flex().flex_wrap().gap_2().children(choices))
+    }
+
     fn render_completion(&self, cx: &mut Context<Self>) -> Div {
         let disabled = crate::settings::settings(cx).disable_completion;
         let toggles = [(false, Msg::On), (true, Msg::Off)].map(|(off, label)| {
@@ -259,6 +279,7 @@ impl Render for SettingsPage {
                 )
                 .into_any_element(),
         ];
+        content.push(self.render_right_click(cx).into_any_element());
         if matches!(store(cx).read(cx).state, State::Open(_)) {
             content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());

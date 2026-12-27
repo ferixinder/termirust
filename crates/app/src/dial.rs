@@ -1,6 +1,7 @@
 //! Connects to a saved host: shows the progress, asks what is missing and reports errors.
 //! Terminals, file views and port forwards all start with it.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use gpui::assets::IconName;
@@ -45,8 +46,9 @@ pub struct Dial {
     pub mosh: bool,
     name: SharedString,
     state: State,
+    step: Step,
     /// What is happening right now.
-    status: SharedString,
+    status: Option<SharedString>,
     /// What the server wants to say before the login.
     banner: SharedString,
     /// Hosts of the current attempt, in the order they are reached.
@@ -129,6 +131,71 @@ pub fn card(
         )
 }
 
+/// The steps to a usable terminal, in this order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Connect,
+    SignIn,
+    Open,
+}
+
+/// Shows how far a connection is. `status` says what is happening in the current step, and
+/// `last` is the final step: files and port forwards need no terminal.
+pub fn progress(
+    name: SharedString,
+    step: Step,
+    last: Step,
+    status: Option<SharedString>,
+    close: Button,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let steps = [
+        (Step::Connect, Msg::StepConnect),
+        (Step::SignIn, Msg::StepSignIn),
+        (Step::Open, Msg::StepOpen),
+    ]
+    .into_iter()
+    .filter(|(each, _)| *each <= last)
+    .map(|(each, label)| {
+        let mark = match each.cmp(&step) {
+            Ordering::Less => Icon::new(IconName::CircleCheck)
+                .small()
+                .text_color(theme.success)
+                .into_any_element(),
+            Ordering::Equal => Spinner::new().small().into_any_element(),
+            Ordering::Greater => div()
+                .size_2()
+                .rounded_full()
+                .bg(theme.muted_foreground.opacity(0.4))
+                .into_any_element(),
+        };
+        let status = status.clone().filter(|_| each == step);
+        h_flex()
+            .gap_3()
+            .text_sm()
+            .when(each != step, |row| row.text_color(theme.muted_foreground))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .size_4()
+                    .justify_center()
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .child(status.unwrap_or_else(|| t(label, cx))),
+            )
+    });
+    let steps = v_flex().id("connecting").gap_3().children(steps);
+    let content = [
+        steps.test_support().into_any_element(),
+        h_flex().child(close).into_any_element(),
+    ];
+    card(IconName::Server, name, content, cx)
+}
+
 pub fn error_line(error: SharedString, cx: &App) -> AnyElement {
     div()
         .text_sm()
@@ -156,7 +223,8 @@ impl Dial {
             mosh: false,
             name: name.unwrap_or_default().into(),
             state: State::Working,
-            status: SharedString::default(),
+            step: Step::Connect,
+            status: None,
             banner: SharedString::default(),
             hosts: Vec::new(),
             remembered: Vec::new(),
@@ -180,7 +248,8 @@ impl Dial {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remembered.clear();
-        self.status = SharedString::default();
+        self.step = Step::Connect;
+        self.status = None;
         self.banner = SharedString::default();
         self.set_state(State::Working, window, cx);
         // Dropping the old tasks also ends an attempt that is still running.
@@ -250,17 +319,20 @@ impl Dial {
     }
 
     fn on_progress(&mut self, progress: &Progress, cx: &mut Context<Self>) {
-        let (msg, peer) = match progress {
+        let (step, msg, peer) = match progress {
             Progress::Banner(_, text) => {
                 self.banner = text.trim().to_owned().into();
                 cx.notify();
                 return;
             }
-            Progress::Connecting(peer) => (Msg::ConnectingTo, peer),
-            Progress::Authenticating(peer) | Progress::Connected(peer) => (Msg::SigningInTo, peer),
+            Progress::Connecting(peer) => (Step::Connect, Msg::ConnectingTo, peer),
+            Progress::Authenticating(peer) | Progress::Connected(peer) => {
+                (Step::SignIn, Msg::SigningInTo, peer)
+            }
         };
         let host = peer.endpoint.host.as_str();
-        self.status = i18n(cx).text_with(msg, "host", host).into();
+        self.step = step;
+        self.status = Some(i18n(cx).text_with(msg, "host", host).into());
         cx.notify();
     }
 
@@ -348,14 +420,9 @@ impl Render for Dial {
         let content = match &self.state {
             State::Asking { view, .. } => div().size_full().child(view.clone()),
             State::Working => {
-                let progress = h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Spinner::new().small())
-                    .child(self.status.clone());
-                let content = [progress, h_flex().child(close)].map(Div::into_any_element);
-                card(IconName::Server, self.name.clone(), content, cx)
+                let last = if self.bulk { Step::SignIn } else { Step::Open };
+                let status = self.status.clone();
+                progress(self.name.clone(), self.step, last, status, close, cx)
             }
             State::Failed(error) => {
                 let again = Button::new("again")

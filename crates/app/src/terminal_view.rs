@@ -1,12 +1,18 @@
 mod completion;
 
+use crate::i18n::t;
 use crate::pane::Source;
+use crate::settings::settings;
 use crate::store::store;
+use crate::workspace::{SplitDown, SplitRight};
 use completion::Completion;
 use std::ops::Range;
 
+use gpui::assets::IconName;
+use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::component::{ActiveTheme as _, v_flex};
 use gpui::*;
+use termirust_i18n::Msg;
 use termirust_terminal::{
     Cursor, CursorStyle, Modifiers as TermModifiers, Palette, Rgb, Run, Scroll, SelectionKind,
     Session, SessionEvent, TermSize,
@@ -34,6 +40,8 @@ pub const SCROLLBACK: usize = 10_000;
 
 pub enum TerminalEvent {
     TitleChanged,
+    /// The program has shown something for the first time.
+    Output,
     /// The user entered something.
     Typed(Typed),
     /// The program ended, with its exit code if there is one.
@@ -57,6 +65,10 @@ struct Layout {
 pub struct TerminalView {
     session: Session,
     completion: Completion,
+    has_output: bool,
+    /// Recordings and programs that ended take no input.
+    live: bool,
+    recording: bool,
     cursor_low: bool,
     palette: Palette,
     title: Option<SharedString>,
@@ -97,6 +109,9 @@ impl TerminalView {
         .detach();
         Self {
             completion: Completion::new(source),
+            has_output: false,
+            live: source.is_some(),
+            recording: source.is_none(),
             cursor_low: false,
             session,
             palette,
@@ -125,14 +140,23 @@ impl TerminalView {
 
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
-            SessionEvent::Wakeup => {}
+            SessionEvent::Wakeup => {
+                if !std::mem::replace(&mut self.has_output, true) {
+                    cx.emit(TerminalEvent::Output);
+                }
+            }
             SessionEvent::TitleChanged => {
                 let title = self.session.title();
                 self.title = title.filter(|t| !t.trim().is_empty()).map(Into::into);
                 cx.emit(TerminalEvent::TitleChanged);
             }
             SessionEvent::Bell => return,
-            SessionEvent::Exited(code) => cx.emit(TerminalEvent::Ended(code)),
+            SessionEvent::Exited(code) => {
+                self.live = false;
+                self.composing.clear();
+                self.completion.reset();
+                cx.emit(TerminalEvent::Ended(code));
+            }
         }
         cx.notify();
     }
@@ -143,6 +167,9 @@ impl TerminalView {
 
     /// Returns `false` when a key produces plain text instead, which arrives separately.
     fn enter(&mut self, typed: Typed, cx: &mut Context<Self>) -> bool {
+        if !self.live {
+            return false;
+        }
         match &typed {
             Typed::Key(key, mods) => {
                 let Some(bytes) = self.session.key_bytes(key, *mods) else {
@@ -215,10 +242,14 @@ impl TerminalView {
         }
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.session.selected_text() {
+    /// Returns `false` when nothing is selected.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let text = self.session.selected_text();
+        let copied = text.is_some();
+        if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+        copied
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -238,6 +269,70 @@ impl TerminalView {
         if lines.trunc() != 0. {
             self.scroll(Scroll::Lines(lines as i32), cx);
         }
+    }
+
+    /// Copies the selection or pastes. With Shift, or if the user prefers it, the event goes
+    /// on to the menu instead.
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        self.selecting = false;
+        if settings(cx).right_click_menu || event.modifiers.shift {
+            return;
+        }
+        cx.stop_propagation();
+        if self.copy_selection(cx) {
+            // The next click pastes.
+            self.session.clear_selection();
+            cx.notify();
+        } else {
+            self.paste(&Paste, window, cx);
+        }
+    }
+
+    fn context_menu(menu: PopupMenu, this: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        let Some(view) = this.upgrade() else {
+            return menu;
+        };
+        let view = view.read(cx);
+        let copy = PopupMenuItem::new(t(Msg::ShortcutCopy, cx))
+            .icon(IconName::Copy)
+            .disabled(view.session.selected_text().is_none())
+            .action(Box::new(Copy));
+        let select_all = {
+            let this = this.clone();
+            PopupMenuItem::new(t(Msg::SelectAll, cx)).on_click(move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.selecting = false;
+                    this.session.select_all();
+                    cx.notify();
+                });
+            })
+        };
+        let paste = PopupMenuItem::new(t(Msg::ShortcutPaste, cx))
+            .icon(IconName::ClipboardPaste)
+            .disabled(!view.live)
+            .action(Box::new(Paste));
+        let menu = menu
+            .action_context(view.focus.clone())
+            .item(copy)
+            .item(paste)
+            .separator()
+            .item(select_all);
+        if view.recording {
+            return menu;
+        }
+        menu.separator()
+            .menu_with_icon(
+                t(Msg::SplitRight, cx),
+                IconName::Columns2,
+                Box::new(SplitRight),
+            )
+            .menu_with_icon(t(Msg::SplitDown, cx), IconName::Rows2, Box::new(SplitDown))
     }
 
     /// Line, column and whether the position is in the right half of the cell.
@@ -548,6 +643,7 @@ impl Render for TerminalView {
         let view = cx.entity();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
+        let live = self.live;
         let grid = canvas(
             {
                 let view = view.clone();
@@ -556,13 +652,16 @@ impl Render for TerminalView {
                 }
             },
             move |bounds, prepared, window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                if live {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                }
                 prepared.paint(bounds, focused, window, cx);
             },
         )
         .size_full();
 
         let menu = self.suggestions(focused, cx);
+        let this = cx.weak_entity();
         v_flex()
             .relative()
             .size_full()
@@ -571,7 +670,9 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &FocusSuggestions, _, cx| this.focus_menu(cx)))
-            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                this.copy_selection(cx);
+            }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                 if !this.menu_key("tab", cx) {
@@ -589,18 +690,24 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll(Scroll::PageDown, cx)))
             .child(
                 div()
+                    .id("terminal")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .p_2()
                     .cursor(gpui::CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.selecting = false),
                     )
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
-                    .child(grid),
+                    .child(grid)
+                    .context_menu(move |menu, _, cx| Self::context_menu(menu, &this, cx))
+                    // Closing the menu with a right click must not paste.
+                    .occlude(!settings(cx).right_click_menu),
             )
             .children(menu)
     }
