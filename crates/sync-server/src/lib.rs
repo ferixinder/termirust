@@ -6,6 +6,9 @@ mod auth;
 mod history;
 mod pairs;
 
+#[cfg(test)]
+mod tests;
+
 use std::{path::Path, time::Duration};
 
 use rusqlite::{
