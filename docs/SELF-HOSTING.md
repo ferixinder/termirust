@@ -55,7 +55,18 @@ settings file in it. To build the program yourself, run
 `cargo build --release --package termirust-sync-server`. It is then in `target/release`, and the
 other files are in `deploy`.
 
-On Linux with systemd, in the folder of the unpacked package:
+On Linux with systemd, one command installs the newest version, starts it and prints a setup
+code. It takes the address of the machine. Run it again to update; settings and data stay, and a
+copy of the data is made first:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh
+```
+
+For another address, such as a name or the one in a VPN, put it at the end:
+`... | sudo sh -s -- https://sync.example.org:8443`.
+
+The same by hand, in the folder of the unpacked package:
 
 ```sh
 sudo install termirust-sync /usr/local/bin/

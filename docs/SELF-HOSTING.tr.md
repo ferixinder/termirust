@@ -55,7 +55,18 @@ doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan 
 `cargo build --release --package termirust-sync-server` çalıştır. Program `target/release`
 klasöründe, diğer dosyalar `deploy` klasöründedir.
 
-systemd kullanan bir Linux'ta, açılmış paketin klasöründe:
+systemd kullanan bir Linux'ta tek komut en yeni sürümü kurar, başlatır ve bir kurulum kodu
+verir. Makinenin kendi adresini kullanır. Güncellemek için yeniden çalıştır; ayarlar ve veriler
+kalır, önce verinin bir kopyası alınır:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh
+```
+
+Alan adı veya VPN adresi gibi başka bir adres için onu sona ekle:
+`... | sudo sh -s -- https://sync.example.org:8443`.
+
+Aynısını elle yapmak için, açılmış paketin klasöründe:
 
 ```sh
 sudo install termirust-sync /usr/local/bin/

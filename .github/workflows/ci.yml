@@ -59,6 +59,39 @@ jobs:
           if curl -sk --tls-max 1.2 https://127.0.0.1:8443/v1/none; then exit 1; fi
           docker compose stop
           docker compose logs --no-log-prefix sync | tail -n 1 | grep -x Stopped
+      # From a release that looks like a real one, on a real systemd.
+      - name: Install without Docker
+        run: |
+          shellcheck install.sh
+          name=termirust-sync-v9.9.9-x86_64-unknown-linux-gnu
+          files="$RUNNER_TEMP/releases/download/v9.9.9"
+          mkdir -p "$files/$name"
+          docker compose cp sync:/termirust-sync "$files/$name/"
+          cp termirust-sync.toml termirust-sync.service "$files/$name/"
+          tar -C "$files" -czf "$files/$name.tar.gz" "$name"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory "$RUNNER_TEMP/releases" &
+          web=$!
+          install() {
+            curl -s --retry 5 --retry-all-errors -o /dev/null http://127.0.0.1:8000/
+            sudo TERMIRUST_SYNC_RELEASES=http://127.0.0.1:8000 TERMIRUST_SYNC_VERSION=v9.9.9 sh -s -- "$@" < install.sh
+          }
+          sync() { sudo -u termirust-sync termirust-sync --config /etc/termirust-sync.toml "$@"; }
+          if install https://127.0.0.1:443; then exit 1; fi
+          test ! -e /etc/termirust-sync.toml
+          install https://127.0.0.1:9443
+          test "$(curl -sk --tlsv1.3 -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/v1/none)" = 404
+          # An update keeps everything and leaves a copy.
+          sync endpoint > installed
+          install
+          sync endpoint | diff installed -
+          sudo test -f /var/lib/termirust-sync/backup/tls-key.der
+          # A damaged download changes nothing.
+          echo x >> "$files/$name.tar.gz"
+          if install; then exit 1; fi
+          sync health
+          sudo systemctl disable --now termirust-sync
+          kill "$web"
       # The same commands as in docs/SELF-HOSTING.md.
       - name: Back up and restore
         run: |

@@ -1,0 +1,128 @@
+#!/bin/sh
+# Installs or updates the sync server of termirust on Linux with systemd:
+#
+#   curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh
+#
+# The address of this machine is taken unless another one is given at the end:
+#
+#   ... | sudo sh -s -- https://sync.example.org:8443
+#
+# TERMIRUST_SYNC_VERSION=v0.2.0 chooses a version. Settings and data are never overwritten.
+set -eu
+umask 077
+
+releases="${TERMIRUST_SYNC_RELEASES:-https://github.com/ferixinder/termirust/releases}"
+program=/usr/local/bin/termirust-sync
+config=/etc/termirust-sync.toml
+service=termirust-sync
+
+say() { printf '%s\n' "$*"; }
+fail() {
+  printf 'termirust-sync: %s\n' "$*" >&2
+  exit 1
+}
+fetch() { curl -fsSL --retry 3 "$@"; }
+# The service must be able to open every file that a command creates.
+as_service() { runuser -u "$service" -- "$program" --config "$config" "$@"; }
+
+own_address() {
+  ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
+# Everything is in a function, so that half a download does nothing.
+main() {
+  [ "$(uname -s)" = Linux ] || fail "this is only for Linux, see docs/SELF-HOSTING.md"
+  [ "$(id -u)" = 0 ] || fail "run it as root, for example with sudo"
+  [ -d /run/systemd/system ] || fail "systemd is not running here, see docs/SELF-HOSTING.md for Docker"
+  for tool in curl tar sha256sum runuser useradd install; do
+    command -v "$tool" >/dev/null || fail "$tool is missing"
+  done
+  case "$(uname -m)" in
+    x86_64) cpu=x86_64 ;;
+    aarch64 | arm64) cpu=aarch64 ;;
+    *) fail "there is no package for $(uname -m)" ;;
+  esac
+
+  origin="${1:-}"
+  if [ -e "$config" ]; then
+    [ -z "$origin" ] || fail "$config exists. Change origin there, then run \"termirust-sync endpoint --apply\", see docs/SELF-HOSTING.md"
+  else
+    if [ -z "$origin" ]; then
+      address="$(own_address)"
+      [ -n "$address" ] || fail "add the address of this machine, for example https://192.0.2.7:8443"
+      origin="https://$address:8443"
+    fi
+    printf '%s' "$origin" | grep -Eqx 'https://([a-z0-9.-]+|\[[0-9a-f:]+\]):[0-9]+' ||
+      fail "the address has to look like https://sync.example.org:8443"
+    port="${origin##*:}"
+    # The service has no rights that a lower port needs.
+    [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || fail "the port has to be from 1024 to 65535"
+  fi
+
+  version="${TERMIRUST_SYNC_VERSION:-}"
+  if [ -z "$version" ]; then
+    version="$(fetch -o /dev/null -w '%{url_effective}' "$releases/latest")" || fail "cannot reach $releases"
+    version="${version##*/}"
+  fi
+  printf '%s' "$version" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || fail "\"$version\" is not a version"
+
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  name="termirust-sync-$version-$cpu-unknown-linux-gnu"
+  say "Downloading termirust-sync $version"
+  fetch -o "$dir/$name.tar.gz" "$releases/download/$version/$name.tar.gz" ||
+    fail "$version has no package of the sync server"
+  fetch -o "$dir/sums" "$releases/download/$version/SHA256SUMS" || fail "the checksums are missing"
+  (cd "$dir" && grep -F "  $name.tar.gz" sums | sha256sum -c --status -) || fail "the download is damaged"
+  tar -xzf "$dir/$name.tar.gz" -C "$dir" --no-same-owner
+  new="$dir/$name"
+  # /tmp can forbid to run programs, so it is tried beside the old one.
+  install -m 755 "$new/termirust-sync" "$program.new"
+  "$program.new" --version >/dev/null || {
+    rm -f "$program.new"
+    fail "the program does not run on this system. Use Docker, see docs/SELF-HOSTING.md"
+  }
+
+  id "$service" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin "$service"
+  is_new=true
+  if [ -e /var/lib/termirust-sync/relay.db ]; then
+    is_new=false
+    say "Backing up the data to /var/lib/termirust-sync/backup"
+    as_service backup /var/lib/termirust-sync/backup --replace || {
+      rm -f "$program.new"
+      fail "the backup failed, nothing was changed"
+    }
+  fi
+  if [ ! -e "$config" ]; then
+    sed -e "s|^origin = .*|origin = \"$origin\"|" -e "s|^listen = .*|listen = \"0.0.0.0:$port\"|" \
+      "$new/termirust-sync.toml" >"$dir/config"
+    install -m 644 "$dir/config" "$config"
+  fi
+  install -m 644 "$new/termirust-sync.service" "/etc/systemd/system/$service.service"
+  mv -f "$program.new" "$program"
+  systemctl daemon-reload
+  systemctl enable --quiet "$service"
+  systemctl restart "$service"
+
+  tries=0
+  until as_service health 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 20 ] || fail "the server does not start, see: journalctl -u $service"
+    sleep 1
+  done
+
+  say "termirust-sync $version is running."
+  if $is_new; then
+    say "Address: $(sed -n 's/^origin = "\(.*\)"/\1/p' "$config")"
+    say "Your computers must reach it, so open the port in the firewall if there is one."
+    say ""
+    say "Setup code for one person. It works once and for 15 minutes:"
+    as_service enroll
+    say ""
+    say "Enter it in termirust under Settings, Sync. For another code:"
+    say "  sudo -u $service termirust-sync --config $config enroll"
+  fi
+}
+
+main "$@"
