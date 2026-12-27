@@ -41,7 +41,10 @@ pub(crate) fn retire(db: &Connection, account: Id) -> Result<()> {
 }
 
 fn text(id: Id) -> String {
-    id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    id.bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Serialize)]

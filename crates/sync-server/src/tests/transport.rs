@@ -891,3 +891,208 @@ async fn guesses_are_counted_when_they_begin() -> Test {
     web.stop().await;
     Ok(())
 }
+
+/// Asks as a browser does. Returns the status, the headers and the body.
+async fn browse(web: &Web, request: &str, headers: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+    let length = match request.starts_with("GET") {
+        true => String::new(),
+        false => format!("Content-Length: {}\r\n", body.len()),
+    };
+    let start = format!("{request} HTTP/1.1\r\nHost: localhost\r\n{headers}{length}\r\n");
+    let mut stream = web.send(&[start.as_bytes(), body].concat()).await;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.expect("read");
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n");
+    let content = answer.split_off(end.expect("headers") + 4);
+    let head = String::from_utf8(answer).expect("text");
+    let status = head[9..12].parse().expect("status");
+    (status, head, content)
+}
+
+const ORIGIN: &str = "Origin: https://relay.example\r\n";
+const JSON: &str = "Content-Type: application/json\r\n";
+
+/// Signs in on the page. Returns the cookie as a header.
+async fn enter(
+    web: &Web,
+    from: &str,
+    name: &UserName,
+    password: &Password,
+) -> std::result::Result<String, Box<dyn std::error::Error>> {
+    let (attempt, request) = Attempt::start(name, password)?;
+    let body = messages::encode_login(name, &request)?;
+    let headers = format!("{from}{ORIGIN}Content-Type: application/octet-stream\r\n");
+    let (status, _, answer) = browse(web, "POST /web/login", &headers, &body).await;
+    assert_eq!(status, 200);
+    let (login, response) = messages::decode_login_answer(&answer)?;
+    let (_, proof) = attempt.finish(response)?;
+    let path = format!("POST /web/login/{}", hex(login));
+    let (status, head, body) = browse(web, &path, &headers, &proof).await;
+    // Not even the encrypted locker comes back.
+    assert_eq!((status, body.len()), (204, 0));
+    let mut lines = head.lines();
+    let cookie = lines.find_map(|line| line.strip_prefix("set-cookie: "));
+    let (value, rules) = cookie.expect("cookie").split_once(';').expect("rules");
+    for rule in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+        assert!(rules.contains(rule), "{rules}");
+    }
+    let (status, head, _) = browse(web, &path, &headers, &proof).await;
+    assert_eq!((status, head.contains("set-cookie")), (401, false));
+    Ok(format!("{from}Cookie: a=b; {value}\r\n"))
+}
+
+async fn state(web: &Web, session: &str) -> Option<serde_json::Value> {
+    let (status, head, body) = browse(web, "GET /web/state", session, &[]).await;
+    if status == 401 {
+        return None;
+    }
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: application/json") && head.contains("no-store"));
+    Some(serde_json::from_slice(&body).expect("json"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_shows_and_locks_computers() -> Test {
+    let (dir, mut db) = database();
+    let mut client = Client::new(&mut db)?;
+    let second = Client::new(&mut db)?;
+    let endpoint = db.config()?.endpoint;
+    let web = Web::start(&dir, true).await;
+    let mut addresses = (1..).map(|n| ip(&format!("192.0.2.{n}")));
+    let mut from = || addresses.next().expect("address");
+
+    for (path, kind) in [
+        ("/", "text/html; charset=utf-8"),
+        ("/panel.js", "text/javascript; charset=utf-8"),
+        ("/signin.wasm", "application/wasm"),
+    ] {
+        let (status, head, body) = browse(&web, &format!("GET {path}"), "", &[]).await;
+        assert_eq!((status, body.is_empty()), (200, false));
+        assert!(head.contains(&format!("content-type: {kind}\r\n")));
+        assert!(head.contains("content-security-policy: default-src 'none';"));
+        assert!(head.contains("x-content-type-options: nosniff"));
+    }
+
+    // The first computer sets a password and says its name.
+    let first = Keys::signin(&Secret::generate()?, &Secret::generate()?)?;
+    let listed = |all: &[&Keys]| all.iter().map(|keys| keys.bundle()).collect::<Vec<_>>();
+    let owner = client.login(&mut db, &client.owner)?;
+    let add = client.epoch(Action::Add, listed(&[&client.owner, &first]))?;
+    client.advance(&mut db, &owner, &add)?;
+    let owner = client.login(&mut db, &client.owner)?;
+    let device = client.owner.bundle().id().expect("id");
+    let head = format!("{}{}", token(&owner), from());
+    let (ferit, right) = (name("ferit"), password("correct horse battery"));
+    let entry = (None, first.bundle().id().expect("id"));
+    set_password(&web, &client, &head, (&ferit, &right), entry, 204).await?;
+    let path = format!("/{}/name", hex(client.a.bytes()));
+    web.post(&path, &head, "Büro <b>".as_bytes(), 204).await;
+    web.post(&path, &head, b"line\nbreak", 400).await;
+    web.post(&path, &head, &[b'a'; 65], 400).await;
+    web.post(&path, &from(), b"name", 401).await;
+
+    assert!(state(&web, &from()).await.is_none());
+    let session = enter(&web, &from(), &ferit, &right).await?;
+    let shown = state(&web, &session).await.expect("signed in");
+    assert_eq!(
+        (&shown["name"], &shown["admin"]),
+        (&"ferit".into(), &true.into())
+    );
+    // The one of the password is not among them.
+    let computers = shown["computers"].as_array().expect("a list");
+    assert_eq!(computers.len(), 1);
+    assert_eq!(computers[0]["name"], "Büro <b>");
+    assert_eq!(computers[0]["id"], hex(device.bytes()));
+    assert!(computers[0]["seen"].is_number());
+    assert_eq!(shown["accounts"].as_array().expect("a list").len(), 2);
+
+    // Only from the page itself.
+    let lock = |locked: bool, device: Id| {
+        let device = hex(device.bytes());
+        format!("{{\"device\":\"{device}\",\"locked\":{locked}}}").into_bytes()
+    };
+    let own = format!("{session}{ORIGIN}{JSON}");
+    let body = lock(true, device);
+    for (headers, status) in [
+        (format!("{session}{JSON}"), 403),
+        (
+            format!("{session}Origin: https://evil.example\r\n{JSON}"),
+            403,
+        ),
+        (
+            format!("{session}{ORIGIN}Content-Type: text/plain\r\n"),
+            400,
+        ),
+        (format!("{}{ORIGIN}{JSON}", from()), 401),
+    ] {
+        assert_eq!(
+            browse(&web, "POST /web/lock", &headers, &body).await.0,
+            status
+        );
+    }
+    let heads = format!("/{}/head", hex(client.a.bytes()));
+    web.get(&heads, &head, 200).await;
+
+    // A locked computer is out at once, and knows why once it has proven who it is.
+    let (status, ..) = browse(&web, "POST /web/lock", &own, &body).await;
+    assert_eq!(status, 204);
+    web.get(&heads, &head, 401).await;
+    assert!(matches!(
+        client.login(&mut db, &client.owner),
+        Err(Error::Forbidden)
+    ));
+    let shown = state(&web, &session).await.expect("signed in");
+    assert_eq!(shown["computers"][0]["locked"], true);
+    browse(&web, "POST /web/lock", &own, &lock(false, device)).await;
+    let owner = client.login(&mut db, &client.owner)?;
+    // Neither the one of the password nor one of somebody else.
+    let foreign = second.owner.bundle().id().expect("id");
+    for other in [first.bundle().id().expect("id"), foreign] {
+        let (status, ..) = browse(&web, "POST /web/lock", &own, &lock(true, other)).await;
+        assert_eq!(status, 404);
+    }
+
+    // The admin locks others out, but not themselves.
+    let disable = |account: Id| {
+        let account = hex(account.bytes());
+        format!("{{\"account\":\"{account}\",\"disabled\":true}}").into_bytes()
+    };
+    let guest = second.login(&mut db, &second.owner)?;
+    let (status, ..) = browse(&web, "POST /web/account", &own, &disable(second.a)).await;
+    assert_eq!(status, 204);
+    assert!(db.head(second.a, &guest, 2).is_err());
+    let (status, ..) = browse(&web, "POST /web/account", &own, &disable(client.a)).await;
+    assert_eq!(status, 403);
+    let (status, _, code) = browse(&web, "POST /web/enroll", &own, b"{}").await;
+    assert_eq!(status, 200);
+    let code: serde_json::Value = serde_json::from_slice(&code)?;
+    let code = termirust_sync_protocol::SetupCode::decode(code["code"].as_str().expect("code"))?;
+    assert_eq!(code.endpoint, endpoint);
+    db.set_admin(client.a, false)?;
+    let shown = state(&web, &session).await.expect("signed in");
+    assert!(shown["accounts"].is_null());
+    for (path, body) in [("account", disable(second.a)), ("enroll", b"{}".to_vec())] {
+        let (status, ..) = browse(&web, &format!("POST /web/{path}"), &own, &body).await;
+        assert_eq!(status, 403);
+    }
+
+    // Signing out ends one session, and time and another password end them all.
+    let other = enter(&web, &from(), &ferit, &right).await?;
+    let (status, head, _) = browse(&web, "POST /web/logout", &own, b"{}").await;
+    assert_eq!((status, head.contains("Max-Age=0")), (204, true));
+    assert!(state(&web, &session).await.is_none());
+    assert!(state(&web, &other).await.is_some());
+    web.now.fetch_add(60 * 60, Ordering::SeqCst);
+    assert!(state(&web, &other).await.is_none());
+    let last = enter(&web, &from(), &ferit, &right).await?;
+    assert!(state(&web, &last).await.is_some());
+    db.disable(client.a)?;
+    assert!(state(&web, &last).await.is_none());
+    db.enable(client.a)?;
+    let remove = client.epoch(Action::Remove, listed(&[&client.owner]))?;
+    let owner = client.login(&mut db, &client.owner).unwrap_or(owner);
+    client.advance(&mut db, &owner, &remove)?;
+    assert!(state(&web, &last).await.is_none());
+    web.stop().await;
+    Ok(())
+}

@@ -843,3 +843,24 @@ fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
 }
 
 mod transport;
+
+#[test]
+fn an_older_database_gets_an_admin_and_loses_nothing() -> Test {
+    let (dir, mut db) = database();
+    let first = Client::new(&mut db)?;
+    let second = Client::new(&mut db)?;
+    db.db.execute_batch(
+        "DROP TABLE computers; ALTER TABLE accounts DROP COLUMN admin; PRAGMA user_version=3;",
+    )?;
+    drop(db);
+    let mut db = Relay::reopen(dir.path().join("sync.db"))?;
+    let accounts = db.accounts()?;
+    assert_eq!(accounts.len(), 2);
+    let admins = accounts.iter().filter(|account| account.is_admin);
+    assert_eq!(
+        admins.map(|account| account.id).collect::<Vec<_>>(),
+        [first.a]
+    );
+    second.login(&mut db, &second.owner)?;
+    Ok(())
+}

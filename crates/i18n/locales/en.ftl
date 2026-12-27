@@ -532,6 +532,7 @@ sync-error-weak = This password is too easy to guess. Use at least 12 characters
 sync-error-password = The user name or the password is wrong.
 sync-error-taken = This user name is taken on this server. Choose another one.
 sync-error-room = The account has no room for another computer. Remove one that you no longer use.
+sync-error-locked = This computer is locked on the page of the server. It can be unlocked there.
 sync-error-old-server = The server does not know sign-in with a password yet. Update it first.
 sync-error-answer = The server sent something unexpected.
 

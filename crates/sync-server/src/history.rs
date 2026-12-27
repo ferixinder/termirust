@@ -7,7 +7,7 @@ use termirust_sync_protocol::{
 
 use crate::{
     Commit, Error, Relay, Result, auth::authorize, clear_auth, config, context, limit, pairs,
-    signin, stored,
+    panel, signin, stored,
 };
 
 const HISTORY: u32 = 128 * 1024 * 1024;

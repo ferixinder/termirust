@@ -170,6 +170,7 @@ impl Remote<'_> {
             if self.token.is_none() {
                 self.login(keys).map_err(|err| match err {
                     Error::Refused(401) => Error::Removed,
+                    Error::Refused(403) => Error::Locked,
                     err => err,
                 })?;
             }
@@ -225,6 +226,12 @@ impl Remote<'_> {
             limit: 80,
         })?;
         Ok(Pin::decode(&pin)?)
+    }
+
+    /// For the page of the server. An older one does not know this.
+    pub fn name_computer(&mut self, keys: &Keys, name: &str) -> Result<()> {
+        self.member_call(keys, true, "name", name.as_bytes(), 0)?;
+        Ok(())
     }
 
     pub fn head(&mut self, keys: &Keys) -> Result<Pin> {

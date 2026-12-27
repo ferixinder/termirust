@@ -12,6 +12,9 @@ follow [Semantic Versioning](https://semver.org/).
   of a connected computer. The server has to be updated first.
 - Decide which hosts are synced: all of them, or only the ones you choose. A right click on a
   host or group keeps it only on this computer or syncs it again.
+- The sync server has a page of its own: open its address in a browser and sign in with the same
+  user name and password to see your computers and lock them. The admin also manages the accounts
+  there. The server now knows what your computers are called.
 - Select several entries in the side panel with Ctrl or Cmd and Shift, and delete them together.
 - A right click in the side panel opens a menu, for example to connect, edit or delete. A group
   can be deleted with everything inside it.

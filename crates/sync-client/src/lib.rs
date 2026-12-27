@@ -40,6 +40,8 @@ pub enum Error {
     Refused(u16),
     #[error("the sync server does not let this device in any more")]
     Removed,
+    #[error("this device is locked on the page of the sync server")]
+    Locked,
     #[error("another device removed this one, and the synced records were deleted here")]
     Left,
     #[error("the sync server shows an older or different history")]

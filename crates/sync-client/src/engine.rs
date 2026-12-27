@@ -182,6 +182,8 @@ pub struct Engine<T> {
     device: Option<Id>,
     token: Option<Secret>,
     broken: Option<Broken>,
+    /// Whether the server knows the name.
+    is_named: bool,
     changed: bool,
 }
 
@@ -195,6 +197,7 @@ impl<T: Transport> Engine<T> {
             device: None,
             token: None,
             broken: None,
+            is_named: false,
             changed: false,
         }
     }
@@ -211,6 +214,7 @@ impl<T: Transport> Engine<T> {
         if self.device.replace(account.device) != Some(account.device) {
             self.token = None;
             self.broken = None;
+            self.is_named = false;
         }
         let mut run = Run {
             vault: &self.vault,
@@ -226,6 +230,7 @@ impl<T: Transport> Engine<T> {
             },
             account,
             broken: self.broken.take(),
+            is_named: self.is_named,
             too_large: Vec::new(),
             changed: false,
         };
@@ -236,6 +241,7 @@ impl<T: Transport> Engine<T> {
         };
         self.token = run.remote.token.take();
         self.broken = run.broken.take();
+        self.is_named = run.is_named;
         self.changed |= run.changed;
         result
     }
@@ -245,6 +251,7 @@ impl<T: Transport> Engine<T> {
         self.run(|run| {
             run.sync()?;
             run.name_signin()?;
+            run.name_computer();
             Ok(run.report())
         })
     }
@@ -339,11 +346,21 @@ struct Run<'a> {
     account: Account,
     keys: Keys,
     broken: Option<Broken>,
+    is_named: bool,
     too_large: Vec<Uuid>,
     changed: bool,
 }
 
 impl Run<'_> {
+    /// Tells the server how this computer is called, once each time the app starts. Nothing
+    /// depends on it, so a failure is no reason to report one.
+    fn name_computer(&mut self) {
+        if !self.is_named {
+            let result = self.remote.name_computer(&self.keys, self.name);
+            self.is_named = matches!(result, Ok(()) | Err(Error::Refused(_)));
+        }
+    }
+
     fn report(&self) -> Report {
         Report {
             problem: self.broken.as_ref().map(|broken| broken.problem.clone()),

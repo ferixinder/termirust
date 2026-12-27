@@ -484,6 +484,7 @@ sync-error-weak = Bu parola kolay tahmin edilir. En az 12 karakter kullan, en iy
 sync-error-password = Kullanıcı adı veya parola yanlış.
 sync-error-taken = Bu kullanıcı adı bu sunucuda alınmış. Başka bir ad seç.
 sync-error-room = Hesapta başka bir bilgisayara yer yok. Artık kullanmadığın birini çıkar.
+sync-error-locked = Bu bilgisayar sunucunun sayfasında kilitlenmiş. Kilidi oradan açılabilir.
 sync-error-old-server = Sunucu parolayla girişi henüz bilmiyor. Önce sunucuyu güncelle.
 sync-error-answer = Sunucu beklenmeyen bir yanıt gönderdi.
 

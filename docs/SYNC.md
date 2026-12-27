@@ -30,7 +30,8 @@ Publish the repository when 2A is complete.
    a new account and replace exposed credentials. A server reset cannot undo exposure.
 
 Relay and proxy see opaque IDs, public sync keys, membership, authors, order, hashes,
-padded lengths, IPs and timing. SSH addresses, names, keys, row IDs and content stay
+padded lengths, IPs and timing. For [its page](#the-page-of-the-server) the relay also knows
+what the computers call themselves. SSH addresses, names, keys, row IDs and content stay
 encrypted. The relay can destroy data, hide revocation and maintain forks. Keep backups.
 OS access may suffice without a master password. Copied password vaults permit offline
 guesses. A removed device deletes the synced records itself when it hears of it, but nobody
@@ -451,6 +452,48 @@ the password was not changed after it, the new computer would join a fork in whi
 one can still read, and send its own records there. A forgotten password can be set again on
 any connected computer. Without one only the recovery code helps.
 
+### The page of the server
+
+The relay serves one page at `/` of its origin. There an account sees its computers, when
+they last logged in and its space, and locks computers. The admin also sees all accounts, locks
+them and creates setup codes. The page never gets hosts or keys.
+
+- **Login.** The same user name and password as in the app, with the same OPAQUE messages. A
+  worker runs the client of the sign-in as WebAssembly (`crates/web-signin`, built and embedded
+  by the build script of the server), so the password never leaves the browser. The relay
+  keeps the locker back and starts a session instead. Limits and failures count together with
+  those of the app.
+- **Session.** A random cookie, `__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`, for one hour.
+  The relay holds H(cookie) with the account and D_S in RAM, at most 8 for each account. Every
+  request checks that the account is not disabled and that D_S still is its sign-in device.
+  So changing or turning off the password ends all sessions.
+- **Requests.** Every POST needs an `Origin` equal to the configured one. The files need no
+  session and hold nothing private. All answers forbid caching, framing and content from
+  elsewhere (`default-src 'none'`). Names are shown as text only.
+- **Lock.** The relay lets the device neither log in nor go on, answers its valid login with 403
+  and says so in the app. This deletes nothing, needs no trust from the other devices and can be
+  taken back. It is no removal: only action 2 changes the keys and makes the device delete what
+  it has. Whoever has a locked computer may still know the password, so the page says to set a
+  new one.
+- **Admin.** The first account of a server, or what `termirust-sync admin` says. An admin cannot
+  lock out their own account, read other accounts or delete them.
+- **Trust.** Unlike the app, the page comes from the server each time. A manipulated server can
+  hand out a page that steals the password, and with it everything in the account. Whoever does
+  not trust the server should not enter the password there. With `tls = "self-signed"` the
+  browser cannot check the server and warns.
+
+| Method and path | Request → response |
+| --- | --- |
+| POST /web/login | like POST /signin |
+| POST /web/login/{login} | KE3:64 → 204 with the cookie, or 401 |
+| POST /web/logout | 204 |
+| GET /web/state | → JSON with the computers and, for the admin, the accounts |
+| POST /web/lock | `{"device","locked"}` → 204, 404 for all but the own computers |
+| POST /web/account | `{"account","disabled"}` → 204, 403 for all but the admin |
+| POST /web/enroll | → `{"code"}`, 403 for all but the admin |
+
+These are at the root, not under `/v1`. JSON but for the first two.
+
 ### Relay API
 
 HTTPS under `/v1`, application/octet-stream. No compression, cache, redirects or queries.
@@ -463,6 +506,7 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 | POST a/challenge | D → random challenge h |
 | POST a/session | D \|\| h \|\| Sign("login",E \|\| D \|\| h) → session token |
 | POST a/removal | D \|\| head \|\| Sign("leave",E \|\| bundle \|\| head) → like after, up to the M that drops D |
+| POST a/name | UTF-8, up to 64 characters → 204, what the computer calls itself, for the page |
 | GET a/head | → pin |
 | GET a/after/{head}/{targetHead} | → L(type:u8 \|\| B(object)), 1 M or 2 T, after head through target, at most 64, zero head starts at genesis |
 | GET a/blob/{digest} | → raw Z or Y by H(blob), current epoch only |
@@ -493,7 +537,7 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   insert and advance atomically. Server cannot validate encrypted rows. Page strictly
   forward. A retired blob during a read requires fetching a fresh target from the pin.
 - Empty errors: 400 invalid framing/version, 401 invalid credentials or challenge,
-  403 forbidden role, 404 absent or pending, 409 stale cut, occupied slot or unknown
+  403 forbidden role or locked device, 404 absent or pending, 409 stale cut, occupied slot or unknown
   ancestry, 410 retired blob or pairing slot, 413 too large, 422 invalid signed object, 429
   throttled
   (Retry-After seconds), 507 quota, 503 transient. Hide account existence before
@@ -528,7 +572,7 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   authenticated writes to 60 per device and reads to 120 per IP and session.
   Limit anonymous reads to 60/min/IP, 3 active slots/account, 16 concurrent requests,
   2 concurrent uploads and 60 s/request. Throttle before expensive crypto.
-- Admin CLI lists opaque account IDs, usage and status. Disable blocks all access
+- Admin CLI lists opaque account IDs, user names, usage and status. Disable blocks all access
   and clears sessions, challenges and slots. Confirm deletion by ID, then purge live
   account data. Backups expire separately. No admin decrypt or impersonation feature.
 - Ship one Apache-2.0 Rust binary per target and one multi-arch Docker image for
