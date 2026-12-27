@@ -81,6 +81,7 @@ impl Relay {
             genesis.author(),
             genesis.digest(),
             Some(Action::Create),
+            now,
         )
     }
 
@@ -216,7 +217,7 @@ impl Relay {
         {
             return Err(Error::Forbidden);
         }
-        append(tx, &chain, upload, author, digest, action)
+        append(tx, &chain, upload, author, digest, action, now)
     }
 }
 
@@ -252,6 +253,7 @@ fn append(
     author: Bundle,
     digest: Hash,
     action: Option<Action>,
+    now: i64,
 ) -> Result<Commit> {
     let account = chain.context().account;
     let pin = chain.pin();
@@ -293,7 +295,7 @@ fn append(
             upload.blob
         ],
     )?;
-    pairs::retire(&tx, account)?;
+    pairs::retire(&tx, account, now)?;
     if let Some(action) = action {
         tx.execute(
             "UPDATE objects SET blob=NULL WHERE account=? AND blob IS NOT NULL AND epoch<?",

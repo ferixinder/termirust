@@ -7,8 +7,19 @@ use termirust_sync_protocol::{
 
 use crate::{Error, Relay, Result, auth::authorize, config, context, limit};
 
+const RETENTION: i64 = 24 * 60 * 60;
+
+fn prune(db: &Connection, now: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM slots WHERE expires<=?",
+        [now.saturating_sub(RETENTION)],
+    )?;
+    Ok(())
+}
+
 // Retain only the slot address so a delayed poll or replay still gets 410.
-pub(crate) fn retire(db: &Connection, account: Id) -> Result<()> {
+pub(crate) fn retire(db: &Connection, account: Id, now: i64) -> Result<()> {
+    prune(db, now)?;
     db.execute(
         "UPDATE slots SET owner=NULL,commitment=NULL,reply=NULL,opening=NULL
                 WHERE account=? AND owner IS NOT NULL",
@@ -31,8 +42,12 @@ fn mailbox(db: &Connection, account: Id, slot: Slot, now: i64) -> Result<Mailbox
     )?;
     let mut rows = stmt.query(params![account.bytes(), slot])?;
     let row = rows.next()?.ok_or(Error::Missing)?;
+    let expires: i64 = row.get(1)?;
+    if expires <= now.saturating_sub(RETENTION) {
+        return Err(Error::Missing);
+    }
     let owner = row.get::<_, Option<[u8; 16]>>(0)?.ok_or(Error::Gone)?;
-    if row.get::<_, i64>(1)? <= now {
+    if expires <= now {
         return Err(Error::Gone);
     }
     Ok(Mailbox {
@@ -49,6 +64,7 @@ impl Relay {
         let owner = authorize(&tx, account, bearer, now)?.owner()?;
         limit(body, relay::MAX_CONTROL)?;
         let commitment = Commitment::decode(body)?;
+        prune(&tx, now)?;
         match mailbox(&tx, account, commitment.slot, now) {
             Ok(_) => return Err(Error::Conflict),
             Err(Error::Missing) => (),
@@ -104,6 +120,7 @@ impl Relay {
             "UPDATE slots SET reply=? WHERE account=? AND slot=?",
             params![body, account.bytes(), slot],
         )?;
+        prune(&tx, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -162,6 +179,7 @@ impl Relay {
             "UPDATE slots SET opening=? WHERE account=? AND slot=?",
             params![body, account.bytes(), slot],
         )?;
+        prune(&tx, now)?;
         tx.commit()?;
         Ok(())
     }

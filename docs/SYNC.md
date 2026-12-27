@@ -280,8 +280,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 
 - Public exceptions are enrollment, challenge, session, GET commitment, POST reply
   and GET opening. Require mailbox owner for other pair operations. One write per
-  slot, validate fields, keys and signatures. Expire on any head change or timeout and
-  answer 410 from then on, so the newcomer stops at once.
+  slot, validate fields, keys and signatures. Expire on any head change or timeout.
+  Return 410 until at least 24 hours after the scheduled expiry, then 404.
   Poll at 5 s. Retry pending join login until expiry despite 401.
 - Bind h to P, configured E, D and current m, consume once within 60 s even on failure. At login
   check against current roster or R. Issue random 15-minute bearer, store H(token)

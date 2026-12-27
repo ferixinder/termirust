@@ -175,6 +175,7 @@ impl Relay {
             }
             _ => return Err(Error::Unavailable),
         }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS slot_expiry ON slots(expires)")?;
         tx.commit()?;
         let dummy = Keys::device(Id::generate()?, &Secret::generate()?, &Secret::generate()?)?
             .bundle()
