@@ -590,3 +590,54 @@ fn bad_object_never_advances_head() -> Test {
     assert_eq!(db.head(a, &t, 3)?, c.genesis);
     Ok(())
 }
+
+#[test]
+fn full_database_rolls_back_the_entire_write() -> Test {
+    let (dir, mut db) = database();
+    let c = Client::new(&mut db)?;
+    let t = c.login(&mut db, &c.owner)?;
+    let initial = db.accounts()?;
+    let p = c
+        .chain
+        .propose_batch(&c.owner, &c.key, &vec![5; 128 * 1024])?;
+    let body = upload(&p).encode_batch()?;
+    let pages: u32 = db.db.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let cap: u32 = db
+        .db
+        .pragma_update_and_check(None, "max_page_count", pages, |r| r.get(0))?;
+    assert_eq!(pages, cap);
+    assert_eq!(db.batches(c.a, &t, &body, 2), Err(Error::Unavailable));
+    drop(db);
+    let mut db = Relay::reopen(dir.path().join("sync.db"))?;
+    assert_eq!(db.accounts()?, initial);
+    assert_eq!(db.head(c.a, &t, 3)?, c.genesis);
+    assert!(db.batches(c.a, &t, &body, 3)?.created);
+    Ok(())
+}
+
+#[test]
+fn cannot_reinstate_retired_credentials_after_reopen() -> Test {
+    let (dir, mut db) = database();
+    let mut c = Client::new(&mut db)?;
+    let retired = device()?;
+    let t = c.login(&mut db, &c.owner)?;
+    let add = c.epoch(Action::Add, vec![c.owner.bundle(), retired.bundle()])?;
+    c.advance(&mut db, &t, &add)?;
+    let t = c.login(&mut db, &c.owner)?;
+    let remove = c.epoch(Action::Remove, vec![c.owner.bundle()])?;
+    c.advance(&mut db, &t, &remove)?;
+    drop(db);
+    let mut db = Relay::reopen(dir.path().join("sync.db"))?;
+    let mut roster = c.chain.roster().expect("roster").clone();
+    roster.retired_ids.clear();
+    roster.retired_keys.clear();
+    c.chain = Chain::resume(c.chain.context(), c.chain.pin(), roster)?;
+    let t = c.login(&mut db, &c.owner)?;
+    let malicious = c.epoch(Action::Add, vec![c.owner.bundle(), retired.bundle()])?;
+    assert_eq!(
+        db.epochs(c.a, &t, &upload(&malicious).encode_epoch()?, 3),
+        Err(Error::InvalidObject)
+    );
+    assert_eq!(db.head(c.a, &t, 3)?, c.chain.pin());
+    Ok(())
+}
