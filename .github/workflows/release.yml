@@ -56,7 +56,7 @@ jobs:
         run: |
           name="termirust-$GITHUB_REF_NAME-$TARGET"
           mkdir -p "dist/$name"
-          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md "dist/$name/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
             cp "../target/$TARGET/release/termirust.exe" "$name/"

@@ -5,6 +5,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
+The first version. It is young: keep a copy of important keys and passwords elsewhere. The
+programs are not signed, so Windows and macOS may warn when you start them.
+
 ### Added
 
 - SSH with passwords, keys, agents, jump hosts and proxies; Telnet and serial ports.
