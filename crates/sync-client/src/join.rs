@@ -5,8 +5,8 @@ use termirust_sync_protocol::pairing::{History, NewDevice};
 use termirust_sync_protocol::records::{Kind, State};
 use termirust_sync_protocol::relay::{self, Object, Upload};
 use termirust_sync_protocol::{
-    Action, Chain, Code, Context, Endpoint, EpochKey, Error as Content, Hash, Id, Invitation, Keys,
-    Pin, RecoveryCode, Secret, SetupCode, hash,
+    Action, Chain, Code, Context, Endpoint, EndpointChange, EpochKey, Error as Content, Hash, Id,
+    Invitation, Keys, Pin, RecoveryCode, Secret, SetupCode, hash,
 };
 use termirust_vault::Vault;
 use zeroize::Zeroizing;
@@ -340,8 +340,23 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    pub fn open(vault: &Vault, transport: &mut dyn Transport, code: &str) -> Result<Self> {
-        let code = RecoveryCode::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
+    /// The code names the server as it was when syncing was set up. `address` is the code for
+    /// a changed address or key, as in `Engine::change_endpoint`, or empty.
+    pub fn open(
+        vault: &Vault,
+        transport: &mut dyn Transport,
+        code: &str,
+        address: &str,
+    ) -> Result<Self> {
+        let mut code = RecoveryCode::decode(&compact(code)).map_err(|_| Error::WrongCode)?;
+        let address = compact(address);
+        if !address.is_empty() {
+            let change = EndpointChange::decode(&address).map_err(|_| Error::WrongCode)?;
+            if change.instance != code.context.instance {
+                return Err(Error::WrongCode);
+            }
+            code.endpoint = change.endpoint;
+        }
         let keys = Keys::recovery(code.context, &code.seed)?;
         let mut remote = Self::connect(&code, vault, transport)?;
         let known = vault.try_write(Account::load)?;

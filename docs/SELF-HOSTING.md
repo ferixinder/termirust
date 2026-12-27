@@ -151,6 +151,9 @@ docker compose run --rm sync endpoint --apply
 docker compose up -d
 ```
 
+Keep that code with the recovery code. The recovery code still names the old address, so both are
+needed when all computers are lost. `endpoint` prints it again at any time.
+
 **A stolen key.** If somebody else may have the key of the server or an old backup, run
 `endpoint --new-key` in the same way.
 

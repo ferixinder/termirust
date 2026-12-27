@@ -29,6 +29,8 @@ enum Way {
 struct Form {
     way: Way,
     code: Entity<InputState>,
+    /// Where the server is now, for a recovery code from before.
+    address: Entity<InputState>,
     secrets: bool,
     draft: Option<Draft>,
 }
@@ -59,6 +61,7 @@ impl SyncPage {
         self.form = Some(Form {
             way,
             code,
+            address: text("", window, cx),
             secrets: false,
             draft: None,
         });
@@ -98,7 +101,8 @@ impl SyncPage {
                 self.form = None;
             }
             Way::Recover => {
-                send(Command::Recover(code), cx);
+                let address = value(&form.address, cx);
+                send(Command::Recover(code, address), cx);
                 self.form = None;
             }
         }
@@ -210,6 +214,10 @@ impl SyncPage {
             .child(code)
             .when(form.way == Way::Create, |this| {
                 this.child(self.secrets_choice(form.secrets, cx))
+            })
+            .when(form.way == Way::Recover, |this| {
+                let hint = small(t(Msg::SyncRecoverMoved, cx), cx);
+                this.child(input(Msg::SyncEndpointCode, &form.address, cx).child(hint))
             })
             .child(
                 h_flex()

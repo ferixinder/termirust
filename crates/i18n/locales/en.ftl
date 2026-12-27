@@ -428,6 +428,7 @@ sync-join-hint = On a computer that already syncs, open these settings and choos
 sync-invitation = Code from the other computer
 sync-recover-hint = For when none of your computers is left. If one still works, join that one instead.
 sync-recovery-code = Recovery code
+sync-recover-moved = Only if the address or key of the server has changed since you saved the recovery code. Run “termirust-sync endpoint” on the server and enter the code it prints.
 sync-endpoint = Change server address
 sync-endpoint-hint = Run “termirust-sync endpoint” on the server and enter the code it prints.
 sync-endpoint-code = Address code

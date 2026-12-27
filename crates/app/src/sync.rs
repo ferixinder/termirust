@@ -47,8 +47,9 @@ pub enum Command {
     Endpoint(String),
     Invite,
     Join(String),
-    /// Opens the account with a recovery code, to show what is there.
-    Recover(String),
+    /// Opens the account with a recovery code, to show what is there. The second is the code of
+    /// a server that has moved since, or empty.
+    Recover(String, String),
     /// Goes through with what [`Found::id`] names. Whether secrets are synced only matters
     /// without any content.
     Restore(u64, bool),
@@ -257,7 +258,7 @@ impl Sync {
         if !matches!(command, Command::Changed | Command::Forget) {
             self.error = None;
         }
-        if matches!(command, Command::Recover(_)) {
+        if matches!(command, Command::Recover(..)) {
             self.found = None;
         }
         if is_command(&command) {
@@ -568,7 +569,7 @@ fn work(
                 command,
                 Command::Sync | Command::Repair | Command::Accept | Command::Invite
             );
-        let is_round = !matches!(command, Command::Recover(_));
+        let is_round = !matches!(command, Command::Recover(..));
         let result = match command {
             _ if is_held => {
                 let wait = u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
@@ -587,10 +588,10 @@ fn work(
                 is_other = true;
                 engine.sync()
             }),
-            Command::Recover(code) => {
+            Command::Recover(code, address) => {
                 // Also when this one fails, the one before is not what the user wants.
                 recovery = None;
-                Recovery::open(vault, &mut connect(), &code).map(|opened| {
+                Recovery::open(vault, &mut connect(), &code, &address).map(|opened| {
                     let _ = events.send_blocking(Event::Found(Some(Found {
                         id: count,
                         records: opened.records(),

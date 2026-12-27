@@ -541,11 +541,11 @@ fn the_recovery_code_brings_everything_back() {
 
     let mut new = server.device();
     let vault = new.vault.vault.clone();
-    let wrong = Recovery::open(&vault, &mut new.wire, "no code");
+    let wrong = Recovery::open(&vault, &mut new.wire, "no code", "");
     assert!(matches!(wrong, Err(Error::WrongCode)));
     let (start, end) = code.split_at(20);
     let typed = format!(" {start} \n{end}\n");
-    let recovery = Recovery::open(&vault, &mut new.wire, &typed).expect("opened");
+    let recovery = Recovery::open(&vault, &mut new.wire, &typed, "").expect("opened");
     assert_eq!(recovery.records(), Some(2));
     assert_eq!(recovery.fault(), None);
     recovery
@@ -561,7 +561,7 @@ fn the_recovery_code_brings_everything_back() {
     // The one that was thrown out can come back without doubling its records.
     let vault = a.vault.vault.clone();
     rename(&a.vault, "changed");
-    let recovery = Recovery::open(&vault, &mut a.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut a.wire, &code, "").expect("opened");
     recovery
         .finish(&vault, &mut a.wire, false)
         .expect("recovered");
@@ -675,7 +675,7 @@ fn a_long_history_is_read_with_pauses() {
     let mut c = server.device();
     c.trouble.lock().expect("lock").reads = Some(1);
     let vault = c.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut c.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut c.wire, &code, "").expect("opened");
     assert_eq!(recovery.records(), Some(6));
     assert!(c.trouble.lock().expect("lock").pauses >= 3);
 }
@@ -759,13 +759,13 @@ fn a_recovery_survives_a_lost_answer() {
     for is_same in [true, false] {
         let mut new = server.device();
         let vault = new.vault.vault.clone();
-        let mut recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+        let mut recovery = Recovery::open(&vault, &mut new.wire, &code, "").expect("opened");
         new.lose("/epochs");
         let lost = recovery.finish(&vault, &mut new.wire, true);
         assert!(matches!(lost, Err(Error::Offline(_))));
         assert!(matches!(new.engine.sync(), Err(Error::Off)));
         if !is_same {
-            recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+            recovery = Recovery::open(&vault, &mut new.wire, &code, "").expect("opened");
         }
         let repeated = recovery.finish(&vault, &mut new.wire, true);
         repeated.expect("recovered");
@@ -799,18 +799,18 @@ fn a_repeated_recovery_sends_what_was_agreed_to_now() {
     });
     let mut new = server.device();
     let vault = new.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut new.wire, &code, "").expect("opened");
     assert_eq!(recovery.records(), None);
     new.trouble.lock().expect("lock").block = Some("/epochs");
     assert!(recovery.finish(&vault, &mut new.wire, true).is_err());
 
     // What was seen then cannot be hidden now.
     new.trouble.lock().expect("lock").head = Some(older);
-    let hidden = Recovery::open(&vault, &mut new.wire, &code);
+    let hidden = Recovery::open(&vault, &mut new.wire, &code, "");
     assert!(matches!(hidden, Err(Error::Rollback)));
     new.trouble.lock().expect("lock").head = None;
 
-    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut new.wire, &code, "").expect("opened");
     let finished = recovery.finish(&vault, &mut new.wire, false);
     finished.expect("recovered");
     assert!(!new.status().secrets);
@@ -818,7 +818,7 @@ fn a_repeated_recovery_sends_what_was_agreed_to_now() {
     // The server has the same, as the next one to read it finds out.
     let mut next = server.device();
     let vault = next.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut next.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut next.wire, &code, "").expect("opened");
     assert_eq!(recovery.records(), Some(0));
     let finished = recovery.finish(&vault, &mut next.wire, true);
     finished.expect("recovered");
@@ -837,7 +837,7 @@ fn a_wish_outlives_a_recovery_but_not_its_fulfilment() {
     a.trouble.lock().expect("lock").block = Some("/epochs");
     assert!(a.engine.sync_secrets(false).is_err());
     let vault = a.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut a.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut a.wire, &code, "").expect("opened");
     let finished = recovery.finish(&vault, &mut a.wire, true);
     finished.expect("recovered");
     a.sync();
@@ -863,7 +863,7 @@ fn a_recovery_the_server_only_claims_is_not_believed() {
     let (mut a, code) = server.first_device(true);
     let mut new = server.device();
     let vault = new.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut new.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut new.wire, &code, "").expect("opened");
     let pin = a.account().chain.pin();
     new.trouble.lock().expect("lock").fake = Some(("/epochs", pin));
     let claimed = recovery.finish(&vault, &mut new.wire, true);
@@ -879,7 +879,7 @@ fn recovering_into_the_same_vault_keeps_the_synced_passwords() {
     a.vault.put(&identity("secret"));
     a.sync();
     let vault = a.vault.vault.clone();
-    let recovery = Recovery::open(&vault, &mut a.wire, &code).expect("opened");
+    let recovery = Recovery::open(&vault, &mut a.wire, &code, "").expect("opened");
     let finished = recovery.finish(&vault, &mut a.wire, true);
     finished.expect("recovered");
     a.sync();
