@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use termirust_sync_protocol::relay::Upload;
+use termirust_sync_protocol::relay::{self, Upload};
 use termirust_sync_protocol::{Action, Endpoint, Id, Pin, Proposal, records};
 use termirust_sync_server::{Relay, http};
 
@@ -106,6 +106,11 @@ struct Trouble {
     block: Option<&'static str>,
     /// The same, but it gets this answer.
     fake: Option<(&'static str, Pin)>,
+    /// After the next request whose path ends like this, nobody is let in any more.
+    refuse: Option<&'static str>,
+    is_out: bool,
+    /// Nobody is let in, and this is the answer to why.
+    removal: Option<Vec<u8>>,
     /// What the server claims its head to be.
     head: Option<Pin>,
     /// How many reads the server allows until it wants a pause.
@@ -130,6 +135,23 @@ impl Transport for Wire {
         if trouble.block.is_some_and(|end| ask.path.ends_with(end)) {
             trouble.block = None;
             return Err(Error::Offline("blocked".into()));
+        }
+        trouble.is_out |= trouble.refuse.is_some_and(|end| ask.path.ends_with(end));
+        if let Some(page) = &trouble.removal
+            && ask.path.ends_with("/removal")
+        {
+            return Ok(Answer {
+                status: 200,
+                retry_after: None,
+                body: page.clone(),
+            });
+        }
+        if trouble.is_out || trouble.removal.is_some() {
+            return Ok(Answer {
+                status: 401,
+                retry_after: None,
+                body: Vec::new(),
+            });
         }
         let fake = &mut trouble.fake;
         if let Some((_, pin)) = fake.take_if(|(end, _)| ask.path.ends_with(*end)) {
@@ -492,7 +514,7 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     let lost = b.account().device;
     c.vault.put(&host("from c"));
     c.engine.remove(vec![lost]).expect("removed");
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     a.sync();
     let c_name = c.status().devices.into_iter().find(|d| d.is_this);
     assert!(
@@ -513,6 +535,141 @@ fn removed_devices_stay_out_and_others_hear_of_it() {
     Status::forget_news(&a.vault.vault).expect("forgotten");
     assert!(a.status().news.is_empty());
     assert_eq!(a.labels(), ["from c"]);
+}
+
+#[test]
+fn a_removed_device_deletes_what_the_account_has() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let login = identity("secret");
+    a.vault.put(&login);
+    a.vault.put(&host("shared"));
+    let mut b = add_device(&server, &mut a);
+    b.sync();
+    let theirs = b.vault.one::<Identity>().id;
+    rename(&b.vault, "changed there");
+    b.sync();
+    a.sync();
+    // Never sent, but it uses something that was.
+    let mut own = host("own");
+    own.settings.identity = Some(theirs);
+    b.vault.put(&own);
+    // Many pages of history, and more after the removal.
+    for count in 0..150 {
+        rename(&a.vault, &format!("name {count}"));
+        a.sync();
+    }
+    a.engine.remove(vec![b.account().device]).expect("removed");
+    a.vault.put(&host("later"));
+    a.sync();
+
+    // Nothing happens without the proof, whatever the server says.
+    b.trouble.lock().expect("lock").block = Some("/removal");
+    assert!(matches!(b.engine.sync(), Err(Error::Offline(_))));
+    assert_eq!(b.labels(), ["changed there", "own"]);
+
+    b.engine.take_changed();
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
+    assert!(b.engine.take_changed());
+    assert_eq!(b.labels(), ["own"]);
+    assert_eq!(b.vault.one::<Host>().settings.identity, None);
+    assert!(b.vault.all::<Identity>().is_empty());
+    assert!(Status::read(&b.vault.vault).expect("read").is_none());
+    assert!(matches!(b.engine.sync(), Err(Error::Off)));
+    assert_eq!(a.labels(), ["later", "name 149"]);
+}
+
+#[test]
+fn a_removal_on_another_branch_deletes_nothing() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("precious"));
+    let mut b = add_device(&server, &mut a);
+    b.sync();
+    // It has seen something signed that it could not use, so it still stands before that.
+    a.sync();
+    a.submit_batch(b"nonsense");
+    assert!(b.sync().problem.is_some());
+    assert_ne!(b.account().newest, b.account().chain.pin());
+
+    // A removal that starts from the older point, as a restored server would have it.
+    let account = b.account();
+    let keys = a.account().keys().expect("keys");
+    let roster = account.chain.roster().expect("a roster");
+    let mut left = roster.devices.clone();
+    left.retain(|bundle| bundle.id() != Some(account.device));
+    let content = account.state.encode().expect("encoded");
+    let removal = account
+        .chain
+        .propose_manifest(Action::Remove, &keys, roster.recovery, &left, &content)
+        .expect("signed");
+    let page = [relay::Object::Manifest(&removal.header)];
+    b.trouble.lock().expect("lock").removal = Some(relay::encode_after(&page).expect("page"));
+    assert!(matches!(b.engine.sync(), Err(Error::Rollback)));
+    assert_eq!(b.labels(), ["precious"]);
+    assert!(Status::read(&b.vault.vault).expect("read").is_some());
+}
+
+#[test]
+fn what_came_before_the_removal_is_still_reported() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    b.sync();
+    b.engine.take_changed();
+    a.vault.put(&host("new"));
+    a.sync();
+    // Removed between reading and sending, and then the network goes away.
+    b.vault.put(&host("own"));
+    {
+        let mut trouble = b.trouble.lock().expect("lock");
+        trouble.refuse = Some("/batches");
+        trouble.block = Some("/removal");
+    }
+    assert!(matches!(b.engine.sync(), Err(Error::Offline(_))));
+    assert_eq!(b.labels(), ["new", "own"]);
+    assert!(b.engine.take_changed());
+}
+
+#[test]
+fn a_host_key_that_was_trusted_here_too_stays() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    b.sync();
+    let trusted = || KnownHost {
+        id: KnownHostId::new(),
+        address: "a.example".into(),
+        port: 22,
+        key: KEY.into(),
+    };
+    a.vault.put(&trusted());
+    a.vault.put(&host("shared"));
+    a.sync();
+    b.sync();
+    b.vault.put(&trusted());
+    a.engine.remove(vec![b.account().device]).expect("removed");
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
+    assert!(b.labels().is_empty());
+    assert_eq!(b.vault.all::<KnownHost>().len(), 1);
+}
+
+#[test]
+fn a_locked_account_deletes_nothing() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("precious"));
+    a.sync();
+    let id = a.account().context().account;
+    let mut relay = Relay::reopen(&server.path).expect("opened");
+    relay.disable(id).expect("disabled");
+    assert!(matches!(a.engine.sync(), Err(Error::Removed)));
+    assert_eq!(a.labels(), ["precious"]);
+    relay.enable(id).expect("enabled");
+    a.sync();
+    relay.delete(id).expect("deleted");
+    assert!(matches!(a.engine.sync(), Err(Error::Removed)));
+    assert_eq!(a.labels(), ["precious"]);
 }
 
 #[test]
@@ -697,7 +854,7 @@ fn a_removed_device_does_not_get_what_was_waiting() {
         (before.epoch + 1, 1)
     );
     assert_ne!(after.key.to_bytes(), key);
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     assert!(b.vault.all::<Identity>().is_empty());
 
     // Nor does anybody get a secret that was entered just before they were turned off.
@@ -728,7 +885,7 @@ fn what_was_meant_to_go_first_still_does_after_a_failure() {
     a.sync();
     assert_eq!(a.account().chain.pin().epoch, before.epoch + 1);
     assert_eq!(a.status().devices.len(), 1);
-    assert!(matches!(b.engine.sync(), Err(Error::Removed)));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
     assert!(b.vault.all::<Identity>().is_empty());
 
     let mut c = add_device(&server, &mut a);

@@ -299,7 +299,7 @@ impl Server {
                 self.charge(Key::ChallengeAccount(account))?;
                 return Ok(None);
             }
-            Session => {
+            Session | Removal => {
                 self.charge(Key::LoginIp(ip))?;
                 self.charge(Key::LoginAccount(account))?;
                 return Ok(None);

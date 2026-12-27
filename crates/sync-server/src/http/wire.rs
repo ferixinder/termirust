@@ -70,6 +70,7 @@ pub(super) fn bearer(headers: &HeaderMap) -> Result<Secret> {
 pub(super) enum Operation {
     Challenge,
     Session,
+    Removal,
     Head,
     After(Hash, Hash),
     Blob(Hash),
@@ -113,6 +114,7 @@ pub(super) fn route(parts: &Parts) -> Result<Option<(Id, Operation)>> {
     let op = match (parts.method.as_str(), segments.as_slice()) {
         ("POST", ["challenge"]) => Challenge,
         ("POST", ["session"]) => Session,
+        ("POST", ["removal"]) => Removal,
         ("GET", ["head"]) => Head,
         ("GET", ["after", h, target]) => After(hex(h)?, hex(target)?),
         ("GET", ["blob", d]) => Blob(hex(d)?),
@@ -142,6 +144,7 @@ impl Operation {
         let data = match self {
             Challenge => db.challenge(a, body, now)?.to_vec(),
             Session => db.session(a, body, now)?.0.to_vec(),
+            Removal => db.removal(a, body)?,
             Head => db.head(a, token, now)?.encode()?.to_vec(),
             After(h, target) => db.after(a, token, h, target, now)?,
             Blob(d) => db.blob(a, token, d, now)?,

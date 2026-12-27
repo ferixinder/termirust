@@ -1,6 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use termirust_sync_protocol::{
-    Action, Bundle, Chain, Context, Decoder, Hash, Id, MAX_HEADER, Pin, Roster, hash,
+    Action, Bundle, Chain, Context, Decoder, Hash, Id, Login, MAX_HEADER, Pin, Roster, hash,
+    listed_devices,
     relay::{self, Object, Upload},
 };
 
@@ -123,17 +124,76 @@ impl Relay {
                 Ok((r.get::<_, bool>(0)?, r.get::<_, Vec<u8>>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let objects: Vec<_> = page
-            .iter()
-            .map(|(epoch, bytes)| {
-                if *epoch {
-                    Object::Manifest(bytes)
-                } else {
-                    Object::Batch(bytes)
-                }
-            })
-            .collect();
-        stored(relay::encode_after(&objects))
+        encode_page(&page)
+    }
+
+    /// The signed history after the head that a device knows, up to the change that took it
+    /// off the list. It cannot log in any more, but only this proves to it that another device
+    /// wanted that, and not the server.
+    pub fn removal(&mut self, account: Id, body: &[u8]) -> Result<Vec<u8>> {
+        // Always check a signature, also for unknown accounts, heads and devices.
+        let mut padded = [0; 112];
+        let len = body.len().min(padded.len());
+        padded[..len].copy_from_slice(&body[..len]);
+        let request = Login::decode(&padded)?;
+        let head = request.challenge();
+        let dummy = stored(Bundle::decode(&self.dummy))?;
+        let tx = self.db.transaction()?;
+        let cfg = config(&tx)?;
+        let known: Option<(i64, Vec<u8>)> = tx
+            .query_row(
+                "SELECT o.position, m.header FROM objects o
+                 JOIN accounts a ON a.id=o.account AND NOT a.disabled
+                 JOIN objects m ON m.account=o.account AND m.epoch=o.epoch AND m.sequence=0
+                 WHERE o.account=? AND o.signed_id=?",
+                params![account.bytes(), head],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let mut found = None;
+        if let Some((position, manifest)) = known {
+            let devices = stored(listed_devices(&manifest))?;
+            let device = devices.into_iter().find(|b| b.id() == request.device());
+            found = device.map(|device| (position, device));
+        }
+        let ctx = match found {
+            Some(_) => context(&tx, account)?,
+            None => Context {
+                instance: cfg.instance,
+                account,
+                vault: account,
+            },
+        };
+        let bundle = found.map_or(dummy, |(_, device)| device);
+        let verified = request.verify_leave(ctx, &cfg.endpoint, bundle);
+        let (Some((start, _)), Ok(()), true) = (found, verified, body.len() == padded.len()) else {
+            return Err(Error::Unauthorized);
+        };
+        // Whoever is still on the list can log in and ask for all of it.
+        let is_member: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM members WHERE account=? AND device=?)",
+            params![account.bytes(), relay::challenge_request(bundle.id())],
+            |r| r.get(0),
+        )?;
+        if is_member {
+            return Err(Error::Conflict);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT sequence=0,header FROM objects
+            WHERE account=? AND position>? ORDER BY position LIMIT 64",
+        )?;
+        let mut rows = stmt.query(params![account.bytes(), start])?;
+        let mut page: Vec<(bool, Vec<u8>)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (is_epoch, header) = (row.get(0)?, row.get::<_, Vec<u8>>(1)?);
+            let is_last = is_epoch && !stored(listed_devices(&header))?.contains(&bundle);
+            page.push((is_epoch, header));
+            // What came later is none of its business.
+            if is_last {
+                break;
+            }
+        }
+        encode_page(&page)
     }
 
     pub fn blob(&mut self, account: Id, bearer: &[u8], digest: Hash, now: i64) -> Result<Vec<u8>> {
@@ -220,6 +280,14 @@ impl Relay {
         }
         append(tx, &chain, upload, author, digest, action, now)
     }
+}
+
+fn encode_page(page: &[(bool, Vec<u8>)]) -> Result<Vec<u8>> {
+    let objects = page.iter().map(|(is_epoch, bytes)| match is_epoch {
+        true => Object::Manifest(bytes),
+        false => Object::Batch(bytes),
+    });
+    stored(relay::encode_after(&objects.collect::<Vec<_>>()))
 }
 
 fn resume(db: &Connection, account: Id, pin: Pin) -> Result<Chain> {

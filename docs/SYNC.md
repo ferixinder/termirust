@@ -32,7 +32,8 @@ Relay and proxy see opaque IDs, public sync keys, membership, authors, order, ha
 padded lengths, IPs and timing. SSH addresses, names, keys, row IDs and content stay
 encrypted. The relay can destroy data, hide revocation and maintain forks. Keep backups.
 OS access may suffice without a master password. Copied password vaults permit offline
-guesses. No remote wipe or forward secrecy.
+guesses. A removed device deletes the synced records itself when it hears of it, but nobody
+can force a stolen one to. No forward secrecy.
 
 ### Wire conventions (v1)
 
@@ -289,6 +290,7 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
 | POST /accounts | token \|\| B(M) \|\| B(Z) → 201 pin |
 | POST a/challenge | D → random challenge h |
 | POST a/session | D \|\| h \|\| Sign("login",E \|\| D \|\| h) → session token |
+| POST a/removal | D \|\| head \|\| Sign("leave",E \|\| bundle \|\| head) → like after, up to the M that drops D |
 | GET a/head | → pin |
 | GET a/after/{head}/{targetHead} | → L(type:u8 \|\| B(object)), 1 M or 2 T, after head through target, at most 64, zero head starts at genesis |
 | GET a/blob/{digest} | → raw Z or Y by H(blob), current epoch only |
@@ -325,7 +327,12 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   authentication: challenge returns random bytes for any well-formed A and D and
   stores them only for a listed device or R. Every failed session gives the same 401
   after the same signature check. Unlisted A gives 404 like a missing slot. Outside pairing,
-  on 401 reauthenticate once, then pause and show possible removal.
+  on 401 reauthenticate once, then ask for the removal. The relay checks the signature with
+  the bundle listed at that head, and answers 401 for anything unknown and 409 for a current
+  device. Its word alone never deletes anything: verify every step from the durable pin to an
+  action 2 without this device. Only then delete all rows the account has, also those in a
+  conflict, and forget the account. Rows that were never sent stay. After action 4, or
+  without a proof, keep everything and show possible removal.
 
 ### Bounds and deployment
 

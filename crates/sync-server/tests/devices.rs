@@ -333,11 +333,8 @@ fn two_computers_share_a_vault_from_setup_to_recovery() {
     patient(|| first.engine.remove(vec![lost[0].id])).expect("removed");
     first.add("delta", None);
     first.sync();
-    assert!(matches!(
-        patient(|| second.engine.sync()),
-        Err(Error::Removed)
-    ));
-    assert!(!second.labels().contains(&"delta".to_owned()));
+    assert!(matches!(patient(|| second.engine.sync()), Err(Error::Left)));
+    assert!(second.labels().is_empty());
 
     // All computers are gone. The code on paper still names the old key.
     let expected = first.labels();
