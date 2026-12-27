@@ -13,11 +13,12 @@ Publish the repository when 2A is complete.
    Paste it in the app and confirm the origin and key pin. The app creates the account,
    shows a recovery code once and checks a readback. Store it offline.
 2. Start empty. Preview hosts, groups, identities, software keys, proxies, forwards,
-   snippets and dependencies. Ask once at setup whether to include passwords,
-   private keys and passphrases. The choice covers future edits and can change in
+   snippets and dependencies. Passwords, private keys and passphrases are included unless
+   the user turns that off at setup. The choice covers future edits and can change in
    vault settings. Warn that notes and scripts can contain secrets either way.
 3. Choose **Add device** on a trusted unlocked computer. Transfer the invitation.
    Approve matching codes on both screens in person. No recovery code needed.
+   Or set a user name and password once, see [sign-in](#sign-in-with-a-password).
 4. Show all devices with fingerprints and this device marked. Announce each addition
    on every client when seen, even across missed epochs. A stolen unlocked computer
    can read secrets, add another computer or remove yours. Review the whole list.
@@ -278,6 +279,89 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    Conflicting accepted paths require manual comparison and import into a new vault.
    Two racing proposals alone prove nothing. A withheld tail or isolated fork can
    remain undetected forever. A rolled-back local database also loses pin protection.
+
+### Sign-in with a password
+
+Not built yet. A new computer needs only the address of the server, a user name and a
+password, and gets everything without another computer. The relay still cannot read content.
+
+- Use OPAQUE ([RFC 9807](https://www.rfc-editor.org/rfc/rfc9807)) with ristretto255, SHA-512,
+  3DH and Argon2id (64 MiB, 3 passes, 4 lanes) as fixed parameters. The relay cannot choose
+  weaker ones. The password and anything that allows cheap guesses never leave the client.
+  Context is `"termirust-sync sign-in" || u16(1)`, client identity the user name.
+- A user name is 3 to 32 characters of `a-z 0-9 . _ -`, folded to lower case before use,
+  unique on the relay. Normalize a password to NFC, 12 to 256 characters. Refuse the user name,
+  few different characters and a short list of common ones. The relay cannot check any of
+  this.
+- The **sign-in device** S is a normal member of the roster that no computer is. Its two
+  secrets exist only in the locker. So the history rules, signatures and envelopes stay the
+  same, and 0.2 clients keep working. It takes one of the 16 places.
+- Locker `N || Seal'`, where the plaintext is `u16(1) || P || genesisHash || pin || D_S ||
+  signing:32 || wrapping:32`, the pin is one that lists S, and the key is
+  `HKDF(export_key, "termirust-sync locker" || u16(1) || B(name))`, XChaCha20-Poly1305 with a
+  random nonce N and the user name as AAD.
+
+**Setting it.** Any device in the roster can, because it could add a computer anyway. Say so
+in the app. On the first computer it follows the setup code.
+
+1. Generate S. Save its secrets with the pending request under local encryption. Add S with
+   action 1. Wait until the verified history lists it.
+2. Register with OPAQUE over the pinned, logged in connection, then upload name, D_S, the
+   record and the locker in one request. The relay requires D_S in the current roster and
+   replaces the entry of the account atomically. 409 when another account has the name.
+3. Sign in once with the typed password to prove that it works. Only then erase the
+   secrets of S here and remove the sign-in device from before with action 2.
+
+After a failure go on with the saved S, or remove it. Changing the password always means
+a new S. Somebody who knew the old one and kept the locker cannot use it any more.
+
+**Signing in.**
+
+1. Take the address as typed, add `https://`, refuse any other scheme. Connect with TLS 1.3.
+   A self-signed certificate cannot be checked yet, so accept it for the two OPAQUE messages
+   only. Send no token or other secret on this connection, and take nothing from it that is
+   not authenticated in step 2. Remember the hash of the server's key.
+2. OPAQUE authenticates both sides. The last answer is `B(E) || B(locker) || tag`, with
+   `tag = HMAC-SHA256(HKDF(session_key, "termirust-sync answer"), B(E) || B(locker))`. Check it
+   before use. Somebody in between gets one guess for each attempt of the user, nothing to
+   guess offline, and no locker that opens.
+3. Close that connection. Connect to E with its pin or, when that is zero, with the normal
+   check of certificates. The address must be the one that was typed, or the user confirms it.
+4. As S, log in, verify the history from the genesis hash through the pin of the locker and
+   open the snapshot. Save the keys of the new computer, then sign action 1 for it at the head.
+   On 409 verify again and repeat. After a lost answer go on with the saved keys.
+5. Enter as after pairing. Erase the secrets of S and all keys derived from the password.
+
+Records that are already on the computer are kept and sent, as after pairing. All other
+computers announce the new one.
+
+**On the relay.** One table holds account, name, D_S, record and locker. It also keeps one OPAQUE
+server setup, which is part of backups. Without it every password has to be set again from a
+connected computer. Delete the entry in the same transaction in which S leaves the
+roster, also after recovery. Disable and delete cover it.
+
+- An unknown or disabled name gets a well-formed answer from the same setup, the same status
+  and about the same time. Pending logins live in RAM for 60 seconds, at most 256, once only.
+- Per rolling minute allow 5 starts per IP and 10 per name. Per name count failed logins and
+  allow 100 a day. Others can use this up to keep a new computer out, but connected computers
+  do not notice, and pairing still works.
+
+| Method and path | Request → response |
+| --- | --- |
+| POST /signin | B(name) \|\| B(KE1) → login:16 \|\| B(KE2) |
+| POST /signin/{login} | B(KE3) → B(E) \|\| B(locker) \|\| tag, or 401 |
+| POST a/signin/start | B(name) \|\| B(request) → B(response) |
+| POST a/signin | B(name) \|\| D_S \|\| B(record) \|\| B(locker) → 204 |
+| GET a/signin | → B(name) \|\| D_S, 404 when it is not set |
+| DELETE a/signin | → 204 |
+
+**What it costs.** Whoever takes the relay's database can guess the password offline at the
+price of Argon2id and, when it is found, read everything. A long password is the only protection
+from that, and the app says so. Whoever learns the password can read everything and add
+computers until it is changed. Removing a computer does not change the password: ask about it
+in the same dialog. Until the head is reached the relay can hide what happened after the
+locker's pin, for example a removed computer. The forgotten password can be set again on any
+connected computer. Without one only the recovery code helps.
 
 ### Relay API
 
