@@ -165,6 +165,64 @@ fn an_unproven_password_does_not_replace_the_one_before() {
 }
 
 #[test]
+fn a_password_that_may_have_arrived_never_shares_its_keys() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.set(FIRST).expect("set");
+    a.lose(" /signin");
+    assert!(matches!(a.set(SECOND), Err(Error::Offline(_))));
+    a.sync();
+    let listed = a.status().devices;
+    let listed: Vec<_> = listed.iter().filter(|device| device.is_signin).collect();
+    assert_eq!(listed.len(), 2);
+    let sent = listed.iter().find(|device| {
+        let signin = a.status().signin.expect("the first");
+        device.id != signin.device
+    });
+    let sent = sent.expect("the second").id;
+    // The server has it, and says that it has nothing.
+    a.trouble.lock().expect("lock").missing = Some("/signin");
+    a.set(&generate_password().expect("random"))
+        .expect_err("refused");
+    let status = a.status();
+    assert!(status.devices.iter().all(|device| device.id != sent));
+    a.trouble.lock().expect("lock").missing = None;
+    assert!(is_wrong(a.open(SECOND)));
+    let last = generate_password().expect("random");
+    a.set(&last).expect("set");
+    assert!(a.is_tidy(1));
+    a.open(&last).map(|_| ()).expect("the last one works");
+}
+
+#[test]
+fn two_computers_that_set_a_password_leave_one_that_works() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.set(FIRST).expect("set");
+    let mut b = add_device(&server, &mut a);
+    // The first one has seen its password work, and has not removed the old one yet.
+    let (done, result) = channel();
+    let other: Event = Box::new(move || {
+        let set = b.set("copper tunnel feather moon");
+        done.send((b, set)).expect("told");
+    });
+    let events = [("/v1/signin", Box::new(|| ()) as Event), ("/head", other)];
+    a.trouble.lock().expect("lock").events.extend(events);
+    assert!(matches!(a.set(SECOND), Err(Error::Busy { .. })));
+    let (mut b, set) = result.recv().expect("it has happened");
+    set.expect("set");
+    a.open("copper tunnel feather moon")
+        .map(|_| ())
+        .expect("the later one works");
+    assert!(is_wrong(a.open(SECOND)));
+    assert!(is_wrong(a.open(FIRST)));
+    assert!(b.is_tidy(2));
+    a.set(SECOND).expect("again");
+    assert!(a.is_tidy(2));
+    a.open(SECOND).map(|_| ()).expect("the new one works");
+}
+
+#[test]
 fn a_new_computer_is_added_only_once() {
     let server = Server::start();
     let (mut a, _) = server.first_device(true);

@@ -104,7 +104,7 @@ impl Status {
             let news = news.collect::<Result<_>>()?;
             let devices = account.devices();
             let signins = SignIns::load(w)?;
-            let draft = signins.draft.map(|draft| draft.id());
+            let draft = signins.draft;
             // Usually there is one. Another one comes from another computer in between.
             let mut listed = account.signins().filter(|id| Some(outer(*id)) != draft);
             let signin = listed.next().map(|device| SignedIn {

@@ -317,25 +317,28 @@ guessing the password offline, one run of Argon2id per guess.
 in the app. On the first computer it follows the setup code.
 
 1. Sync. Require a free place in the roster and room for two epochs, or stop and keep what is
-   there. Save as pending under local encryption: the secrets of S and the entry's D_S from
-   before, when there is one. Then add S with action 1.
+   there. Ask for the entry's D_S from before, when there is one. Then make a new S, save its ID
+   as pending and add it with action 1. In this order.
 2. Register with OPAQUE over the pinned, logged in connection. Upload the name, the D_S from
    before, the new D_S, the record and the locker in one request. In one transaction the relay
    requires the new D_S in the current roster, the entry to be the one from before and the name
    to be free, and replaces the entry. Otherwise 409.
 3. Sign in once with the typed password over the pinned connection, up to opening the locker,
    to prove that it works.
-4. Remove every other S in the verified history with action 2. Until that has happened say
-   that the old password may still work. Then ask the relay once more, and report success only
-   when this S is listed and is the entry: another computer could have set one at the same time.
+4. Remove every other S with action 2 that the verified history listed before the upload of
+   step 2. Until that has happened say that the old password may still work. Leave an S that
+   was listed later: another computer may be replacing this password with it, and without it
+   neither would work. One that was listed before cannot be, because its maker asked for the
+   entry even earlier, so the relay refuses it. Then ask the relay once more, and report
+   success only when this S is the entry and the only one listed.
 
 The password itself is never saved. After a restart, an error or a lost answer look at the
 verified history and at the entry first. Until step 3 has worked say that it is unfinished,
 remove nothing, and ask for the password again or turn it off. That the relay names S as the
-entry proves nothing. The next try uses
-the same S, listed or not, so a lost request that arrives late adds nothing unknown. It takes a
-new S when this one is the entry by then, because that belongs to the password typed before, or
-when it has left. Never add an S again that has left.
+entry proves nothing, and that it does not name it neither: the password may have arrived. So
+the secrets of S are never saved, and every try makes a new one. It first removes the S of the
+try before, unless the relay names that as the entry. Then it goes in step 4, like every S that
+a lost request adds late.
 
 Changing the password always means a new S. That protects what is written after the change is
 complete. Whoever has the old password and an old copy of the relay's data can read
