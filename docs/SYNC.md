@@ -76,7 +76,7 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    - 2 remove one or more, surviving device signs. 3 compact, unchanged list,
      any current device signs. 4 recover, R signs, replace all with one fresh device.
    - 5 change secret preference, unchanged list, any current device signs. It must flip
-     the flag. Every other action keeps it.
+     the flag. Every other action keeps it, except recovery with an empty snapshot.
 2. Draw a fresh 32-byte epoch secret S for **every** proposal. For R then each listed
    device, [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180) seal S separately
    (X25519/HKDF-SHA256 0x0020, HKDF-SHA256 0x0001, ChaCha20Poly1305 0x0003).
@@ -132,8 +132,10 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
   verify inclusion with the replacement device and wipe recovery material on exit.
   If the current snapshot or R's envelope is unusable and no local state exists, warn,
-  then sign action 4 with an empty snapshot and the same secrets flag. Data then comes
-  only from a backup or another computer. A new computer cannot establish freshness beyond its independent anchor.
+  then sign action 4 with an empty snapshot. The old secrets flag is unreadable, so ask
+  again and default to 0. Later pushes and imports follow the new flag. Data then comes
+  only from a backup or another computer. A new computer cannot establish freshness beyond
+  its independent anchor.
 
 ### Records and local storage
 
@@ -244,7 +246,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
    the last valid state. If a valid snapshot differs, pause and show
    the difference. The user either accepts it, with the lost edits kept as conflicts, or
-   removes its signer. This also resolves two honest devices that saw different content. Across pruned data clients trust the authorized checkpoint signer for contents.
+   removes its signer with action 2 from the last valid state. This also resolves two honest
+   devices that saw different content. Across pruned data clients trust the authorized
+   checkpoint signer for contents.
    Review pending work normally.
 7. Offer independent pin export and comparison. For unequal heights verify ancestry.
    Conflicting accepted paths require manual comparison and import into a new vault.
