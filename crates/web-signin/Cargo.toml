@@ -1,0 +1,26 @@
+[package]
+name = "termirust-web-signin"
+description = "The sign-in with a password for the page of the sync server, as WebAssembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+termirust-sync-protocol = { path = "../sync-protocol" }
+# Has to be the version of wasm-bindgen-cli-support in crates/sync-server.
+wasm-bindgen = "=0.2.131"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Takes the randomness from the browser.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[lints]
+workspace = true

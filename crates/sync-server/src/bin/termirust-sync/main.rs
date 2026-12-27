@@ -32,6 +32,9 @@ Usage: termirust-sync [--config FILE] COMMAND
   accounts           List the accounts
   disable ACCOUNT    Lock an account out and keep its data
   enable ACCOUNT     Let it in again
+  admin ACCOUNT      Let an account manage the others on the page of the server
+  admin ACCOUNT --off
+                     Take that back
   delete ACCOUNT --yes
                      Delete an account and its data for good
   endpoint           Print the code that tells devices the address and key of this server
@@ -86,12 +89,17 @@ fn main() -> Result<()> {
                 } else {
                     "enabled"
                 };
-                println!("{} {state} {} KiB", name(account.id), bytes.div_ceil(1024));
+                let size = bytes.div_ceil(1024);
+                let user = account.name.as_deref().unwrap_or("-");
+                let admin = if account.is_admin { " admin" } else { "" };
+                println!("{} {state} {size} KiB {user}{admin}", name(account.id));
             }
             Ok(())
         }
         ["disable", account] => Ok(reopen(&settings)?.disable(id(account)?)?),
         ["enable", account] => Ok(reopen(&settings)?.enable(id(account)?)?),
+        ["admin", account] => Ok(reopen(&settings)?.set_admin(id(account)?, true)?),
+        ["admin", account, "--off"] => Ok(reopen(&settings)?.set_admin(id(account)?, false)?),
         ["delete", account, "--yes"] => Ok(reopen(&settings)?.delete(id(account)?)?),
         ["delete", _] => bail!("add --yes to delete the account and its data for good"),
         ["backup", directory] => backup(&settings, Path::new(directory), false),

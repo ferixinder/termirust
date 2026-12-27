@@ -21,6 +21,13 @@ pub(crate) struct Known {
     locker: Vec<u8>,
 }
 
+/// Who has signed in. Another password has another device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Owner {
+    pub account: Id,
+    pub device: Id,
+}
+
 fn known(db: &Connection, name: &UserName) -> Result<Option<Known>> {
     let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
     let found = db
@@ -43,7 +50,7 @@ fn known(db: &Connection, name: &UserName) -> Result<Option<Known>> {
         .transpose()
 }
 
-fn current(db: &Connection, account: Id) -> Result<Option<(UserName, Id)>> {
+pub(crate) fn current(db: &Connection, account: Id) -> Result<Option<(UserName, Id)>> {
     let found: Option<(String, _)> = db
         .query_row(
             "SELECT name,device FROM signins WHERE account=?",
@@ -185,18 +192,23 @@ impl Relay {
         Ok((login, response))
     }
 
-    pub(crate) fn signin_finish(&self, login: Login, proof: &[u8]) -> Result<Vec<u8>> {
+    /// Returns the answer with the locker, and whose it is.
+    pub(crate) fn signin_finish(&self, login: Login, proof: &[u8]) -> Result<(Vec<u8>, Owner)> {
         // The password can have changed in the meantime, or the account is locked by now.
         let known = known(&self.db, &login.name)?;
         let is_current = known.is_some() && known == login.known;
         let endpoint = config(&self.db)?.endpoint;
         let nothing = vec![0; SEALED_LOCKER];
+        let owner = known.as_ref().map(|known| Owner {
+            account: known.account,
+            device: known.device,
+        });
         let locker = known.map_or(nothing, |known| known.locker);
         // Also for those that cannot be right, so that all take the same time.
         let answer = login.pending.finish(proof, &endpoint, &locker);
-        match answer {
-            Ok(answer) if is_current => Ok(answer),
-            Err(protocol::Error::Random) => Err(Error::Unavailable),
+        match (answer, owner) {
+            (Ok(answer), Some(owner)) if is_current => Ok((answer, owner)),
+            (Err(protocol::Error::Random), _) => Err(Error::Unavailable),
             _ => Err(Error::Unauthorized),
         }
     }

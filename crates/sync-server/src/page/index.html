@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="color-scheme" content="light dark">
+    <title>termirust sync</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/panel.css">
+    <script type="module" src="/panel.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="brand"><img src="/icon.svg" alt="" width="24" height="24"> termirust sync</span>
+      <span class="who" id="who"></span>
+      <button class="plain" id="language" type="button"></button>
+      <button class="plain" id="logout" type="button" data-text="logout" hidden></button>
+    </header>
+    <main>
+      <p class="message" id="message" role="alert" hidden></p>
+
+      <form class="card" id="login" hidden>
+        <h1 data-text="login"></h1>
+        <p class="muted" data-text="loginHint"></p>
+        <label><span data-text="name"></span>
+          <input id="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+        </label>
+        <label><span data-text="password"></span>
+          <input id="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button class="main" id="submit" data-text="login"></button>
+        <p class="muted" id="working" role="status" data-text="working" hidden></p>
+      </form>
+
+      <div id="panel" hidden>
+        <section class="card">
+          <h1 data-text="computers"></h1>
+          <p class="muted" data-text="computersHint"></p>
+          <ul id="computers"></ul>
+          <p class="muted" id="space"></p>
+        </section>
+        <section class="card" id="admin" hidden>
+          <h1 data-text="accounts"></h1>
+          <p class="muted" id="places"></p>
+          <ul id="accounts"></ul>
+          <button type="button" id="enroll" data-text="enroll"></button>
+          <div id="code" hidden>
+            <p data-text="codeHint"></p>
+            <textarea id="value" readonly rows="4" spellcheck="false"></textarea>
+            <button type="button" id="copy" data-text="copy"></button>
+          </div>
+        </section>
+        <p class="muted" id="version"></p>
+      </div>
+      <noscript>This page needs JavaScript. / Bu sayfa için JavaScript gerekir.</noscript>
+    </main>
+  </body>
+</html>

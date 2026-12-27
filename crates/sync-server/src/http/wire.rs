@@ -14,17 +14,24 @@ use zeroize::Zeroizing;
 use super::{Options, Reply, limits};
 use crate::{Error, Relay, Result};
 
-fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
+pub(super) fn single<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
 }
 
 pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<IpAddr> {
-    let headers = &parts.headers;
-    if headers.contains_key(header::ORIGIN) {
+    // No browser has anything to do here. For the page see `page`.
+    if parts.headers.contains_key(header::ORIGIN) {
         return Err(Error::Forbidden);
     }
+    check(parts, "application/octet-stream")?;
+    address(parts, peer, options)
+}
+
+/// Whether the request is one that can be read. `kind` is that of the content.
+pub(super) fn check(parts: &Parts, kind: &str) -> Result<()> {
+    let headers = &parts.headers;
     if parts.uri.query().is_some()
         || headers.contains_key(header::CONTENT_ENCODING)
         || (headers.contains_key(header::TRANSFER_ENCODING)
@@ -32,7 +39,7 @@ pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<I
                 .is_some_and(|s| s.eq_ignore_ascii_case("chunked")))
         || (parts.method == Method::POST
             && !single(headers, &header::CONTENT_TYPE)
-                .is_some_and(|s| s.eq_ignore_ascii_case("application/octet-stream")))
+                .is_some_and(|s| s.eq_ignore_ascii_case(kind)))
     {
         return Err(Error::Invalid);
     }
@@ -45,9 +52,14 @@ pub(super) fn client(parts: &Parts, peer: IpAddr, options: &Options) -> Result<I
     {
         return Err(Error::Invalid);
     }
+    Ok(())
+}
+
+/// The network of the client, also behind a proxy.
+pub(super) fn address(parts: &Parts, peer: IpAddr, options: &Options) -> Result<IpAddr> {
     let ip = match &options.proxy {
         Some((trusted, name)) if trusted.iter().any(|ip| ip.to_canonical() == peer) => {
-            single(headers, name)
+            single(&parts.headers, name)
                 .and_then(|s| s.parse().ok())
                 .ok_or(Error::Invalid)?
         }
@@ -88,6 +100,7 @@ pub(super) enum Operation {
     Register,
     SetSignIn,
     SignIn,
+    Name,
 }
 
 pub(super) enum Route {
@@ -98,7 +111,7 @@ pub(super) enum Route {
     Account(Id, Operation),
 }
 
-fn hex<const N: usize>(value: &str) -> Result<[u8; N]> {
+pub(super) fn hex<const N: usize>(value: &str) -> Result<[u8; N]> {
     if value.len() != N * 2
         || !value
             .bytes()
@@ -149,6 +162,7 @@ pub(super) fn route(parts: &Parts) -> Result<Route> {
         ("POST", ["signin", "start"]) => Register,
         ("POST", ["signin"]) => SetSignIn,
         ("GET", ["signin"]) => SignIn,
+        ("POST", ["name"]) => Name,
         _ => return Err(Error::Missing),
     };
     Ok(Route::Account(Id::new(hex(id)?)?, op))
@@ -209,6 +223,10 @@ impl Operation {
                 return Ok((StatusCode::NO_CONTENT, vec![]));
             }
             SignIn => db.signin_current(a, token, now)?,
+            Name => {
+                db.name_computer(a, token, body, now)?;
+                return Ok((StatusCode::NO_CONTENT, vec![]));
+            }
         };
         Ok((StatusCode::OK, data))
     }

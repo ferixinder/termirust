@@ -3,7 +3,7 @@ use termirust_sync_protocol::{
     Bundle, Context, Hash, Id, Login, Pin, Secret, SetupCode, hash, relay,
 };
 
-use crate::{Error, Relay, Result, config, limit, stored};
+use crate::{Error, Relay, Result, config, limit, panel, stored};
 
 pub(crate) struct Access {
     pub device: Option<Id>,
@@ -23,7 +23,9 @@ pub(crate) fn authorize(db: &Connection, account: Id, bearer: &[u8], now: i64) -
             "SELECT s.device,s.manifest,a.pin FROM sessions s
          JOIN accounts a ON a.id=s.account
          JOIN members m ON m.account=s.account AND m.device=s.device
-         WHERE s.account=? AND s.hash=? AND s.expires>? AND NOT a.disabled",
+         LEFT JOIN computers c ON c.account=s.account AND c.device=s.device
+         WHERE s.account=? AND s.hash=? AND s.expires>? AND NOT a.disabled
+         AND NOT coalesce(c.locked,0)",
             params![account.bytes(), hash(token.0.as_ref()), now],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -149,6 +151,11 @@ impl Relay {
         if verified.is_err() || !listed || valid != Some(true) || body.len() != padded.len() {
             tx.commit()?;
             return Err(Error::Unauthorized);
+        }
+        if panel::arrive(&tx, account, &device, now)? {
+            tx.commit()?;
+            // It has proven who it is, so it may know. Otherwise it would look for its removal.
+            return Err(Error::Forbidden);
         }
         let token = Secret::generate()?;
         tx.execute("DELETE FROM sessions WHERE expires<=?", [now])?;

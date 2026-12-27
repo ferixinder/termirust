@@ -57,16 +57,19 @@ impl Relay {
         let genesis = chain.verify_manifest(upload.header)?;
         genesis.check_blob(upload.blob)?;
         let pin = genesis.pin();
-        if tx.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, u32>(0))? >= max {
+        let count: u32 = tx.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?;
+        if count >= max {
             return Err(Error::Quota);
         }
         if tx.execute(
-            "INSERT INTO accounts(id,vault,genesis,pin) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO accounts(id,vault,genesis,pin,admin) VALUES(?,?,?,?,?)
+             ON CONFLICT(id) DO NOTHING",
             params![
                 ctx.account.bytes(),
                 ctx.vault.bytes(),
                 pin.head,
-                pin.encode()?
+                pin.encode()?,
+                count == 0
             ],
         )? == 0
         {
@@ -388,6 +391,7 @@ fn append(
             )?;
         }
         signin::retire(&tx, account)?;
+        panel::retire(&tx, account)?;
         if matches!(action, Action::Remove | Action::Recover) {
             let mut insert = tx.prepare("INSERT INTO retired VALUES(?,?)")?;
             for id in &roster.retired_ids {

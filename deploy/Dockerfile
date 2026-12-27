@@ -16,7 +16,7 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends "$package" "libc6-dev-$TARGETARCH-cross" || \
       apt-get install -y --no-install-recommends gcc libc6-dev; \
-    rustup target add "$target"; \
+    rustup target add "$target" wasm32-unknown-unknown; \
     gcc="$cpu-linux-gnu-gcc"; \
     export "CC_${cpu}_unknown_linux_gnu=$gcc"; \
     export "CARGO_TARGET_$(echo "$cpu" | tr a-z A-Z)_UNKNOWN_LINUX_GNU_LINKER=$gcc"; \

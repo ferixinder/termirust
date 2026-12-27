@@ -545,7 +545,7 @@ async fn slow_headers_bodies_and_connection_limits() -> Test {
     timeout(Duration::from_secs(2), waiting.read_to_end(&mut response)).await??;
     assert!(response.starts_with(b"HTTP/1.1 404"));
     for oversized in [
-        "X: a\r\n".repeat(33),
+        "X: a\r\n".repeat(65),
         format!("X: {}\r\n", "a".repeat(16384)),
     ] {
         let mut stream = web

@@ -1,5 +1,6 @@
 //! HTTP/1 transport for the personal sync relay.
 mod limits;
+mod page;
 mod wire;
 
 use std::{
@@ -41,7 +42,8 @@ use self::{
 };
 use crate::{
     Error, Relay, Result, auth,
-    signin::{Failures, Logins},
+    panel::Sessions,
+    signin::{Failures, Logins, Owner},
 };
 
 pub struct Options {
@@ -80,6 +82,7 @@ struct Server {
     limits: Mutex<Limits>,
     logins: Mutex<Logins>,
     failures: Mutex<Failures>,
+    sessions: Mutex<Sessions>,
     active: Arc<Mutex<Vec<IpAddr>>>,
     idle: tokio::sync::Mutex<mpsc::Receiver<Relay>>,
     recycle: mpsc::Sender<Relay>,
@@ -136,6 +139,7 @@ pub async fn serve(
         limits: Mutex::default(),
         logins: Mutex::default(),
         failures: Mutex::default(),
+        sessions: Mutex::default(),
         active: Arc::default(),
         idle: tokio::sync::Mutex::new(idle),
         recycle,
@@ -170,7 +174,8 @@ pub async fn serve(
             http.keep_alive(false)
                 .timer(TokioTimer::new())
                 .header_read_timeout(Duration::from_secs(10))
-                .max_headers(32)
+                // Browsers send about 20, and proxies add theirs.
+                .max_headers(64)
                 .max_buf_size(16 * 1024);
             let connection =
                 http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
@@ -185,6 +190,9 @@ async fn handle(
     Extension(conn): Extension<Arc<Connection>>,
     request: Request,
 ) -> Response {
+    if let Some(page) = page::Page::of(&request) {
+        return page.answer(&server, &conn, request).await;
+    }
     let (status, bytes) = server
         .process(&conn, request)
         .await
@@ -306,7 +314,7 @@ impl Server {
             Route::Proof(login) => {
                 self.charge(Key::Anonymous(ip))?;
                 let bytes = wire::read(&parts, body, cap).await?;
-                return Ok((StatusCode::OK, self.prove(login, bytes).await?));
+                return Ok((StatusCode::OK, self.prove(login, bytes).await?.0));
             }
         };
         let token = self.admit(ip, account, op, &parts.headers).await?;
@@ -343,7 +351,7 @@ impl Server {
         Ok(messages::encode_login_answer(id, &response)?)
     }
 
-    async fn prove(&self, id: LoginId, proof: Zeroizing<Vec<u8>>) -> Result<Vec<u8>> {
+    async fn prove(&self, id: LoginId, proof: Zeroizing<Vec<u8>>) -> Result<(Vec<u8>, Owner)> {
         if proof.len() != LOGIN_PROOF {
             return Err(Error::Invalid);
         }
@@ -395,7 +403,7 @@ impl Server {
             Head | After(..) | Blob(_) | Reply(_) => self.charge(Key::Read(ip))?,
             SignIn => self.charge(Key::Read(ip))?,
             Register => self.charge(Key::Register(account))?,
-            Batch | Epoch | SetSignIn => (),
+            Batch | Epoch | SetSignIn | Name => (),
         }
         let token = wire::bearer(headers)?;
         // Never trust the upload's claimed author. Relay reauthorizes inside the transaction.
@@ -406,7 +414,7 @@ impl Server {
             })
             .await?;
         self.charge(match op {
-            Batch | Epoch | Pairs | PostOpen(_) | Register | SetSignIn => {
+            Batch | Epoch | Pairs | PostOpen(_) | Register | SetSignIn | Name => {
                 Key::Write(account, device)
             }
             _ => Key::Session(hash(token.0.as_ref())),
