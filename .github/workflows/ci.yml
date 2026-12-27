@@ -101,8 +101,11 @@ jobs:
           sync endpoint | diff installed -
           sync health
           # A damaged download changes nothing.
+          mv "$RUNNER_TEMP/good.tar.gz" "$files/$name.tar.gz"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
           echo x >> "$files/$name.tar.gz"
-          if install; then exit 1; fi
+          if install 2> error; then exit 1; fi
+          grep "download is damaged" error
           sync health
           sudo systemctl disable --now termirust-sync
           kill "$web"

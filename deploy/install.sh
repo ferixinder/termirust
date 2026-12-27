@@ -28,10 +28,18 @@ fetch() { curl -fsSL --retry 3 "$@"; }
 as_service() { runuser -u "$service" -- "$program" --config "$config" "$@"; }
 
 # A setting that is one text, such as origin.
-setting() { sed -n "s/^$1 *= *[\"']\(.*\)[\"'] *\$/\1/p" "$config"; }
+setting() {
+  sed -n -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" \
+    -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$config"
+}
 
 # Another program at the same port would also answer, so the service has to stay, too.
-is_up() {
+start() {
+  systemctl daemon-reload || return 1
+  systemctl enable --quiet "$service" || return 1
+  # Attempts from before do not count.
+  systemctl reset-failed "$service" 2>/dev/null || true
+  systemctl restart "$service" || return 1
   tries=0
   until as_service health 2>/dev/null; do
     tries=$((tries + 1))
@@ -105,7 +113,7 @@ main() {
   }
 
   id "$service" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin "$service"
-  if [ -e "$config" ] && [ -x "$program" ] && [ -z "${TERMIRUST_SYNC_NO_BACKUP:-}" ]; then
+  if [ -e "$config" ] && [ -x "$program" ] && [ "${TERMIRUST_SYNC_NO_BACKUP:-}" != 1 ]; then
     data="$(setting data)"
     [ -n "$data" ] || fail "cannot find data in $config"
     # A first start that was interrupted leaves an empty file behind.
@@ -130,16 +138,13 @@ main() {
   fi
   install -m 644 "$new/termirust-sync.service" "$unit"
   mv -f "$program.new" "$program"
-  systemctl daemon-reload
-  systemctl enable --quiet "$service"
-  systemctl restart "$service" || true
-  if ! is_up; then
+  if ! start; then
     if $has_old; then
-      say "The new version does not start, so the old one comes back."
+      say "The new version does not start, so the old one comes back. See: journalctl -u $service"
       install -m 644 "$dir/unit" "$unit"
       mv -f "$program.old" "$program"
-      systemctl daemon-reload
-      systemctl restart "$service" || true
+      start || fail "the old version does not start either"
+      fail "nothing was updated, the old version is running"
     fi
     fail "the server does not start, see: journalctl -u $service. Another program may use its port"
   fi
