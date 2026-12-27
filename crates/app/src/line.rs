@@ -42,7 +42,7 @@ impl Drop for Cancel {
 /// Returns `None` for hosts that use SSH. The error says why a host cannot be reached.
 pub fn line(data: &Data, host: &Host) -> Option<Result<Line, Msg>> {
     match host.protocol {
-        Protocol::Ssh => None,
+        Protocol::Ssh | Protocol::Mosh => None,
         Protocol::Telnet => {
             let settings = data.effective(host);
             // Going there directly could be exactly what the user wants to avoid.

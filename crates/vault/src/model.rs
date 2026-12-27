@@ -111,6 +111,7 @@ pub enum Protocol {
     /// Nothing is encrypted, and nobody checks who answers.
     Telnet,
     Serial(SerialLine),
+    Mosh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

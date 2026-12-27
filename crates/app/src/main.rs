@@ -19,6 +19,7 @@ mod i18n;
 mod imports;
 mod layout;
 mod line;
+mod mosh;
 mod network_editors;
 mod pane;
 mod question;

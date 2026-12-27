@@ -76,6 +76,13 @@ macro_rules! messages {
 }
 
 messages! {
+    Mosh => "mosh",
+    MoshHint => "mosh-hint",
+    MoshRoute => "mosh-route",
+    MoshServer => "mosh-server",
+    MoshSocket => "mosh-socket",
+    MoshSilent => "mosh-silent",
+    MoshNoReply => "mosh-no-reply",
     Backups => "backups",
     BackupHint => "backup-hint",
     BackupPassword => "backup-password",

@@ -29,6 +29,7 @@ pub struct Connection(pub(crate) Arc<Inner>);
 pub(crate) struct Inner {
     pub(crate) link: Link,
     jumps: Vec<Link>,
+    direct_peer: Option<std::net::SocketAddr>,
     pub(crate) environment: Vec<(String, String)>,
     pub(crate) agent_forwarding: bool,
     pub(crate) timeout: Duration,
@@ -43,6 +44,11 @@ pub(crate) struct Link {
 }
 
 impl Connection {
+    /// The TCP peer for a direct connection, never a proxy or jump host.
+    pub fn direct_peer(&self) -> Option<std::net::SocketAddr> {
+        self.0.direct_peer
+    }
+
     /// Requests SSH shutdown for all clones, from the destination back to the first jump.
     /// Force-closes a transport if it cannot shut down within the connection timeout.
     pub async fn disconnect(&self) -> Result<(), Error> {
@@ -105,6 +111,7 @@ async fn connect_inner(
     progress: Option<async_channel::Sender<Progress>>,
 ) -> Result<Connection, Error> {
     let mut proxy = target.proxy;
+    let mut direct_peer = None;
     let timeout = target.connect_timeout;
     let final_index = target.jumps.len();
     let mut links: Vec<Link> = Vec::with_capacity(final_index + 1);
@@ -138,6 +145,10 @@ async fn connect_inner(
                         other => Error::from(other),
                     })?;
                 Ok(Box::new(channel.into_stream()) as proxy::Stream)
+            } else if proxy.is_none() && final_index == 0 {
+                let socket = proxy::tcp(&hop.endpoint).await?;
+                direct_peer = socket.peer_addr().ok();
+                Ok(Box::new(socket) as proxy::Stream)
             } else {
                 proxy::open(proxy.take(), &hop.endpoint).await
             }
@@ -173,6 +184,7 @@ async fn connect_inner(
     Ok(Connection(Arc::new(Inner {
         link,
         jumps: links,
+        direct_peer,
         environment: target.environment,
         agent_forwarding: target.agent_forwarding,
         timeout,

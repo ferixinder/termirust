@@ -22,6 +22,10 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
+        Self::with_mosh(0)
+    }
+
+    pub fn with_mosh(mosh_port: u16) -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let public = key.public_key().to_openssh().expect("public key");
@@ -42,6 +46,7 @@ impl Server {
                 let handler = Handler {
                     typed: shared.clone(),
                     line: Vec::new(),
+                    mosh_port,
                 };
                 let config = config.clone();
                 tokio::spawn(async move {
@@ -65,6 +70,7 @@ impl Server {
 }
 
 struct Handler {
+    mosh_port: u16,
     typed: Arc<Mutex<Vec<u8>>>,
     /// The same for this connection only.
     line: Vec<u8>,
@@ -122,6 +128,24 @@ impl server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(id)
+    }
+
+    async fn exec_request(
+        &mut self,
+        id: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)?;
+        self.typed.lock().expect("lock").extend(command);
+        if command.ends_with(b"LC_ALL=C.UTF-8") && self.mosh_port != 0 {
+            let reply = format!("MOSH CONNECT {} AAAAAAAAAAAAAAAAAAAAAA\n", self.mosh_port);
+            session.data(id, reply.into_bytes())?;
+            session.exit_status_request(id, 0)?;
+        } else {
+            session.exit_status_request(id, 1)?;
+        }
+        session.close(id)
     }
 
     async fn shell_request(

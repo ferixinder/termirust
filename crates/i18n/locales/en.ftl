@@ -330,3 +330,11 @@ backup-unreadable = The password is wrong or the backup is damaged.
 backup-newer = Open this backup with a newer version of termirust.
 backup-large = The backup exceeds the size limit.
 backup-io = Cannot read or write this file. Check permissions, free space and the file location.
+
+mosh = Mosh
+mosh-hint = Mosh starts over SSH, then uses UDP. Proxies and jump hosts are unsupported.
+mosh-route = Mosh needs direct UDP. A proxy or jump host is configured here or in a parent group.
+mosh-server = Cannot start mosh-server. Check that it is installed and a UTF-8 locale is available.
+mosh-socket = Could not start the Mosh UDP connection.
+mosh-silent = No reply from Mosh. Waiting for the connection to return…
+mosh-no-reply = No reply from Mosh. Check UDP access to the server.

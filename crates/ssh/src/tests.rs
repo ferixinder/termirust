@@ -843,6 +843,7 @@ async fn jump_hosts_check_both_keys_and_relay() {
         *prompts.statuses.lock().expect("prompts"),
         vec![(0, HostKeyStatus::Unknown), (1, HostKeyStatus::Unknown)]
     );
+    assert_eq!(connection.direct_peer(), None);
     let output = connection
         .exec("via jump", 64)
         .await
@@ -1080,6 +1081,7 @@ async fn shell_echo_resize_exit_and_closed_writer() {
 async fn exec_limits_and_sftp_stream() {
     let server = TestServer::start(ServerState::default(), &[MethodKind::Password]).await;
     let connection = login(&server, password()).await.expect("connection");
+    assert_eq!(connection.direct_peer(), Some(server.address));
     let output = connection.exec("stdout", 12).await.expect("exec");
     assert_eq!(output.stdout, b"stdout");
     assert_eq!(output.stderr, b"stderr");

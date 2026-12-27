@@ -66,6 +66,10 @@ subscription SSH clients that stays entirely on their machine.
 
 ![A terminal connected to web-1, with colored command output](docs/images/terminal.png)
 
+- Mosh starts `mosh-server` over SSH and then uses UDP to the same address. Allow UDP
+  ports 60000–61000 on the server. Mosh refuses proxies and jump hosts, including
+  inherited ones. The pane warns after eight seconds without a reply.
+
 ### Split view and broadcast
 
 Split a tab to the right or downwards as often as you like. Broadcast sends what you type
@@ -110,15 +114,6 @@ Light, dark and system themes. The interface is available in English and Turkish
 </details>
 
 ## What is planned
-
-None of this can be used in the app yet. For some items the code underneath already exists
-in the repository, but the interface for it is missing.
-
-**In progress**
-
-- Mosh connections
-
-**Later**
 
 - Autocomplete, workspace templates and custom shortcuts
 - Windows Hello and Secure Enclave keys
@@ -252,6 +247,7 @@ A double click connects to a host, runs a snippet, or starts and stops a port fo
 | [`crates/terminal`](crates/terminal) | Terminal emulation and local shells, without any UI |
 | [`crates/vault`](crates/vault) | Encrypted storage, session logs and backups |
 | [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |
+| [`crates/mosh`](crates/mosh) | Mosh over UDP |
 | [`crates/console`](crates/console) | Serial and Telnet connections |
 | [`crates/i18n`](crates/i18n) | English and Turkish texts |
 

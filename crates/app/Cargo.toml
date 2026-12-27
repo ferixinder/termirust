@@ -20,6 +20,7 @@ termirust-console.workspace = true
 termirust-files.workspace = true
 termirust-i18n.workspace = true
 termirust-import.workspace = true
+termirust-mosh.workspace = true
 termirust-ssh.workspace = true
 termirust-terminal.workspace = true
 termirust-vault.workspace = true

@@ -33,6 +33,15 @@ pub struct ExecOutput {
     pub exit_status: Option<u32>,
 }
 
+// Commands such as mosh-server return credentials. Also wipe partial results.
+impl Drop for ExecOutput {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.stdout.zeroize();
+        self.stderr.zeroize();
+    }
+}
+
 /// An accepted SFTP subsystem channel. Dropping it closes the channel.
 pub struct SftpStream {
     io: Option<Stream>,
@@ -140,8 +149,8 @@ impl Connection {
             .await?;
             let channel = open.channel()?;
             let mut output = ExecOutput {
-                stdout: Vec::new(),
-                stderr: Vec::new(),
+                stdout: Vec::with_capacity(limit.min(16 * 1024)),
+                stderr: Vec::with_capacity(limit.min(16 * 1024)),
                 exit_status: None,
             };
             while let Some(message) = channel.wait().await {

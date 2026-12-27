@@ -8385,6 +8385,7 @@ dependencies = [
  "termirust-files",
  "termirust-i18n",
  "termirust-import",
+ "termirust-mosh",
  "termirust-ssh",
  "termirust-terminal",
  "termirust-vault",

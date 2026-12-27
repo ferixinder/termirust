@@ -15,6 +15,7 @@ termirust-console = { path = "crates/console" }
 termirust-files = { path = "crates/files" }
 termirust-i18n = { path = "crates/i18n" }
 termirust-import = { path = "crates/import" }
+termirust-mosh = { path = "crates/mosh" }
 termirust-ssh = { path = "crates/ssh" }
 termirust-terminal = { path = "crates/terminal" }
 termirust-vault = { path = "crates/vault" }

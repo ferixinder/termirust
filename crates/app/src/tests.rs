@@ -657,3 +657,24 @@ fn telnet_hosts_never_skip_the_way_their_group_wants(cx: &mut TestAppContext) {
     window.wait_for_shells(0, cx);
     assert_eq!(window.tabs(cx), 2);
 }
+
+#[gpui_kit::test]
+fn mosh_retries_the_locale_then_uses_udp(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("UDP");
+    socket.set_nonblocking(true).expect("nonblocking");
+    let server = Server::with_mosh(socket.local_addr().expect("port").port());
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    let mut host = cx.read(|cx| data(cx).host(id).expect("host").clone());
+    host.protocol = Protocol::Mosh;
+    change(cx, move |w| w.put(&host));
+    window.connect(id, cx);
+    window.wait("Mosh datagram", cx, |_| {
+        socket.recv_from(&mut [0; 2048]).is_ok()
+    });
+    let commands = server.typed();
+    let first = commands.find("LC_ALL=en_US.UTF-8").expect("first");
+    let second = commands.find("LC_ALL=C.UTF-8").expect("retry");
+    assert!(first < second);
+}

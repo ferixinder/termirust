@@ -22,6 +22,7 @@ use crate::dial::{Dial, DialEvent, card, error_line, has_focus};
 use crate::editor::vault_error;
 use crate::i18n::{i18n, t};
 use crate::line::{Cancel, Line, error_text as line_error, line, send_break};
+use crate::mosh;
 use crate::recording::{Stopped, log_dir, record};
 use crate::store::{data, store};
 use crate::terminal_view::{SCROLLBACK, TerminalEvent, TerminalView, Typed};
@@ -73,6 +74,7 @@ pub struct Pane {
     state: State,
     /// Why the connection ended.
     lost: Option<Msg>,
+    silent: bool,
     /// Only serial lines have it.
     break_signal: Option<Arc<Break>>,
     focus: FocusHandle,
@@ -104,6 +106,7 @@ impl Pane {
             name: name.unwrap_or_else(|| t(Msg::Terminal, cx)),
             state: State::Starting,
             lost: None,
+            silent: false,
             break_signal: None,
             focus: cx.focus_handle(),
             _task: Task::ready(()),
@@ -164,6 +167,7 @@ impl Pane {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lost = None;
+        self.silent = false;
         self.break_signal = None;
         let line = match self.source {
             Source::Local => None,
@@ -178,7 +182,10 @@ impl Pane {
             Source::Host(host) => {
                 let dial = cx.new(|cx| Dial::new(host, window, cx));
                 let events =
-                    cx.subscribe_in(&dial, window, |this, _, event, window, cx| match event {
+                    cx.subscribe_in(&dial, window, |this, dial, event, window, cx| match event {
+                        DialEvent::Connected(connection) if dial.read(cx).mosh => {
+                            this.start_mosh(connection.clone(), window, cx);
+                        }
                         DialEvent::Connected(connection) => {
                             this.start_shell(connection.clone(), window, cx);
                         }
@@ -214,6 +221,65 @@ impl Pane {
                     this.set_state(State::Failed(text.into()), window, cx);
                 }
             });
+        });
+    }
+
+    fn start_mosh(&mut self, connection: Connection, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_state(State::Starting, window, cx);
+        let palette = terminal_palette(cx);
+        let link = termirust_mosh::Link::default();
+        let executor = cx.background_executor().clone();
+        let opened = cx.background_spawn(mosh::open(connection, link.clone()));
+        self._task = cx.spawn_in(window, async move |this, cx| {
+            let started = async {
+                let (backend, exit) = opened
+                    .with_timeout(Duration::from_secs(30), &executor)
+                    .await
+                    .map_err(|_| Msg::MoshServer)??;
+                let started = Self::begin(&this, backend, palette, cx)
+                    .await
+                    .map_err(|e| error_text(&e))?;
+                Ok::<_, Msg>((started, exit))
+            };
+            let (started, exit) = match started.await {
+                Ok(result) => result,
+                Err(msg) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.set_state(State::Failed(t(msg, cx)), window, cx);
+                    });
+                    return;
+                }
+            };
+            let exited = started.0.exit_notifier();
+            if this
+                .update_in(cx, |this, window, cx| this.run(started, window, cx))
+                .is_err()
+            {
+                return;
+            }
+            let since = std::time::Instant::now();
+            while exit
+                .recv()
+                .with_timeout(Duration::from_secs(1), &executor)
+                .await
+                .is_err()
+            {
+                let silent = mosh::silent(link.status(), since.elapsed());
+                let _ = this.update(cx, |this, cx| {
+                    if this.silent != silent {
+                        this.silent = silent;
+                        cx.notify();
+                    }
+                });
+            }
+            let _ = this.update(cx, |this, _| {
+                this.silent = false;
+                this.lost = Some(match link.status().phase {
+                    termirust_mosh::Phase::Closed(termirust_mosh::End::NoReply) => Msg::MoshNoReply,
+                    _ => Msg::SshErrorDisconnected,
+                });
+            });
+            exited(None);
         });
     }
 
@@ -532,6 +598,16 @@ impl Render for Pane {
                 v_flex()
                     .size_full()
                     .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                    .when(self.silent && ended.is_none(), |this| {
+                        this.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .bg(background)
+                                .child(t(Msg::MoshSilent, cx)),
+                        )
+                    })
                     .when_some(ended.clone(), |this, message| {
                         this.child(
                             h_flex()

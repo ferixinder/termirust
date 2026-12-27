@@ -303,3 +303,11 @@ backup-unreadable = Parola yanlış veya yedek hasarlı.
 backup-newer = Bu yedeği termirust’ın daha yeni bir sürümüyle aç.
 backup-large = Yedek boyut sınırını aşıyor.
 backup-io = Dosya okunamadı veya yazılamadı. İzinleri, boş alanı ve dosya konumunu kontrol et.
+
+mosh = Mosh
+mosh-hint = Mosh SSH ile başlar, ardından UDP kullanır. Vekil ve ara sunucular desteklenmez.
+mosh-route = Mosh doğrudan UDP bağlantısı gerektirir. Burada veya bir üst grupta vekil ya da ara sunucu ayarlanmış.
+mosh-server = mosh-server başlatılamadı. Kurulu olduğunu ve UTF-8 yerel ayarının bulunduğunu kontrol et.
+mosh-socket = Mosh UDP bağlantısı başlatılamadı.
+mosh-silent = Mosh yanıt vermiyor. Bağlantının geri gelmesi bekleniyor…
+mosh-no-reply = Mosh yanıt vermedi. Sunucuya UDP erişimini kontrol et.

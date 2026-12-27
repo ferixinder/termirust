@@ -67,6 +67,10 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 
 ![web-1 sunucusuna bağlı, renkli komut çıktıları gösteren terminal](docs/images/terminal.tr.png)
 
+- Mosh, SSH üzerinden `mosh-server` başlatır ve aynı adrese UDP ile bağlanır. Sunucuda
+  60000–61000 UDP portlarına izin ver. Gruplardan devralınanlar dahil vekil ve ara
+  sunucular desteklenmez. Sekiz saniye yanıt gelmezse terminalde uyarı görünür.
+
 ### Bölünmüş görünüm ve toplu yazma
 
 Bir sekmeyi sağa veya aşağı istediğin kadar bölebilirsin. Toplu yazmayı açtığında yazdıkların
@@ -112,15 +116,6 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 </details>
 
 ## Planlananlar
-
-Buradakilerin hiçbiri henüz uygulamada kullanılamıyor. Bazılarının altyapısı depoda hazır,
-ancak arayüzü eksik.
-
-**Üzerinde çalışılanlar**
-
-- Mosh bağlantıları
-
-**Daha sonra**
 
 - Otomatik tamamlama, çalışma alanı şablonları ve özel kısayollar
 - Windows Hello ve Secure Enclave anahtarları
@@ -259,6 +254,7 @@ başlatıp durdurur.
 | [`crates/terminal`](crates/terminal) | Arayüzden bağımsız terminal öykünmesi ve yerel kabuklar |
 | [`crates/vault`](crates/vault) | Şifreli depolama, oturum kayıtları ve yedekler |
 | [`crates/import`](crates/import) | Termius, OpenSSH, PuTTY ve CSV'den içe aktarma |
+| [`crates/mosh`](crates/mosh) | UDP üzerinden Mosh |
 | [`crates/console`](crates/console) | Seri port ve Telnet bağlantıları |
 | [`crates/i18n`](crates/i18n) | İngilizce ve Türkçe metinler |
 
