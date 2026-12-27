@@ -5,6 +5,7 @@ mod codes;
 mod content;
 mod keys;
 mod login;
+pub mod pairing;
 pub mod relay;
 mod wire;
 

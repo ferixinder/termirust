@@ -7,6 +7,7 @@ use super::*;
 
 mod enrollment;
 mod framing;
+mod pairing;
 mod vectors;
 
 fn endpoint() -> Endpoint {

@@ -119,6 +119,12 @@ fn overlapping_v1_layouts() -> Result<()> {
     Ok(())
 }
 
+const RECOVERY_LOGIN: &str = concat!(
+    "0000000000000000000000000000000008080808080808080808080808080808080808080808080808080808",
+    "08080808da534755dde1e8e8ed4314420aadac4854308d58a2686431241b39fcc80b3150997a23fac3575d78",
+    "c2582f4ddfd219a153a19f25405a231d8c337fbcd84edb04",
+);
+
 #[test]
 fn login() -> Result<()> {
     let p = context();
@@ -130,6 +136,7 @@ fn login() -> Result<()> {
             assert_eq!(hex::encode(bytes), LOGIN);
         } else {
             assert_eq!(bytes[..16], [0; 16]);
+            assert_eq!(hex::encode(bytes), RECOVERY_LOGIN);
         }
         let login = Login::decode(&bytes)?;
         assert_eq!(login.challenge(), h);
