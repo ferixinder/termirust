@@ -75,8 +75,9 @@ volumes:
   ulaşmalıdır. Alan adının yalnızca makineyi göstermesi yeterli.
 - Dışarıda başka bir port da olur, örneğin `"3423:8443"`. O zaman adreste de o port yazmalı. Portu
   güvenlik duvarında aç.
-- Başladıktan sonra **Terminal**'i aç, kapsayıcıyı seç ve `/termirust-sync enroll` çalıştır. Kabuk
-  açılmazsa makinede `docker exec KAPSAYICI /termirust-sync enroll` çalıştır.
+- Kapsayıcıda kabuk yok. Kurulum kodu için kapsayıcının değil sunucunun terminalini aç ve şunu
+  çalıştır:
+  `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - Güncellemek için **Pull latest images** ile **Redeploy** yap. Veriler birimde kalır.
 
 ## Docker olmadan

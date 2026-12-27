@@ -75,8 +75,9 @@ volumes:
   it directly. The domain only has to point to the machine.
 - Another port outside is fine, such as `"3423:8443"`. Then the address has that port too. Open it
   in the firewall.
-- After the start, open **Terminal**, choose the container and run `/termirust-sync enroll`. If
-  there is no shell, run `docker exec CONTAINER /termirust-sync enroll` on the machine.
+- The container has no shell. For a setup code open the terminal of the server, not of the
+  container, and run
+  `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - To update, press **Redeploy** with **Pull latest images**. The data stays in the volume.
 
 ## Without Docker
