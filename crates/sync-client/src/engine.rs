@@ -104,9 +104,10 @@ impl Status {
             let news = news.collect::<Result<_>>()?;
             let devices = account.devices();
             let signins = SignIns::load(w)?;
-            let draft = signins.draft;
+            let drafts = signins.drafts;
             // Usually there is one. Another one comes from another computer in between.
-            let mut listed = account.signins().filter(|id| Some(outer(*id)) != draft);
+            let is_draft = |id: &Id| drafts.contains_key(&outer(*id));
+            let mut listed = account.signins().filter(|id| !is_draft(id));
             let signin = listed.next().map(|device| SignedIn {
                 name: signins
                     .current
@@ -116,7 +117,7 @@ impl Status {
             drop(listed);
             Ok(Some(Self {
                 signin,
-                is_signin_unfinished: draft.is_some(),
+                is_signin_unfinished: account.signins().any(|id| is_draft(&id)),
                 is_removing: !Wishes::load(w)?.remove.is_empty(),
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
