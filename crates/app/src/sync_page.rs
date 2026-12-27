@@ -63,7 +63,8 @@ impl SyncPage {
             code,
             // Hidden, in case the recovery code is pasted here.
             address: password("", window, cx),
-            secrets: false,
+            // Without them the other computers could not connect.
+            secrets: true,
             draft: None,
         });
         cx.notify();

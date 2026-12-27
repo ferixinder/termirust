@@ -15,6 +15,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 - A computer that was removed from syncing deletes the synced hosts, logins and snippets itself.
   Update the server and the computers for this. What was never synced stays.
+- Setting up syncing includes passwords and private keys, unless you turn that off.
 
 ## [0.2.0] - 2026-12-27
 
