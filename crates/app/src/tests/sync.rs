@@ -37,8 +37,8 @@ impl Service {
         // Every look at the clock is a second later, so that no test runs into the limits.
         let clock = AtomicU64::new(1_000_000);
         let options = http::Options {
-            proxy: None,
             clock: Arc::new(move || Duration::from_secs(clock.fetch_add(1, Ordering::Relaxed))),
+            ..http::Options::default()
         };
         runtime.spawn(http::serve(listener, path.clone(), 8, options));
         Self {
