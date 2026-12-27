@@ -337,6 +337,7 @@ bilinen güvenlik açıkları, lisans ve kaynak yönünden denetler.
 Windows, macOS ve Linux için hazır programlar
 [sürümler sayfasında](https://github.com/ferixinder/termirust/releases). İmzalı olmadıkları için
 sistem ilk açılışta uyarabilir. Yeni bir sürüm yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
+`Cargo.lock` da güncellensin diye `cargo check --workspace` çalıştır,
 `CHANGELOG.md` dosyasına o sürümün bölümünü ekle, birleştir, `main` dalındaki CI'ın geçmesini bekle ve `vX.Y.Z` etiketini gönder.
 Sürüm ancak tüm platformlarda derleme başarılı olursa yayımlanır.
 

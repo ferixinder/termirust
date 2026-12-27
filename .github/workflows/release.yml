@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 
+# Two versions at the same time could move "latest" backwards.
+concurrency:
+  group: release
+
 env:
   CARGO_TERM_COLOR: always
+  BUILDKIT: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
 jobs:
   verify:
@@ -136,7 +141,7 @@ jobs:
           path: licenses
       - name: Build and package the sync server
         run: |
-          docker buildx create --use
+          docker buildx create --use --driver-opt "image=$BUILDKIT"
           docker buildx build --file deploy/Dockerfile --target program \
             --platform linux/amd64,linux/arm64 --output type=local,dest=out .
           mkdir dist
@@ -179,8 +184,21 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v head="## [$version]" 'index($0, "## [") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
+          for target in x86_64-pc-windows-msvc.zip {aarch64,x86_64}-apple-darwin.tar.gz x86_64-unknown-linux-gnu.tar.gz; do
+            echo "termirust-$GITHUB_REF_NAME-$target"
+            echo "termirust-sync-$GITHUB_REF_NAME-$target"
+          done > expected
+          echo "termirust-sync-$GITHUB_REF_NAME-aarch64-unknown-linux-gnu.tar.gz" >> expected
+          # Artifacts can have expired when only a part runs again.
+          diff <(LC_ALL=C sort expected) <(ls dist | LC_ALL=C sort) || { echo "::error::Not the expected packages"; exit 1; }
           (cd dist && sha256sum -- * > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "termirust $version" --notes-file notes.md
+          # A draft can be left from an attempt that failed while uploading.
+          if is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)"; then
+            [ "$is_draft" = true ] || { echo "::error::$GITHUB_REF_NAME is already published"; exit 1; }
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "termirust $version" --notes-file notes.md
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
 
   image:
     needs: draft
@@ -204,10 +222,10 @@ jobs:
           cp licenses/sync/THIRD-PARTY-LICENSES.md .
           image="ghcr.io/$GITHUB_REPOSITORY_OWNER/termirust-sync"
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker buildx create --use
+          docker buildx create --use --driver-opt "image=$BUILDKIT"
           docker buildx build --file deploy/Dockerfile --platform linux/amd64,linux/arm64 \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --tag "$image:${GITHUB_REF_NAME#v}" --tag "$image:latest" --push .
+            --tag "$image:${GITHUB_REF_NAME#v}" --push .
 
   publish:
     needs: image
@@ -215,7 +233,29 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+      # A new package on GitHub is private until its owner changes that by hand, once.
+      - name: Everybody must be able to get the image
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/termirust-sync"
+          docker buildx imagetools inspect "$image:${GITHUB_REF_NAME#v}" || {
+            echo "::error::Make the package termirust-sync public in its settings on GitHub, then run the failed jobs again"
+            exit 1
+          }
+      - name: Publish
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/termirust-sync"
+          published="$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')"
+          newest="$(printf '%s\n' "$published" "$GITHUB_REF_NAME" | sort -V | tail -n 1)"
+          if [ "$newest" != "$GITHUB_REF_NAME" ]; then
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+            exit
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          # Last, so that "latest" never is a version that is not published.
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"

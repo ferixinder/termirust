@@ -327,9 +327,9 @@ dependencies for known vulnerabilities, licenses and sources.
 
 The [releases page](https://github.com/ferixinder/termirust/releases) has programs for Windows,
 macOS and Linux. They are not signed, so the system may warn when you start them. To make a
-release, set the version in `Cargo.toml`, add its section to
-`CHANGELOG.md`, merge, wait for CI on `main`, and push the tag `vX.Y.Z`. It is published only if
-all platforms build.
+release, set the version in `Cargo.toml`, run `cargo check --workspace` so that `Cargo.lock`
+follows, add its section to `CHANGELOG.md`, merge, wait for CI on `main`, and push the tag
+`vX.Y.Z`. It is published only if all platforms build.
 
 ## Contributing
 
