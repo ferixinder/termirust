@@ -1,6 +1,6 @@
 [package]
 name = "termirust-sync-server"
-description = "SQLite storage and request rules for the personal vault sync relay"
+description = "HTTP transport and SQLite storage for the personal vault sync relay"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,19 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 termirust-sync-protocol = { path = "../sync-protocol" }
 thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+zeroize.workspace = true
 
 [dev-dependencies]
+hex = { version = "0.4", default-features = false, features = ["alloc"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "test-util"] }
 tempfile = "3"
 
 [lints]

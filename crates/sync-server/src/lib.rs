@@ -1,9 +1,10 @@
-//! Synchronous personal sync relay. All times are Unix seconds.
+//! Personal sync relay with synchronous storage and an HTTP/1 transport. All times are Unix seconds.
 //! Use one connection per worker. The transport handles request and rate limits,
 //! including rejecting nonempty GET bodies and decoding paths and bearer tokens.
 
 mod auth;
 mod history;
+pub mod http;
 mod pairs;
 
 #[cfg(test)]
