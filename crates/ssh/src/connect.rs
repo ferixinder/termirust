@@ -475,7 +475,9 @@ impl client::Handler for Handler {
         if *self.agent_shells.borrow() == 0 {
             return Ok(());
         }
-        let binding = self.binding.clone();
+        let Some(binding) = self.binding.get().cloned() else {
+            return Ok(());
+        };
         let mut stopped = self.stopped.clone();
         let mut shells = self.agent_shells.subscribe();
         let closed = self.closed.subscribe();
@@ -484,22 +486,16 @@ impl client::Handler for Handler {
                 let Ok(mut agent) = deadline(Duration::from_secs(5), open_agent()).await else {
                     return;
                 };
-                if let Some(binding) = binding.get()
-                    && deadline(
-                        Duration::from_secs(5),
-                        bind_agent(&mut agent, binding, true),
-                    )
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                reply.accept().await;
-                let _ = tokio::io::copy_bidirectional(
-                    &mut channel.into_stream(),
-                    &mut agent.into_inner(),
+                let Ok(bound) = deadline(
+                    Duration::from_secs(5),
+                    bind_agent(&mut agent, &binding, true),
                 )
-                .await;
+                .await
+                else {
+                    return;
+                };
+                reply.accept().await;
+                let _ = relay_agent(channel.into_stream(), agent, bound).await;
             };
             tokio::select! {
                 biased;
@@ -510,5 +506,38 @@ impl client::Handler for Handler {
             }
         });
         Ok(())
+    }
+}
+
+async fn agent_frame(reader: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
+    let len = reader.read_u32().await?;
+    if len > 256 * 1024 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut frame = vec![0; 4 + len as usize];
+    frame[..4].copy_from_slice(&len.to_be_bytes());
+    reader.read_exact(&mut frame[4..]).await?;
+    Ok(frame)
+}
+
+pub(crate) async fn relay_agent(
+    mut remote: impl AsyncRead + AsyncWrite + Unpin,
+    mut agent: impl AsyncRead + AsyncWrite + Unpin,
+    bound: bool,
+) -> std::io::Result<()> {
+    loop {
+        let request = agent_frame(&mut remote).await?;
+        let message = &request[4..];
+        let allowed = matches!(message, [11 | 13, ..])
+            || (bound && message.starts_with(crate::auth::SESSION_BIND));
+        if allowed {
+            agent.write_all(&request).await?;
+            agent.flush().await?;
+            let response = agent_frame(&mut agent).await?;
+            remote.write_all(&response).await?;
+        } else {
+            remote.write_all(&[0, 0, 0, 1, 5]).await?;
+        }
+        remote.flush().await?;
     }
 }
