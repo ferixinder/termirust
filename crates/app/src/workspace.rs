@@ -1,216 +1,794 @@
+//! The main window: a rail of sections, the side panel, and next to it either a terminal
+//! or the page of the selected entry.
+
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::command::{Command, CommandItem, CommandState};
+use gpui::component::notification::Notification;
+use gpui::component::resizable::{h_resizable, resizable_panel};
 use gpui::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use termirust_i18n::{Locale, Msg};
+use termirust_i18n::Msg;
+use termirust_vault::{HostId, SnippetId};
 
-use crate::i18n::{i18n, set_locale, t};
-use crate::terminal_view::{TerminalEvent, TerminalView};
-use crate::theme::{self, ThemeChoice};
+use crate::credential_editors::{IdentityEditor, KeyEditor, KnownHostView, SnippetEditor};
+use crate::editor::{Editor, EditorEvent, Item, vault_error};
+use crate::explorer::{Explorer, ExplorerEvent, New, Section};
+use crate::files_view::FilesView;
+use crate::host_editor::HostEditor;
+use crate::i18n::{i18n, t};
+use crate::layout::Node;
+use crate::network_editors::{ForwardEditor, ProxyEditor};
+use crate::pane::{Pane, PaneEvent, Source};
+use crate::recording::{self, LogView};
+use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::store::{State, data, store};
+use crate::terminal_view::Typed;
+use crate::theme;
+use crate::tunnels::tunnels;
+use crate::unlock::Unlock;
 
-actions!(workspace, [NewTerminal, CloseTab]);
+actions!(
+    workspace,
+    [
+        NewTerminal,
+        CloseTab,
+        OpenPalette,
+        TogglePanel,
+        OpenSettings,
+        SplitRight,
+        SplitDown,
+        NextPane,
+        ToggleBroadcast
+    ]
+);
 
 const CONTEXT: &str = "Workspace";
 
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
-    let (new, close) = ("cmd-t", "cmd-w");
+    let [
+        new,
+        close,
+        palette,
+        panel,
+        settings,
+        right,
+        down,
+        next,
+        broadcast,
+    ] = [
+        "cmd-t",
+        "cmd-w",
+        "cmd-k",
+        "cmd-b",
+        "cmd-,",
+        "cmd-d",
+        "cmd-shift-d",
+        "cmd-]",
+        "cmd-shift-i",
+    ];
+    // Shells use the plain Ctrl combinations themselves.
     #[cfg(not(target_os = "macos"))]
-    let (new, close) = ("ctrl-shift-t", "ctrl-shift-w");
+    let [
+        new,
+        close,
+        palette,
+        panel,
+        settings,
+        right,
+        down,
+        next,
+        broadcast,
+    ] = [
+        "ctrl-shift-t",
+        "ctrl-shift-w",
+        "ctrl-shift-p",
+        "ctrl-shift-b",
+        "ctrl-,",
+        "ctrl-shift-d",
+        "ctrl-shift-s",
+        "ctrl-shift-n",
+        "ctrl-shift-i",
+    ];
     cx.bind_keys([
         KeyBinding::new(new, NewTerminal, Some(CONTEXT)),
         KeyBinding::new(close, CloseTab, Some(CONTEXT)),
+        KeyBinding::new(palette, OpenPalette, Some(CONTEXT)),
+        KeyBinding::new(panel, TogglePanel, Some(CONTEXT)),
+        KeyBinding::new(settings, OpenSettings, Some(CONTEXT)),
+        KeyBinding::new(right, SplitRight, Some(CONTEXT)),
+        KeyBinding::new(down, SplitDown, Some(CONTEXT)),
+        KeyBinding::new(next, NextPane, Some(CONTEXT)),
+        KeyBinding::new(broadcast, ToggleBroadcast, Some(CONTEXT)),
     ]);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
-    Hosts,
-    Keychain,
-    PortForwarding,
-    Snippets,
-    KnownHosts,
-    Logs,
-    Settings,
-}
-
-impl Page {
-    const ALL: [Self; 7] = [
-        Self::Hosts,
-        Self::Keychain,
-        Self::PortForwarding,
-        Self::Snippets,
-        Self::KnownHosts,
-        Self::Logs,
-        Self::Settings,
-    ];
-
-    fn title(self) -> Msg {
-        match self {
-            Self::Hosts => Msg::NavHosts,
-            Self::Keychain => Msg::NavKeychain,
-            Self::PortForwarding => Msg::NavPortForwarding,
-            Self::Snippets => Msg::NavSnippets,
-            Self::KnownHosts => Msg::NavKnownHosts,
-            Self::Logs => Msg::NavLogs,
-            Self::Settings => Msg::NavSettings,
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Hosts => IconName::Server,
-            Self::Keychain => IconName::KeyRound,
-            Self::PortForwarding => IconName::ArrowLeftRight,
-            Self::Snippets => IconName::Braces,
-            Self::KnownHosts => IconName::FingerprintPattern,
-            Self::Logs => IconName::ScrollText,
-            Self::Settings => IconName::Settings,
-        }
-    }
-}
-
 struct Tab {
-    view: Entity<TerminalView>,
+    id: usize,
+    content: Content,
+}
+
+enum Content {
+    Terminals(Terminals),
+    Files(Entity<FilesView>),
+}
+
+/// One or more terminals next to each other.
+struct Terminals {
+    root: Node<Entity<Pane>>,
+    focused: Entity<Pane>,
+    /// Whether everything typed goes to all terminals.
+    broadcast: bool,
+}
+
+impl Tab {
+    fn terminals(&self) -> Option<&Terminals> {
+        match &self.content {
+            Content::Terminals(terminals) => Some(terminals),
+            Content::Files(_) => None,
+        }
+    }
+
+    fn terminals_mut(&mut self) -> Option<&mut Terminals> {
+        match &mut self.content {
+            Content::Terminals(terminals) => Some(terminals),
+            Content::Files(_) => None,
+        }
+    }
+}
+
+/// The page of the selected entry.
+struct Detail {
+    view: AnyView,
+    is_settings: bool,
     _events: Subscription,
 }
 
+/// An entry of the command palette.
+#[derive(Clone, Copy)]
+enum Choice {
+    Connect(HostId),
+    Run(SnippetId),
+    New(New),
+    Terminal,
+    Files,
+    Break,
+    Settings,
+    Import,
+    Lock,
+}
+
 pub struct Workspace {
-    page: Page,
+    explorer: Entity<Explorer>,
+    panel_visible: bool,
+    detail: Option<Detail>,
     tabs: Vec<Tab>,
-    /// The open terminal, or `None` while the vault pages are shown.
-    active: Option<EntityId>,
-    error: Option<SharedString>,
+    /// The tab in front, or `None` for the detail page.
+    active: Option<usize>,
+    /// The tab that was in front most recently.
+    last: Option<usize>,
+    /// Never used twice, so that nothing remembers the size of something else.
+    next_id: usize,
+    /// Shown instead of everything else while the vault is not open.
+    unlock: Option<Entity<Unlock>>,
+    importing: bool,
     focus: FocusHandle,
-    _appearance: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
-            page: Page::Hosts,
+        let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let subscriptions = [
+            window.observe_window_appearance(|_, cx| theme::apply(cx)),
+            cx.observe_in(&store(cx), window, |this, _, window, cx| {
+                this.on_store(window, cx);
+            }),
+            cx.subscribe_in(&explorer, window, |this, _, event, window, cx| {
+                this.on_explorer(event, window, cx);
+            }),
+        ];
+        let mut this = Self {
+            explorer,
+            panel_visible: true,
+            detail: None,
             tabs: Vec::new(),
             active: None,
-            error: None,
+            last: None,
+            next_id: 0,
+            unlock: Some(cx.new(|cx| Unlock::new(window, cx))),
+            importing: false,
             focus,
-            _appearance: window.observe_window_appearance(|_, cx| theme::apply(cx)),
+            _subscriptions: subscriptions,
+        };
+        this.on_store(window, cx);
+        this
+    }
+
+    fn on_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(store(cx).read(cx).state, State::Open(_));
+        if open == self.unlock.is_none() {
+            return;
+        }
+        if open {
+            self.unlock = None;
+            self.activate(self.active, window, cx);
+        } else {
+            // Pages hold decrypted secrets.
+            self.detail = None;
+            self.explorer
+                .update(cx, |explorer, cx| explorer.select(None, cx));
+            window.close_all_dialogs(cx);
+            self.unlock = Some(cx.new(|cx| Unlock::new(window, cx)));
+            cx.notify();
         }
     }
 
-    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let started = TerminalView::local(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let view = started.await;
-            // Fails only when the window was closed in the meantime.
-            let _ = this.update_in(cx, |this, window, cx| this.add_terminal(view, window, cx));
-        })
-        .detach();
+    fn on_explorer(&mut self, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match *event {
+            ExplorerEvent::Open(item) => self.open(item, window, cx),
+            ExplorerEvent::Connect(host) => self.connect(host, window, cx),
+            ExplorerEvent::Run(snippet) => self.run_snippet(snippet, window, cx),
+            ExplorerEvent::Toggle(forward) => {
+                tunnels(cx).update(cx, |tunnels, cx| tunnels.toggle(forward, window, cx));
+            }
+            ExplorerEvent::New(new) => self.create(new, window, cx),
+            ExplorerEvent::ImportTermius => self.import_termius(window, cx),
+        }
     }
 
-    fn add_terminal(
+    pub fn open(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        fn find<T: Clone>(list: &[T], matches: impl Fn(&T) -> bool) -> Option<T> {
+            list.iter().find(|entry| matches(entry)).cloned()
+        }
+        // The entry can have been deleted since the click.
+        let all = data(cx);
+        match item {
+            Item::Host(id) => {
+                if let Some(host) = find(&all.hosts, |h| h.id == id) {
+                    let editor = cx.new(|cx| HostEditor::host(host, window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Group(id) => {
+                if let Some(group) = find(&all.groups, |g| g.id == id) {
+                    let editor = cx.new(|cx| HostEditor::group(group, window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Identity(id) => {
+                if let Some(identity) = find(&all.identities, |i| i.id == id) {
+                    let editor = cx.new(|cx| IdentityEditor::new(Some(identity), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Key(id) => {
+                if let Some(key) = find(&all.keys, |k| k.id == id) {
+                    let editor = cx.new(|cx| KeyEditor::new(Some(key), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Snippet(id) => {
+                if let Some(snippet) = find(&all.snippets, |s| s.id == id) {
+                    let editor = cx.new(|cx| SnippetEditor::new(Some(snippet), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Forward(id) => {
+                if let Some(forward) = find(&all.forwards, |f| f.id == id) {
+                    let editor = cx.new(|cx| ForwardEditor::new(Some(forward), None, window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Proxy(id) => {
+                if let Some(proxy) = find(&all.proxies, |p| p.id == id) {
+                    let editor = cx.new(|cx| ProxyEditor::new(Some(proxy), window, cx));
+                    self.show_editor(editor, window, cx);
+                }
+            }
+            Item::Log(id) => {
+                if let Some(log) = recording::find(id, cx) {
+                    let view = cx.new(|cx| LogView::new(log, window, cx));
+                    self.show_editor(view, window, cx);
+                }
+            }
+            Item::KnownHost(id) => {
+                if let Some(known) = find(&all.known_hosts, |k| k.id == id) {
+                    let view = cx.new(|_| KnownHostView::new(known));
+                    self.show_editor(view, window, cx);
+                }
+            }
+        }
+    }
+
+    fn create(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.explorer.read(cx).current_group(cx);
+        self.explorer
+            .update(cx, |explorer, cx| explorer.select(None, cx));
+        match new {
+            New::Host => {
+                let editor = cx.new(|cx| HostEditor::new_host(group, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Group => {
+                let editor = cx.new(|cx| HostEditor::new_group(group, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Identity => {
+                let editor = cx.new(|cx| IdentityEditor::new(None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Key => {
+                let editor = cx.new(|cx| KeyEditor::new(None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Snippet => {
+                let editor = cx.new(|cx| SnippetEditor::new(None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Forward => {
+                let editor = cx.new(|cx| ForwardEditor::new(None, None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+            New::Proxy => {
+                let editor = cx.new(|cx| ProxyEditor::new(None, window, cx));
+                self.show_editor(editor, window, cx);
+            }
+        }
+    }
+
+    fn show_editor<E: Editor>(
         &mut self,
-        view: anyhow::Result<Entity<TerminalView>>,
+        editor: Entity<E>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match view {
-            Ok(view) => {
-                let events =
-                    cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
-                        TerminalEvent::TitleChanged => cx.notify(),
-                        TerminalEvent::Closed => this.close(view.entity_id(), window, cx),
-                    });
-                let id = view.entity_id();
-                self.tabs.push(Tab {
-                    view,
-                    _events: events,
-                });
-                self.error = None;
-                self.activate(Some(id), window, cx);
+        let id = editor.entity_id();
+        let events = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
+            match *event {
+                EditorEvent::Saved(item) => {
+                    this.explorer
+                        .update(cx, |explorer, cx| explorer.select(Some(item), cx));
+                    window.push_notification(Notification::success(t(Msg::Saved, cx)), cx);
+                }
+                EditorEvent::Closed => {
+                    let shown = |d: &Detail| d.view.entity_id() == id;
+                    if this.detail.as_ref().is_some_and(shown) {
+                        this.detail = None;
+                    }
+                }
+                EditorEvent::Connect(host) => this.connect(host, window, cx),
+                EditorEvent::Files(host) => this.open_files(Some(host), window, cx),
+                EditorEvent::Run(snippet) => this.run_snippet(snippet, window, cx),
             }
-            Err(err) => {
-                self.error = Some(format!("{}: {err:#}", t(Msg::TerminalStartFailed, cx)).into());
-                self.activate(None, window, cx);
-            }
-        }
+            cx.notify();
+        });
+        self.detail = Some(Detail {
+            view: editor.into(),
+            is_settings: false,
+            _events: events,
+        });
+        self.active = None;
+        cx.notify();
     }
 
-    fn activate(&mut self, id: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = id;
-        match self.active_view() {
-            Some(view) => view.read(cx).focus_handle(cx).focus(window, cx),
-            None => self.focus.focus(window, cx),
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let page = cx.new(|cx| SettingsPage::new(window, cx));
+        let events = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            SettingsEvent::ImportTermius => this.import_termius(window, cx),
+        });
+        self.explorer
+            .update(cx, |explorer, cx| explorer.select(None, cx));
+        self.detail = Some(Detail {
+            view: page.into(),
+            is_settings: true,
+            _events: events,
+        });
+        self.active = None;
+        cx.notify();
+    }
+
+    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        // A second click on the open section hides the panel.
+        let current = self.explorer.read(cx).section() == section;
+        self.panel_visible = !(self.panel_visible && current);
+        if !current {
+            self.explorer
+                .update(cx, |explorer, cx| explorer.show(section, window, cx));
         }
         cx.notify();
     }
 
-    fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|t| t.view.entity_id() == id) else {
+    pub fn connect(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(Source::Host(host), window, cx);
+    }
+
+    fn import_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.importing, true) {
+            return;
+        }
+        window.push_notification(Notification::info(t(Msg::ImportRunning, cx)), cx);
+        let imported = store(cx).update(cx, |store, cx| store.import_termius(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            use termirust_import::termius::Error;
+            let result = imported.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.importing = false;
+                let note = match result {
+                    Ok((added, skipped)) => {
+                        let logins = added.identities + added.keys;
+                        let left_out = skipped.unreadable + skipped.known_hosts;
+                        let mut lines = vec![
+                            i18n(cx).text_with(Msg::ImportedHosts, "count", added.hosts),
+                            i18n(cx).text_with(Msg::ImportedGroups, "count", added.groups),
+                            i18n(cx).text_with(Msg::ImportedLogins, "count", logins),
+                            i18n(cx).text_with(Msg::ImportedSnippets, "count", added.snippets),
+                        ];
+                        if left_out > 0 {
+                            lines.push(i18n(cx).text_with(Msg::ImportSkipped, "count", left_out));
+                        }
+                        Notification::success(lines.join("\n")).title(t(Msg::ImportDone, cx))
+                    }
+                    Err(err) => {
+                        let reason = match &err {
+                            Error::NotInstalled => t(Msg::ImportNotInstalled, cx),
+                            Error::KeyMissing | Error::WrongKey => t(Msg::ImportNoKey, cx),
+                            Error::Keychain(err) => vault_error(err, cx),
+                            err => err.to_string().into(),
+                        };
+                        Notification::error(reason).title(t(Msg::ImportFailed, cx))
+                    }
+                };
+                window.push_notification(note.autohide(false), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        let mut entries: Vec<_> = data(cx)
+            .hosts
+            .iter()
+            .map(|host| {
+                let item = CommandItem::new()
+                    .label(host.name().to_owned())
+                    .icon(IconName::Server)
+                    .keywords([host.address.clone(), host.tags.join(" ")]);
+                (item, Choice::Connect(host.id))
+            })
+            .collect();
+        let command = |msg, icon| CommandItem::new().label(t(msg, cx)).icon(icon);
+        entries.push((
+            command(Msg::TabNewTerminal, IconName::SquareTerminal),
+            Choice::Terminal,
+        ));
+        entries.push((command(Msg::Files, IconName::FolderTree), Choice::Files));
+        let pane = self.active_tab().and_then(Tab::terminals);
+        if pane.is_some_and(|terminals| terminals.focused.read(cx).can_break()) {
+            entries.push((command(Msg::SendBreak, IconName::Cable), Choice::Break));
+        }
+        for snippet in &data(cx).snippets {
+            let item = CommandItem::new()
+                .label(snippet.label.clone())
+                .icon(IconName::Braces)
+                .keywords([snippet.package.clone()]);
+            entries.push((item, Choice::Run(snippet.id)));
+        }
+        for new in New::ALL {
+            entries.push((command(new.title(), new.icon()), Choice::New(new)));
+        }
+        entries.push((
+            command(Msg::NavSettings, IconName::Settings),
+            Choice::Settings,
+        ));
+        entries.push((
+            command(Msg::ImportTermius, IconName::Download),
+            Choice::Import,
+        ));
+        if data(cx).has_password {
+            entries.push((command(Msg::Lock, IconName::LockKeyhole), Choice::Lock));
+        }
+        let (items, choices): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let workspace = cx.weak_entity();
+        let choices = std::rc::Rc::new(choices);
+        window.open_dialog(cx, {
+            let state = state.clone();
+            move |dialog, _, cx| {
+                let (workspace, choices) = (workspace.clone(), choices.clone());
+                dialog.close_button(false).p_0().w(px(560.)).child(
+                    Command::new(&state)
+                        .items(items.clone())
+                        .bordered(false)
+                        .placeholder(t(Msg::PalettePlaceholder, cx))
+                        .empty(|_, _, cx| div().p_4().text_sm().child(t(Msg::SearchEmpty, cx)))
+                        .on_confirm(move |index, window, cx| {
+                            window.close_dialog(cx);
+                            let Some(&choice) = choices.get(index.row) else {
+                                return;
+                            };
+                            let _ = workspace.update(cx, |this, cx| this.run(choice, window, cx));
+                        }),
+                )
+            }
+        });
+        state.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    fn run(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        match choice {
+            Choice::Connect(host) => self.connect(host, window, cx),
+            Choice::Run(snippet) => self.run_snippet(snippet, window, cx),
+            Choice::New(new) => self.create(new, window, cx),
+            Choice::Terminal => self.new_terminal(window, cx),
+            Choice::Files => self.open_files(None, window, cx),
+            Choice::Break => {
+                if let Some(terminals) = self.active_terminals() {
+                    let pane = terminals.focused.clone();
+                    pane.update(cx, |pane, cx| pane.send_break(window, cx));
+                }
+            }
+            Choice::Settings => self.open_settings(window, cx),
+            Choice::Import => self.import_termius(window, cx),
+            Choice::Lock => {
+                let locked = store(cx).update(cx, |store, cx| store.lock(cx));
+                cx.spawn_in(window, async move |_, cx| {
+                    if let Err(err) = locked.await {
+                        let _ = cx.update(|window, cx| {
+                            let note = Notification::error(vault_error(&err, cx));
+                            window.push_notification(note, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(Source::Local, window, cx);
+    }
+
+    fn add_tab(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let pane = self.new_pane(source, window, cx);
+        let terminals = Terminals {
+            root: Node::Leaf(pane.clone()),
+            focused: pane,
+            broadcast: false,
+        };
+        self.push_tab(Content::Terminals(terminals), window, cx);
+    }
+
+    /// Shows this computer next to a host, or next to nothing yet.
+    pub fn open_files(
+        &mut self,
+        host: Option<HostId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unlock.is_some() {
+            return;
+        }
+        let files = cx.new(|cx| FilesView::new(host.map(Source::Host), window, cx));
+        cx.observe(&files, |_, _, cx| cx.notify()).detach();
+        self.push_tab(Content::Files(files), window, cx);
+    }
+
+    fn push_tab(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.new_id();
+        self.tabs.push(Tab { id, content });
+        self.activate(Some(id), window, cx);
+    }
+
+    fn new_id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn new_pane(
+        &self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        let pane = cx.new(|cx| Pane::new(source, window, cx));
+        cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+            PaneEvent::Changed => cx.notify(),
+            PaneEvent::Typed(typed) => this.on_typed(pane, typed, cx),
+            PaneEvent::Closed => this.close_pane(pane, window, cx),
+        })
+        .detach();
+        pane
+    }
+
+    fn on_typed(&mut self, from: &Entity<Pane>, typed: &Typed, cx: &mut Context<Self>) {
+        let terminals = self.tabs.iter().filter_map(Tab::terminals);
+        let leaves = terminals.filter(|t| t.broadcast).map(|t| t.root.leaves());
+        let Some(panes) = leaves.into_iter().find(|panes| panes.contains(from)) else {
             return;
         };
-        self.tabs.remove(index);
+        for pane in panes.iter().filter(|pane| *pane != from) {
+            pane.update(cx, |pane, cx| pane.receive(typed, cx));
+        }
+    }
+
+    fn active_terminals(&mut self) -> Option<&mut Terminals> {
+        let id = self.active?;
+        let tab = self.tabs.iter_mut().find(|tab| tab.id == id)?;
+        tab.terminals_mut()
+    }
+
+    fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminals) = self.active_terminals() else {
+            return;
+        };
+        let source = terminals.focused.read(cx).source();
+        let pane = self.new_pane(source, window, cx);
+        let split_id = self.new_id();
+        if let Some(terminals) = self.active_terminals() {
+            let focused = &terminals.focused;
+            terminals.root.split(focused, pane.clone(), axis, split_id);
+            terminals.focused = pane;
+        }
+        self.activate(self.active, window, cx);
+    }
+
+    fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminals) = self.active_terminals() else {
+            return;
+        };
+        let panes = terminals.root.leaves();
+        let index = panes.iter().position(|pane| *pane == terminals.focused);
+        let next = index.map_or(0, |index| (index + 1) % panes.len());
+        terminals.focused = panes[next].clone();
+        self.activate(self.active, window, cx);
+    }
+
+    fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
+        if let Some(terminals) = self.active_terminals() {
+            // Meaningless, and surprising after the next split.
+            let is_split = matches!(terminals.root, Node::Split { .. });
+            terminals.broadcast = !terminals.broadcast && is_split;
+            cx.notify();
+        }
+    }
+
+    /// Runs a snippet in the terminal that was used last and shows it.
+    fn run_snippet(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
+        let script = data(cx).snippet(id).map(|snippet| snippet.script.clone());
+        let last = self.last.and_then(|id| {
+            let tab = self.tabs.iter().find(|tab| tab.id == id)?;
+            Some((id, tab.terminals()?.focused.clone()))
+        });
+        let (Some(script), Some((id, pane))) = (script, last) else {
+            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
+            return;
+        };
+        if pane.update(cx, |pane, cx| pane.run_script(&script, cx)) {
+            self.activate(Some(id), window, cx);
+        } else {
+            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
+        }
+    }
+
+    fn activate(&mut self, id: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = id;
+        self.last = id.or(self.last);
+        // The password field keeps the focus while the vault is locked.
+        if self.unlock.is_none() {
+            match self.active_tab().map(|tab| &tab.content) {
+                Some(Content::Terminals(t)) => t.focused.focus_handle(cx).focus(window, cx),
+                Some(Content::Files(files)) => files.focus_handle(cx).focus(window, cx),
+                None => self.focus.focus(window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes one terminal, and the tab with the last one.
+    fn close_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let split_id = self.new_id();
+        let found = self.tabs.iter_mut().find_map(|tab| {
+            let id = tab.id;
+            let terminals = tab.terminals_mut()?;
+            terminals
+                .root
+                .leaves()
+                .contains(pane)
+                .then_some((id, terminals))
+        });
+        let Some((id, terminals)) = found else {
+            return;
+        };
+        let Some(root) = terminals.root.clone().without(pane, split_id) else {
+            return self.close_tab(id, window, cx);
+        };
+        let panes = root.leaves();
+        terminals.root = root;
+        terminals.broadcast &= panes.len() > 1;
+        if !panes.contains(&terminals.focused) {
+            terminals.focused = panes[0].clone();
+        }
         if self.active == Some(id) {
-            let next = self.tabs.get(index).or(self.tabs.last());
-            let next = next.map(|t| t.view.entity_id());
+            self.activate(self.active, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            self.tabs.remove(index);
+            self.after_close(id, index, window, cx);
+        }
+    }
+
+    fn after_close(
+        &mut self,
+        id: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.tabs.get(index).or(self.tabs.last()).map(|t| t.id);
+        if self.last == Some(id) {
+            self.last = next;
+        }
+        if self.active == Some(id) {
             self.activate(next, window, cx);
         }
         cx.notify();
     }
 
-    fn active_view(&self) -> Option<Entity<TerminalView>> {
+    #[cfg(test)]
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[cfg(test)]
+    pub fn shell_count(&self, cx: &App) -> usize {
+        let terminals = self.tabs.iter().filter_map(Tab::terminals);
+        let panes = terminals.flat_map(|terminals| terminals.root.leaves());
+        panes.filter(|pane| pane.read(cx).is_running()).count()
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
         let id = self.active?;
-        self.tabs
-            .iter()
-            .find(|t| t.view.entity_id() == id)
-            .map(|t| t.view.clone())
+        self.tabs.iter().find(|t| t.id == id)
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let vaults = self
-            .render_tab(
-                "tab-vaults",
-                IconName::Vault,
-                t(Msg::TabVaults, cx),
-                None,
-                cx,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.activate(None, window, cx)));
+        let bar = TitleBar::new();
+        if self.unlock.is_some() {
+            return bar;
+        }
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .map(|tab| {
-                let id = tab.view.entity_id();
-                let title = tab.view.read(cx).title(cx);
-                self.render_tab(("tab", id), IconName::SquareTerminal, title, Some(id), cx)
-                    .child(
-                        Button::new(("close", id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .accessibility_label(t(Msg::TabClose, cx))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close(id, window, cx);
-                            })),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.activate(Some(id), window, cx)),
-                    )
-            })
+            .map(|tab| self.render_tab(tab, cx).into_any_element())
             .collect();
-
-        TitleBar::new().child(
+        bar.child(
             h_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
                 .gap_1()
                 .overflow_hidden()
-                .child(vaults)
                 .children(tabs)
                 .child(
                     div().occlude().child(
@@ -223,217 +801,320 @@ impl Workspace {
                                 this.new_terminal(window, cx);
                             })),
                     ),
+                )
+                .child(div().flex_1())
+                .children(
+                    self.active_tab()
+                        .and_then(Tab::terminals)
+                        .map(|terminals| self.render_tab_tools(terminals, cx)),
                 ),
         )
     }
 
-    fn render_tab(
+    fn render_tab_tools(
         &self,
-        element_id: impl Into<ElementId>,
-        icon: IconName,
-        title: SharedString,
-        tab: Option<EntityId>,
-        cx: &App,
-    ) -> Stateful<Div> {
+        terminals: &Terminals,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tool = |id, icon, msg, action: &dyn Action| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip_with_action(t(msg, cx), action, Some(CONTEXT))
+        };
+        let right = tool(
+            "split-right",
+            IconName::Columns2,
+            Msg::SplitRight,
+            &SplitRight,
+        );
+        let down = tool("split-down", IconName::Rows2, Msg::SplitDown, &SplitDown);
+        let broadcast = tool(
+            "broadcast",
+            IconName::Radio,
+            Msg::Broadcast,
+            &ToggleBroadcast,
+        );
+        let is_split = matches!(terminals.root, Node::Split { .. });
+        h_flex()
+            // Without this the title bar would start moving the window.
+            .occlude()
+            .flex_shrink_0()
+            .pr_2()
+            .gap_1()
+            .when(is_split, |this| {
+                this.child(
+                    broadcast
+                        .selected(terminals.broadcast)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_broadcast(cx))),
+                )
+            })
+            .child(right.on_click(cx.listener(|this, _, window, cx| {
+                this.split(Axis::Horizontal, window, cx);
+            })))
+            .child(down.on_click(cx.listener(|this, _, window, cx| {
+                this.split(Axis::Vertical, window, cx);
+            })))
+    }
+
+    /// The terminals of a tab. With several of them a line on top marks the one in use, or
+    /// all of them while they receive the same input.
+    fn render_terminals(
+        &self,
+        tab_id: usize,
+        terminals: &Terminals,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Node::Split { .. } = terminals.root else {
+            return terminals.focused.clone().into_any_element();
+        };
+        let theme = cx.theme();
+        let (focus_color, broadcast_color) = (theme.primary, theme.warning);
+        let this = cx.weak_entity();
+        terminals.root.render(&|pane: &Entity<Pane>| {
+            let color = match (terminals.broadcast, *pane == terminals.focused) {
+                (true, _) => broadcast_color,
+                (false, true) => focus_color,
+                (false, false) => transparent_black(),
+            };
+            let (this, target) = (this.clone(), pane.clone());
+            v_flex()
+                .size_full()
+                .border_t_2()
+                .border_color(color)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let tab = this.tabs.iter_mut().find(|t| t.id == tab_id);
+                        if let Some(terminals) = tab.and_then(Tab::terminals_mut) {
+                            terminals.focused = target.clone();
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(pane.clone())
+                .into_any_element()
+        })
+    }
+
+    fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = tab.id;
+        let (title, icon) = match &tab.content {
+            Content::Terminals(terminals) => {
+                let pane = terminals.focused.read(cx);
+                (pane.title(cx), pane.icon())
+            }
+            Content::Files(files) => (files.read(cx).title(cx), IconName::FolderTree),
+        };
+        let active = self.active == Some(id);
         let theme = cx.theme();
         let hover = theme.accent;
         h_flex()
-            .id(element_id)
+            .id(("tab", id))
             // Without this the title bar would start moving the window.
             .occlude()
-            .h(px(26.))
+            .h_full()
             .min_w_0()
             .max_w(px(220.))
-            .px_2()
+            .pl_3()
+            .pr_1()
             .gap_2()
-            .rounded(theme.radius)
             .text_sm()
-            .map(|this| {
-                if self.active == tab {
-                    this.bg(theme.accent).text_color(theme.foreground)
-                } else {
-                    this.text_color(theme.muted_foreground)
-                        .hover(move |s| s.bg(hover))
-                }
+            // The line at the bottom is always there, so that tabs do not jump.
+            .border_b_2()
+            .border_color(if active {
+                theme.primary
+            } else {
+                transparent_black()
+            })
+            .when(!active, |this| {
+                this.text_color(theme.muted_foreground)
+                    .hover(move |s| s.bg(hover))
             })
             .child(Icon::new(icon).small())
             .child(div().min_w_0().truncate().child(title))
+            .child(
+                Button::new(("close", id))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .accessibility_label(t(Msg::TabClose, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(id, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(Some(id), window, cx)))
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (accent, radius) = (theme.sidebar_accent, theme.radius);
+        let current = self.panel_visible.then(|| self.explorer.read(cx).section());
+        let settings = self.active.is_none() && self.detail.as_ref().is_some_and(|d| d.is_settings);
         v_flex()
-            .w(px(200.))
             .flex_shrink_0()
+            .w(px(48.))
             .h_full()
-            .p_2()
+            .py_2()
             .gap_1()
-            .bg(theme.sidebar)
+            .items_center()
+            .bg(theme.title_bar)
             .border_r_1()
-            .border_color(theme.sidebar_border)
-            .children(Page::ALL.map(|page| {
-                h_flex()
-                    .id(("nav", page as usize))
-                    .h(px(36.))
-                    .px_3()
-                    .gap_3()
-                    .rounded(radius)
-                    .text_sm()
-                    .when(self.page == page, |this| {
-                        this.bg(accent).font_weight(FontWeight::MEDIUM)
-                    })
-                    .hover(move |s| s.bg(accent))
-                    .child(Icon::new(page.icon()).small())
-                    .child(t(page.title(), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        cx.notify();
+            .border_color(theme.border)
+            .children(Section::ALL.map(|section| {
+                Button::new(("section", section as usize))
+                    .ghost()
+                    .icon(section.icon())
+                    .selected(current == Some(section))
+                    .tooltip(t(section.title(), cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_section(section, window, cx);
                     }))
             }))
-    }
-
-    fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.page {
-            Page::Hosts => self.render_hosts(cx).into_any_element(),
-            Page::Settings => self.render_settings(cx).into_any_element(),
-            page => empty_state(
-                page.icon(),
-                t(Msg::PagePlannedTitle, cx),
-                t(Msg::PagePlannedBody, cx),
-                cx,
+            .child(div().flex_1())
+            .child(
+                Button::new("palette")
+                    .ghost()
+                    .icon(IconName::Search)
+                    .tooltip_with_action(t(Msg::Palette, cx), &OpenPalette, Some(CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
             )
-            .into_any_element(),
-        }
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .icon(IconName::Settings)
+                    .selected(settings)
+                    .tooltip_with_action(t(Msg::NavSettings, cx), &OpenSettings, Some(CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
     }
 
-    fn render_hosts(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(tab) = self.active_tab() {
+            return match &tab.content {
+                Content::Terminals(terminals) => self.render_terminals(tab.id, terminals, cx),
+                Content::Files(files) => files.clone().into_any_element(),
+            };
+        }
+        if let Some(detail) = &self.detail {
+            return detail.view.clone().into_any_element();
+        }
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(t(Msg::StartHint, cx)),
+            )
             .child(
                 h_flex()
-                    .p_3()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .gap_2()
                     .child(
-                        Button::new("open-terminal")
-                            .small()
+                        Button::new("start-host")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label(t(Msg::HostNew, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create(New::Host, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("start-terminal")
+                            .outline()
                             .icon(IconName::SquareTerminal)
                             .label(t(Msg::Terminal, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_terminal(window, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("start-files")
+                            .outline()
+                            .icon(IconName::FolderTree)
+                            .label(t(Msg::Files, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_files(None, window, cx);
+                            })),
                     ),
             )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().p_3().text_sm().text_color(theme.danger).child(error))
-            })
-            .child(empty_state(
-                IconName::Server,
-                t(Msg::HostsEmptyTitle, cx),
-                t(Msg::HostsEmptyBody, cx),
-                cx,
-            ))
-    }
-
-    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let choice = theme::choice(cx);
-        let locale = i18n(cx).locale();
-        let themes: Vec<_> = [
-            (ThemeChoice::System, Msg::ThemeSystem),
-            (ThemeChoice::Light, Msg::ThemeLight),
-            (ThemeChoice::Dark, Msg::ThemeDark),
-        ]
-        .map(|(value, label)| {
-            Button::new(("theme", value as usize))
-                .label(t(label, cx))
-                .selected(choice == value)
-                .on_click(move |_, _, cx| theme::set_choice(value, cx))
-        })
-        .into();
-        let languages: Vec<_> = Locale::ALL
-            .map(|value| {
-                Button::new(("language", value as usize))
-                    .label(value.name())
-                    .selected(locale == value)
-                    .on_click(move |_, _, cx| set_locale(value, cx))
-            })
-            .into();
-        v_flex()
-            .p_6()
-            .gap_6()
-            .child(setting(Msg::SettingsAppearance, themes, cx))
-            .child(setting(Msg::SettingsLanguage, languages, cx))
+            .into_any_element()
     }
 }
 
-fn setting(title: Msg, buttons: Vec<Button>, cx: &App) -> impl IntoElement + use<> {
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(t(title, cx)),
-        )
-        .child(h_flex().gap_2().children(buttons))
-}
-
-fn empty_state(
-    icon: IconName,
-    title: SharedString,
-    body: SharedString,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    v_flex()
-        .flex_1()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .child(Icon::new(icon).large().text_color(theme.muted_foreground))
-        .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        .child(
-            div()
-                .max_w(px(420.))
-                .text_sm()
-                .text_center()
-                .text_color(theme.muted_foreground)
-                .child(body),
-        )
+impl Workspace {
+    fn on_actions(root: Div, cx: &mut Context<Self>) -> Div {
+        root.key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
+                this.new_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                let Some(tab) = this.active_tab() else {
+                    return;
+                };
+                let id = tab.id;
+                match tab.terminals().map(|terminals| terminals.focused.clone()) {
+                    Some(pane) => this.close_pane(&pane, window, cx),
+                    None => this.close_tab(id, window, cx),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split(Axis::Horizontal, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split(Axis::Vertical, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| {
+                this.focus_next_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBroadcast, _, cx| {
+                this.toggle_broadcast(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
+                this.panel_visible = !this.panel_visible;
+                cx.notify();
+            }))
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.active_view() {
-            Some(view) => view.into_any_element(),
+        let content = match &self.unlock {
+            Some(unlock) => unlock.clone().into_any_element(),
             None => h_flex()
                 .size_full()
                 .items_start()
-                .child(self.render_sidebar(cx))
+                .child(self.render_rail(cx))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.render_page(cx)),
+                    div().flex_1().min_w_0().h_full().child(
+                        h_resizable("panels")
+                            .child(
+                                resizable_panel()
+                                    .size(px(270.))
+                                    .size_range(px(200.)..px(480.))
+                                    .visible(self.panel_visible)
+                                    .child(self.explorer.clone()),
+                            )
+                            .child(resizable_panel().child(self.render_main(cx))),
+                    ),
                 )
                 .into_any_element(),
         };
         v_flex()
             .size_full()
-            .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
-                this.new_terminal(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(id) = this.active {
-                    this.close(id, window, cx);
-                }
-            }))
+            // Nothing behind the lock screen can be reached.
+            .when(self.unlock.is_none(), |this| Self::on_actions(this, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx))

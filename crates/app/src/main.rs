@@ -1,13 +1,38 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Otherwise Windows opens a console next to the app.
+#![windows_subsystem = "windows"]
 
 // The macros re-exported by gpui-kit refer to the framework as `gpui`.
 extern crate gpui_kit as gpui;
 
 mod assets;
+mod browser;
+mod connect;
+mod credential_editors;
+mod dial;
+mod editor;
+mod explorer;
+mod files_view;
+mod form;
+mod host_editor;
 mod i18n;
+mod layout;
+mod line;
+mod network_editors;
+mod pane;
+mod question;
+mod recording;
+mod settings;
+mod settings_page;
+mod store;
 mod terminal_view;
+#[cfg(test)]
+mod tests;
 mod theme;
+mod tunnels;
+mod unlock;
 mod workspace;
+
+use std::sync::Arc;
 
 use gpui::component::TitleBar;
 use gpui::*;
@@ -34,8 +59,11 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            settings::init(settings::data_dir(), cx);
             i18n::init(cx);
             theme::init(cx);
+            store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);
+            tunnels::init(cx);
             terminal_view::init(cx);
             workspace::init(cx);
             cx.on_window_closed(|cx, _| {

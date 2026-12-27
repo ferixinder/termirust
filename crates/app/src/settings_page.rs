@@ -1,0 +1,235 @@
+//! Appearance, language, master password and import.
+
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::InputState;
+use gpui::component::{ActiveTheme as _, Disableable as _, Selectable as _, h_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use termirust_i18n::{Locale, Msg};
+use termirust_vault::{Error, Secret};
+
+use crate::editor::vault_error;
+use crate::form::{page, password, password_input, row, section};
+use crate::i18n::{i18n, set_locale, t};
+use crate::store::{State, data, store};
+use crate::theme::{self, ThemeChoice};
+
+pub enum SettingsEvent {
+    ImportTermius,
+}
+
+pub struct SettingsPage {
+    current: Entity<InputState>,
+    new: Entity<InputState>,
+    repeat: Entity<InputState>,
+    has_password: bool,
+    /// While the vault is encrypted again.
+    busy: bool,
+    error: Option<SharedString>,
+    done: Option<Msg>,
+    _store: Subscription,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsPage {}
+
+impl SettingsPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            current: password("", window, cx),
+            new: password("", window, cx),
+            repeat: password("", window, cx),
+            has_password: data(cx).has_password,
+            busy: false,
+            error: None,
+            done: None,
+            _store: cx.observe(&store(cx), |this, store, cx| {
+                this.has_password = store.read(cx).data.has_password;
+                cx.notify();
+            }),
+        }
+    }
+
+    fn change_password(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let [current, new, repeat] =
+            [&self.current, &self.new, &self.repeat].map(|input| input.read(cx).value());
+        self.done = None;
+        self.error = None;
+        cx.notify();
+        if !remove {
+            let problem = if new.is_empty() {
+                Some(Msg::PasswordEmpty)
+            } else if new != repeat {
+                Some(Msg::PasswordMismatch)
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                self.error = Some(t(problem, cx));
+                return;
+            }
+        }
+        let verified = if self.has_password {
+            store(cx).update(cx, |store, cx| {
+                store.verify_password(Secret::new(current), cx)
+            })
+        } else {
+            Task::ready(Ok(true))
+        };
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match verified.await {
+                Ok(true) => {
+                    let password = (!remove).then(|| Secret::new(new));
+                    let changed = store_task(cx, password);
+                    match changed {
+                        Ok(changed) => changed.await,
+                        // The app is closing.
+                        Err(_) => return,
+                    }
+                }
+                Ok(false) => Err(Error::WrongPassword),
+                Err(err) => Err(err),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        for input in [&this.current, &this.new, &this.repeat] {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        this.done = Some(if remove {
+                            Msg::PasswordRemoved
+                        } else {
+                            Msg::PasswordSet
+                        });
+                    }
+                    Err(err) => this.error = Some(vault_error(&err, cx)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_security(&self, cx: &mut Context<Self>) -> Div {
+        let set = if self.has_password {
+            Msg::PasswordChange
+        } else {
+            Msg::PasswordAdd
+        };
+        let change = Button::new("set-password")
+            .outline()
+            .label(t(set, cx))
+            .loading(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.change_password(false, window, cx)));
+        let remove = Button::new("remove-password")
+            .ghost()
+            .label(t(Msg::PasswordRemove, cx))
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.change_password(true, window, cx)));
+        let lock = Button::new("lock")
+            .ghost()
+            .label(t(Msg::Lock, cx))
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let locked = store(cx).update(cx, |store, cx| store.lock(cx));
+                this.error = None;
+                cx.spawn(async move |this, cx| {
+                    if let Err(err) = locked.await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(vault_error(&err, cx));
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }));
+        section(Msg::MasterPassword, Some(Msg::MasterPasswordHint), cx)
+            .when(self.has_password, |this| {
+                this.child(password_input(Msg::PasswordCurrent, &self.current, cx))
+            })
+            .child(row([
+                password_input(Msg::PasswordNew, &self.new, cx),
+                password_input(Msg::PasswordRepeat, &self.repeat, cx),
+            ]))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(change)
+                    .when(self.has_password, |this| this.child(remove).child(lock))
+                    .when_some(self.done, |this, done| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t(done, cx)),
+                        )
+                    }),
+            )
+    }
+}
+
+fn store_task(
+    cx: &mut AsyncWindowContext,
+    password: Option<Secret>,
+) -> Result<Task<termirust_vault::Result<()>>> {
+    cx.update(|_, cx| store(cx).update(cx, |store, cx| store.set_password(password, cx)))
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let choice = theme::choice(cx);
+        let themes = [
+            (ThemeChoice::System, Msg::ThemeSystem),
+            (ThemeChoice::Light, Msg::ThemeLight),
+            (ThemeChoice::Dark, Msg::ThemeDark),
+        ]
+        .map(|(value, label)| {
+            Button::new(("theme", value as usize))
+                .outline()
+                .label(t(label, cx))
+                .selected(choice == value)
+                .on_click(move |_, _, cx| theme::set_choice(value, cx))
+        });
+        let locale = i18n(cx).locale();
+        let languages = Locale::ALL.map(|value| {
+            Button::new(("language", value as usize))
+                .outline()
+                .label(value.name())
+                .selected(locale == value)
+                .on_click(move |_, _, cx| set_locale(value, cx))
+        });
+        let mut content = vec![
+            // The line below the heading is enough.
+            section(Msg::SettingsAppearance, None, cx)
+                .border_t_0()
+                .pt_0()
+                .child(h_flex().gap_2().children(themes))
+                .into_any_element(),
+            section(Msg::SettingsLanguage, None, cx)
+                .child(h_flex().gap_2().children(languages))
+                .into_any_element(),
+        ];
+        if matches!(store(cx).read(cx).state, State::Open(_)) {
+            content.push(self.render_security(cx).into_any_element());
+            let import = Button::new("import-termius")
+                .outline()
+                .label(t(Msg::ImportTermius, cx))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTermius)));
+            content.push(
+                section(Msg::SettingsImport, Some(Msg::ImportTermiusHint), cx)
+                    .child(h_flex().child(import))
+                    .into_any_element(),
+            );
+        }
+        page(
+            "settings",
+            t(Msg::NavSettings, cx),
+            None,
+            [],
+            self.error.clone(),
+            content,
+            cx,
+        )
+    }
+}

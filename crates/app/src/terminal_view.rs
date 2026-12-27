@@ -1,15 +1,12 @@
 use std::ops::Range;
 
-use gpui::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui::prelude::FluentBuilder as _;
+use gpui::component::{ActiveTheme as _, v_flex};
 use gpui::*;
-use termirust_i18n::Msg;
 use termirust_terminal::{
     Cursor, CursorStyle, Modifiers as TermModifiers, Palette, Rgb, Run, Scroll, SelectionKind,
-    Session, SessionEvent, TermSize, local,
+    Session, SessionEvent, TermSize,
 };
 
-use crate::i18n::{i18n, t};
 use crate::theme::terminal_palette;
 
 actions!(
@@ -20,7 +17,7 @@ actions!(
 const CONTEXT: &str = "Terminal";
 const FONT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(19.);
-const SCROLLBACK: usize = 10_000;
+pub const SCROLLBACK: usize = 10_000;
 
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
@@ -42,8 +39,17 @@ pub fn init(cx: &mut App) {
 
 pub enum TerminalEvent {
     TitleChanged,
-    /// The program ended normally and the tab can go away.
-    Closed,
+    /// The user entered something.
+    Typed(Typed),
+    /// The program ended, with its exit code if there is one.
+    Ended(Option<u32>),
+}
+
+#[derive(Clone)]
+pub enum Typed {
+    Key(String, TermModifiers),
+    Text(String),
+    Paste(String),
 }
 
 /// Where the grid was last drawn, for turning mouse positions into cells.
@@ -57,8 +63,6 @@ pub struct TerminalView {
     session: Session,
     palette: Palette,
     title: Option<SharedString>,
-    /// Set when the program failed, so its last output stays readable.
-    exited: Option<Option<u32>>,
     /// Text an input method is still composing.
     composing: String,
     layout: Layout,
@@ -78,26 +82,7 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    /// Opens a terminal with the user's shell.
-    pub fn local(cx: &App) -> Task<anyhow::Result<Entity<Self>>> {
-        let palette = terminal_palette(cx);
-        cx.spawn(async move |cx| {
-            let shell = palette.clone();
-            // Starting a process can take a while, for example when a virus scanner looks at it.
-            let started = cx.background_spawn(async move {
-                local::spawn(
-                    &local::Shell::default(),
-                    TermSize::default(),
-                    shell,
-                    SCROLLBACK,
-                )
-            });
-            let (session, events) = started.await?;
-            Ok(cx.new(|cx| Self::new(session, events, palette, cx)))
-        })
-    }
-
-    fn new(
+    pub fn new(
         session: Session,
         events: async_channel::Receiver<SessionEvent>,
         palette: Palette,
@@ -107,7 +92,6 @@ impl TerminalView {
             session,
             palette,
             title: None,
-            exited: None,
             composing: String::new(),
             layout: Layout::default(),
             selecting: false,
@@ -126,8 +110,8 @@ impl TerminalView {
         }
     }
 
-    pub fn title(&self, cx: &App) -> SharedString {
-        self.title.clone().unwrap_or_else(|| t(Msg::Terminal, cx))
+    pub fn title(&self) -> Option<SharedString> {
+        self.title.clone()
     }
 
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
@@ -139,18 +123,42 @@ impl TerminalView {
                 cx.emit(TerminalEvent::TitleChanged);
             }
             SessionEvent::Bell => return,
-            SessionEvent::Exited(Some(0)) => cx.emit(TerminalEvent::Closed),
-            SessionEvent::Exited(code) => self.exited = Some(code),
+            SessionEvent::Exited(code) => cx.emit(TerminalEvent::Ended(code)),
         }
         cx.notify();
     }
 
     fn send_key(&mut self, key: &str, modifiers: TermModifiers, cx: &mut Context<Self>) -> bool {
-        let handled = self.session.key(key, modifiers);
+        self.enter(Typed::Key(key.to_owned(), modifiers), cx)
+    }
+
+    /// Returns `false` when a key produces plain text instead, which arrives separately.
+    fn enter(&mut self, typed: Typed, cx: &mut Context<Self>) -> bool {
+        let handled = self.receive(&typed, cx);
         if handled {
-            cx.notify();
+            cx.emit(TerminalEvent::Typed(typed));
         }
         handled
+    }
+
+    /// Takes input that was typed into another terminal.
+    pub fn receive(&mut self, typed: &Typed, cx: &mut Context<Self>) -> bool {
+        match typed {
+            Typed::Key(key, modifiers) => {
+                if !self.session.key(key, *modifiers) {
+                    return false;
+                }
+            }
+            Typed::Text(text) => self.session.input(text),
+            Typed::Paste(text) => self.session.paste(text),
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn run(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.session.run(script);
+        cx.notify();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -188,8 +196,7 @@ impl TerminalView {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.session.paste(&text);
-            cx.notify();
+            self.enter(Typed::Paste(text), cx);
         }
     }
 
@@ -459,7 +466,7 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.composing.clear();
         if !text.is_empty() {
-            self.session.input(text);
+            self.enter(Typed::Text(text.to_owned()), cx);
         }
         cx.notify();
     }
@@ -524,11 +531,6 @@ impl Render for TerminalView {
         )
         .size_full();
 
-        let exit_message = self.exited.map(|code| match code {
-            Some(code) => i18n(cx).text_with(Msg::TerminalExited, "code", code),
-            None => i18n(cx).text(Msg::TerminalExitedUnknown),
-        });
-        let theme = cx.theme();
         v_flex()
             .size_full()
             .bg(color(terminal_palette(cx).background))
@@ -564,17 +566,5 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .child(grid),
             )
-            .when_some(exit_message, |this, message| {
-                this.child(
-                    h_flex()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .bg(theme.sidebar)
-                        .text_sm()
-                        .child(message),
-                )
-            })
     }
 }

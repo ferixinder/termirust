@@ -8,16 +8,20 @@
 //! Whoever can change the file but does not know the key can delete records or put back an
 //! older state of the file, but can neither read nor forge anything.
 
+mod backup;
 mod crypto;
 mod device;
+mod log;
 mod model;
 mod secret;
 mod store;
 
+pub use backup::{BackupError, Restored};
 pub use device::{DeviceKeys, OsKeychain};
+pub use log::{LogContent, LogWriter};
 pub use model::*;
 pub use secret::Secret;
-pub use store::{LockedVault, Opened, Vault};
+pub use store::{LockedVault, Opened, Vault, Writer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

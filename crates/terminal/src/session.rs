@@ -329,7 +329,7 @@ impl Session {
     }
 
     /// Lets a backend report that it ended.
-    pub(crate) fn exit_notifier(&self) -> impl FnOnce(Option<u32>) + Send + 'static {
+    pub fn exit_notifier(&self) -> impl FnOnce(Option<u32>) + Send + 'static {
         let shared = Arc::downgrade(&self.shared);
         move |code| {
             if let Some(shared) = shared.upgrade() {
@@ -406,6 +406,12 @@ impl Session {
             term.scroll_display(GridScroll::Bottom);
         }
         self.shared.write(bytes);
+    }
+
+    /// Pastes text and presses Enter.
+    pub fn run(&self, script: &str) {
+        self.paste(script.trim_end());
+        self.input("\r");
     }
 
     pub fn scroll(&self, scroll: Scroll) {

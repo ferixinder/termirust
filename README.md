@@ -1,55 +1,285 @@
-# termirust
+<p align="center">
+  <img src="docs/images/header.svg" alt="termirust, a local-first SSH client written in Rust" width="640">
+</p>
 
-A local-first SSH client written in Rust with [GPUI](https://gpui.rs). No account, no
-telemetry. The goal is an open alternative to Termius, with self-hosted sync later.
+<p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a></p>
 
-**Status: early development.** Only local terminals work so far. See the
-[roadmap](docs/ROADMAP.md).
+termirust is an open-source SSH client for Windows, macOS and Linux, written in Rust with
+[GPUI](https://gpui.rs). It keeps hosts, logins and keys in an encrypted vault on your own
+computer. There is no account, no cloud service and no telemetry.
 
-## Build
+It is for people who work on several servers every day and want an alternative to
+subscription SSH clients that stays entirely on their machine.
 
-Rust is installed at the pinned version by `rustup`. On Windows you also need the Visual
-Studio C++ build tools; on Ubuntu run `.github/linux-deps.sh` first.
+> [!WARNING]
+> **Early development.** Things may still change or break. Keep a copy of important keys and
+> passwords somewhere else.
+
+![The hosts list with nested groups, next to the page of the host web-1](docs/images/hosts.png)
+
+<sub>All screenshots show the real app with made-up hosts and a local test server.</sub>
+
+## Contents
+
+- [Principles](#principles)
+- [What works today](#what-works-today)
+- [What is planned](#what-is-planned)
+- [How your secrets are protected](#how-your-secrets-are-protected)
+- [Build from source](#build-from-source)
+- [Import from Termius](#import-from-termius)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Principles
+
+- **Local first.** Everything works without a server or an account. The app connects only
+  to the hosts and proxies you set up.
+- **Performance.** The UI is drawn on the GPU, and network, disk and parsing work stays off
+  the UI thread. The [roadmap](docs/ROADMAP.md#targets) lists the targets.
+- **Security.** Everything you save about a server is encrypted, including its name and
+  address. An unknown or changed host key stops the connection until you decide.
+
+## What works today
+
+### Hosts and credentials
+
+- Hosts in nested groups. A host inherits the login, port, proxy and other settings of its
+  groups and can override each of them.
+- Tags, notes and a search over names, addresses, groups and tags.
+- Logins and keys that several hosts can share, including OpenSSH certificates.
+- A command palette to connect to a host, run a snippet or open a page.
+
+### SSH and terminals
+
+- Login with a password, a key, a certificate, the SSH agent or questions from the server,
+  such as one-time codes.
+- Jump hosts, also several in a row, and SOCKS5, HTTP and command proxies.
+- Agent forwarding, keepalive and environment variables per host or group. Outdated
+  algorithms are off unless you allow them for a host or group.
+- SSH and local terminals in tabs, with true color, selection and scrollback. A lost
+  connection can be reopened with one click.
+- Telnet hosts and devices on a serial port, with speed, parity and flow control. The command
+  palette can send a break. Telnet is not encrypted.
+
+![A terminal connected to web-1, with colored command output](docs/images/terminal.png)
+
+### Split view and broadcast
+
+Split a tab to the right or downwards as often as you like. Broadcast sends what you type
+to all terminals of the tab. Yellow lines show that it is on.
+
+![One tab split into three terminals; the commands hostname and uptime were typed into all of them](docs/images/split.png)
+
+### Files
+
+- Two panes side by side, each with this computer or a host. Copy files and folders between
+  them with buttons or by dragging, and drop files from your desktop.
+- Rename, delete, create folders and change permissions. Small text files open in a built-in
+  editor.
+- Copies show their progress and can be cancelled. Before a file is replaced, termirust asks.
+
+### Port forwards
+
+Local, remote and dynamic (SOCKS) forwards run without an open terminal. The list shows
+which of them are active.
+
+![The list of port forwards with three active ones, next to the settings of a PostgreSQL forward](docs/images/forwards.png)
+
+### Snippets and session logs
+
+- Save commands as snippets, sort them into packages and run them in a terminal, or let one
+  run automatically after connecting.
+- Record sessions per host or group. Recording is off by default, and the logs are encrypted.
+
+### Appearance and language
+
+Light, dark and system themes. The interface is available in English and Turkish.
+
+![The light theme with a connected terminal](docs/images/light.png)
+
+![The settings page with theme, language, master password and import](docs/images/settings.png)
+
+<details>
+<summary>The same app in Turkish</summary>
+
+![The hosts list and a host page with the Turkish interface](docs/images/hosts.tr.png)
+
+</details>
+
+## What is planned
+
+None of this can be used in the app yet. For some items the code underneath already exists
+in the repository, but the interface for it is missing.
+
+**In progress**
+
+- Mosh connections
+- Import from OpenSSH, PuTTY and CSV files
+- Encrypted backups of the vault
+
+**Later**
+
+- Autocomplete, workspace templates and custom shortcuts
+- Windows Hello and Secure Enclave keys
+- Optional sync through a server you host yourself, with end-to-end encryption
+- Shared vaults with permissions
+
+See the [roadmap](docs/ROADMAP.md) for all phases.
+
+## How your secrets are protected
+
+- **Every entry is encrypted on its own** with XChaCha20-Poly1305 and a random 256-bit key.
+  This covers host names, addresses, notes and snippets as well as passwords and keys.
+- **Without a master password** that key is protected by a second key in the Windows
+  Credential Manager, the macOS keychain or the Secret Service on Linux.
+- **With a master password** the protecting key is derived with Argon2id (64 MiB, 3 passes)
+  and the keychain alone can no longer open the vault. You can lock the vault at any time.
+  Changing the password also replaces the vault key and encrypts all entries again.
+- **Session logs** are separate files, each with a key of its own that is stored in the vault.
+- **Terminal output is not trusted.** Programs on a server cannot read or write your
+  clipboard, and control characters are removed from text you paste.
+
+What this does not cover:
+
+- A forgotten master password cannot be recovered.
+- Without a master password, anyone who can use your system account can open the vault.
+- Someone who can change the vault file can delete entries or put back an older copy of it,
+  but cannot read or forge entries without the key.
+- Theme and language are stored in a plain `settings.json`.
+
+The details are in [`crates/vault`](crates/vault/src).
+
+## Build from source
+
+You need Git and [rustup](https://rustup.rs). The right Rust version is pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml); install it with `rustup toolchain install`
+inside the repository if rustup does not do so by itself.
+
+**1. Install what your system needs**
+
+- **Windows:** the Visual Studio Build Tools with the “Desktop development with C++” workload.
+- **macOS:** the Xcode command line tools: `xcode-select --install`
+- **Linux:** the libraries below. CI uses Ubuntu 24.04; other distributions name the packages
+  differently. You also need a C compiler, for example from `build-essential`.
+
+  ```sh
+  sudo apt-get install --no-install-recommends \
+    libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev libudev-dev \
+    libvulkan1 libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev
+  ```
+
+  [`.github/linux-deps.sh`](.github/linux-deps.sh) installs the same list. To run, termirust
+  needs a Secret Service, such as GNOME Keyring or KWallet, as long as no master password is
+  set.
+
+**2. Build and start**
 
 ```sh
-cargo run
+git clone https://github.com/ferixinder/termirust.git
+cd termirust
+cargo run --release
 ```
 
-## Shortcuts
+The program is then at `target/release/termirust` (`termirust.exe` on Windows). The first
+build takes a while.
+
+**Where the data is**
+
+| System | Folder |
+|---|---|
+| Windows | `%APPDATA%\termirust` |
+| macOS | `~/Library/Application Support/termirust` |
+| Linux | `$XDG_DATA_HOME/termirust` or `~/.local/share/termirust` |
+
+Set `TERMIRUST_DIR` to another folder to try termirust with a separate, empty profile.
+
+## Import from Termius
+
+If the Termius desktop app is installed and signed in on the same computer, choose
+**Settings → Import from Termius**.
+
+- It brings over hosts, groups, tags, logins, keys, known hosts, port forwards, proxies and
+  snippets.
+- Termius is only read, never changed, and nothing leaves your computer. termirust reads the
+  key for the Termius data from the system keychain, so your system may ask for permission.
+- Importing again only adds what is new. Your changes in termirust stay as they are.
+- Entries that cannot be read are left out. termirust shows how many there were, so check
+  the result before you rely on it.
+
+termirust is an independent project and has no connection to Termius.
+
+## Keyboard shortcuts
 
 | Action | Windows / Linux | macOS |
 |---|---|---|
-| New terminal | Ctrl+Shift+T | Cmd+T |
-| Close tab | Ctrl+Shift+W | Cmd+W |
-| Copy / paste | Ctrl+Shift+C / V | Cmd+C / V |
-| Scroll a page | Shift+PageUp / PageDown | Shift+PageUp / PageDown |
+| Command palette | Ctrl+Shift+P | Cmd+K |
+| New local terminal | Ctrl+Shift+T | Cmd+T |
+| Close terminal | Ctrl+Shift+W | Cmd+W |
+| Split right / down | Ctrl+Shift+D / Ctrl+Shift+S | Cmd+D / Cmd+Shift+D |
+| Next terminal in the tab | Ctrl+Shift+N | Cmd+] |
+| Broadcast on / off | Ctrl+Shift+I | Cmd+Shift+I |
+| Show / hide the side panel | Ctrl+Shift+B | Cmd+B |
+| Settings | Ctrl+, | Cmd+, |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Scroll a page | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 
-## Layout
-
-| Crate | Purpose |
-|---|---|
-| `crates/app` | The GPUI application |
-| `crates/terminal` | Terminal emulation and local shells, without any UI |
-| `crates/i18n` | English and Turkish texts |
+A double click connects to a host, runs a snippet, or starts and stops a port forward.
 
 ## Development
 
-CI runs these on every pull request:
+### Project structure
+
+| Crate | Purpose |
+|---|---|
+| [`crates/app`](crates/app) | The GPUI application |
+| [`crates/ssh`](crates/ssh) | SSH connections, logins, jump hosts, proxies and port forwards |
+| [`crates/files`](crates/files) | Local and SFTP file access and copying |
+| [`crates/terminal`](crates/terminal) | Terminal emulation and local shells, without any UI |
+| [`crates/vault`](crates/vault) | Encrypted storage, session logs and backups |
+| [`crates/import`](crates/import) | Import from Termius, OpenSSH, PuTTY and CSV |
+| [`crates/console`](crates/console) | Serial and Telnet connections |
+| [`crates/i18n`](crates/i18n) | English and Turkish texts |
+
+The backups and all imports except Termius are not connected to the app yet.
+
+### Tests and checks
+
+CI runs these checks:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 cargo deny check
 ```
 
-Texts live in `crates/i18n/locales`. A test fails when a language misses one.
+The last one needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny). It checks
+dependencies for known vulnerabilities, licenses and sources.
 
-## Releases
+### Releases
 
-Set the version in `Cargo.toml`, add its section to `CHANGELOG.md`, merge, and push the
-tag `vX.Y.Z`. The release is published only if all platforms build.
+The [releases page](https://github.com/ferixinder/termirust/releases) has programs for Windows,
+macOS and Linux. They are not signed, so the system may warn when you start them. To make a
+release, set the version in `Cargo.toml`, add its section to
+`CHANGELOG.md`, merge, and push the tag `vX.Y.Z`. It is published only if all platforms build.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome.
+
+- For larger changes, open an issue first so that we can agree on the direction. The
+  [roadmap](docs/ROADMAP.md) shows what is coming.
+- Run the checks above before you open a pull request.
+- Interface texts belong in [`crates/i18n/locales`](crates/i18n/locales), in English and
+  Turkish. A test fails when a language misses one.
+- Dependencies need a permissive license. GPL code cannot be used.
+- Never put real host names, addresses, keys or passwords into issues, tests or screenshots.
+- Change `README.md` and `README.tr.md` together.
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). Notices for the work of others are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

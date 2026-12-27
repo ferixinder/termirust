@@ -1,26 +1,305 @@
+nav-credentials = Credentials
 nav-hosts = Hosts
-nav-keychain = Keychain
-nav-port-forwarding = Port Forwarding
 nav-snippets = Snippets
 nav-known-hosts = Known Hosts
-nav-logs = Logs
 nav-settings = Settings
 
-tab-vaults = Vaults
 tab-close = Close tab
-tab-new-terminal = New terminal
-terminal = Terminal
+tab-new-terminal = New local terminal
+terminal = Local terminal
 terminal-start-failed = The terminal could not be started
 terminal-exited = The program ended with exit code { $code }
 terminal-exited-unknown = The program ended
 
+new = New
+save = Save
+saved = Saved
+delete = Delete
+delete-question = Delete this entry?
+delete-hint = This cannot be undone.
+cancel = Cancel
+connect = Connect
+search = Search
+search-empty = Nothing found
+palette = Command palette
+palette-placeholder = Connect to a host or run a command
+start = Select a host on the left or start something new.
+none = None
+on = On
+off = Off
+inherited = From group
+
 hosts-empty-title = No hosts yet
-hosts-empty-body = Saving hosts and connecting over SSH come in the next stage. Until then you can use a local terminal.
-page-planned-title = Not available yet
-page-planned-body = This section is being built.
+hosts-empty-body = Add your first host with the plus button or bring everything over from Termius.
+credentials-empty-title = No credentials yet
+credentials-empty-body = Logins and keys saved here can be shared by several hosts.
+snippets-empty-title = No snippets yet
+snippets-empty-body = Save commands you use often and run them in any terminal.
+known-hosts-empty-title = No known hosts yet
+known-hosts-empty-body = The key of a server is saved here when you trust it.
+identities = Logins
+keys = Keys
+
+host-new = New host
+host-count = { $count ->
+    [one] { $count } host
+   *[other] { $count } hosts
+}
+group-new = New group
+group-toggle = Show or hide the content
+address = Address
+port = Port
+name = Name
+group = Group
+group-parent = Inside group
+login = Login
+login-hint = Leave fields empty to use what the group provides.
+login-own = Entered here
+identity = Saved login
+identity-new = New login
+username = Username
+password = Password
+key = Key
+connection = Connection
+jump-host = Jump host
+startup-snippet = Run after connecting
+agent-forwarding = Agent forwarding
+legacy-algorithms = Outdated algorithms
+keepalive = Keepalive (seconds)
+environment = Environment variables, one NAME=value per line
+organisation = Organisation
+tags = Tags, separated by commas
+notes = Notes
+used-by-count = { $count ->
+    [one] Used by { $count } host or group
+   *[other] Used by { $count } hosts and groups
+}
+
+key-new = New key
+key-load-file = Load from file…
+key-show = Show private key
+key-private = Private key
+key-public = Public key
+key-passphrase = Passphrase
+key-certificate = Certificate (optional)
+snippet-new = New snippet
+snippet-package = Package (optional)
+snippet-script = Commands
+known-host-hint = You trust this key. After deleting it you will be asked again.
+
+error-address = Enter an address without spaces.
+error-name = Enter a name.
+error-port = The port must be a number from 1 to 65535.
+error-number = The keepalive must be a number of seconds.
+error-environment = Every environment line needs the form NAME=value.
+error-identity-in-use = This login is still used by hosts or groups.
+error-key-in-use = This key is still used by a login.
+error-key-file = The file could not be read as text.
+error-key-format = This does not look like a private key.
 
 settings-appearance = Appearance
 settings-language = Language
+settings-import = Import
 theme-system = System
 theme-light = Light
 theme-dark = Dark
+master-password = Master password
+master-password-hint = Everything is always encrypted. Without a master password the key is kept in your system's keychain. A forgotten master password cannot be recovered.
+password-current = Current password
+password-new = New password
+password-repeat = Repeat new password
+password-add = Set password
+password-change = Change password
+password-remove = Remove password
+password-set = The master password is active.
+password-removed = The master password was removed.
+password-empty = Enter a new password.
+password-mismatch = The two passwords are different.
+lock = Lock now
+unlock = Unlock
+unlock-title = termirust is locked
+
+import-termius = Import from Termius
+import-termius-hint = Reads hosts, groups, logins, keys, port forwards and snippets of the Termius app on this computer. Termius is not changed, and nothing leaves this computer.
+import-running = Reading Termius data…
+import-done = Import finished
+import-failed = Import failed
+import-not-installed = No Termius data was found on this computer.
+import-no-key = The key for the Termius data is not in the system keychain. Open Termius, sign in and try again.
+imported-hosts = { $count ->
+    [one] { $count } new host
+   *[other] { $count } new hosts
+}
+imported-groups = { $count ->
+    [one] { $count } new group
+   *[other] { $count } new groups
+}
+imported-logins = { $count ->
+    [one] { $count } new login or key
+   *[other] { $count } new logins and keys
+}
+imported-snippets = { $count ->
+    [one] { $count } new snippet
+   *[other] { $count } new snippets
+}
+import-skipped = { $count ->
+    [one] { $count } entry was left out
+   *[other] { $count } entries were left out
+}
+
+vault-failed = Your data could not be opened
+vault-error-locked = termirust is locked.
+vault-error-wrong-password = The password is wrong.
+vault-error-key-missing = The key is missing from the system keychain. Your data is still there but cannot be read without it.
+vault-error-damaged = The data file is damaged or was changed by another program.
+vault-error-newer = The data file comes from a newer version of termirust.
+vault-error-keychain = The system keychain is not available.
+vault-error-other = Error: { $error }
+
+continue = Continue
+restart = Start again
+reconnect = Reconnect
+connecting-to = Connecting to { $host }…
+signing-in-to = Signing in to { $host }…
+login-to = Log in to { $host }
+login-keep = Save in the encrypted vault
+host-key-new = Do you trust this server?
+host-key-new-hint = You are connecting for the first time. Compare the fingerprint with the one you got from the server’s administrator.
+host-key-changed = The server’s key has changed
+host-key-changed-hint = Someone may be intercepting this connection. Continue only if you know that the server was reinstalled or got a new key.
+host-key-fingerprint = Fingerprint
+host-key-old = Trusted until now
+host-key-trust = Trust and connect
+host-key-replace = Replace key and connect
+error-host-missing = This host no longer exists.
+error-jump-host-missing = The jump host no longer exists. Choose another one in the host or its group.
+error-proxy-missing = The proxy of this host is missing or incomplete.
+ssh-error-dns = The address could not be found.
+ssh-error-connect = The server cannot be reached.
+ssh-error-timeout = The server does not respond.
+ssh-error-proxy = The proxy refused the connection.
+ssh-error-host-key = The connection was stopped because the server’s key is not trusted.
+ssh-error-auth = The server did not accept the login.
+ssh-error-key = The private key or its certificate cannot be read.
+ssh-error-passphrase = The passphrase of the key is wrong.
+ssh-error-agent = The SSH agent is not available.
+ssh-error-cancelled = Cancelled.
+ssh-error-disconnected = The connection was lost.
+ssh-error-protocol = The server and termirust could not agree on a connection.
+
+nav-network = Forwards & Proxies
+network-empty-title = No port forwards yet
+network-empty-body = Reach services behind a server as if they ran on this computer.
+forwards = Port forwards
+proxies = Proxies
+forward-new = New port forward
+forward-host = Through host
+forward-kind = Direction
+forward-local = Local: opens a port here that leads to the server’s network
+forward-remote = Remote: opens a port on the server that leads here
+forward-dynamic = Dynamic: SOCKS proxy through the server
+forward-bind = Listen on address
+forward-target = Target address
+forward-starting = Starting…
+forward-clients = { $count ->
+    [one] { $count } connection
+   *[other] { $count } connections
+}
+forward-failed = The port could not be opened. It may be in use already.
+start-action = Start
+stop = Stop
+run = Run
+run-no-terminal = Open a terminal first.
+proxy = Proxy
+proxy-new = New proxy
+proxy-kind = Type
+proxy-command = Command
+proxy-command-hint = %h stands for the server and %p for its port. The command runs without a shell.
+proxy-login-hint = The login travels to the proxy without encryption.
+error-forward-host = Choose the host the forward goes through.
+error-bind-address = The listening address must be an IP address, or empty for this computer only.
+error-command = Enter a command.
+error-proxy-in-use = This proxy is still used by hosts or groups.
+split-right = Split to the right
+split-down = Split downwards
+broadcast = Type into all terminals of this tab
+
+nav-logs = Session Logs
+logs-empty-title = No session logs yet
+logs-empty-body = Turn on recording in a host or a group. The logs are encrypted.
+log-sessions = Record sessions (encrypted)
+log-incomplete = The end of this log is missing. The session may still be running.
+log-failed = The session cannot be recorded
+log-full = The log has reached its size limit.
+log-stopped = This session is no longer being recorded
+missing-entry = Deleted entry
+
+files = Files
+this-computer = This computer
+files-choose = Choose a host
+open = Open
+ok = OK
+files-send = Copy to the other side
+files-new-folder = New folder
+files-rename = Rename
+files-permissions = Permissions
+files-invalid-permissions = Enter the permissions as an octal number, for example 644.
+files-hidden = Show hidden files
+files-up = Parent folder
+files-refresh = Refresh
+files-path = Path
+files-size = Size
+files-modified = Modified
+files-empty = This folder is empty.
+files-count = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+files-delete-question = { $count ->
+    [one] Delete { $count } item for good?
+   *[other] Delete { $count } items for good?
+}
+files-disconnected = The connection was lost.
+files-missing = The file or folder does not exist.
+files-denied = Permission denied.
+files-exists = Something with this name already exists.
+files-invalid-name = This name cannot be used.
+files-too-large = This is too large.
+files-wrong-kind = This is not a regular file or folder.
+files-changed = The file was changed by someone else in the meantime.
+files-attributes = The time or the permissions could not be kept.
+files-unsupported = The server or system does not support this.
+files-failed = The file operation failed.
+files-not-text = This is not a text file that can be edited here.
+copy-done = { $count ->
+    [one] { $count } file copied
+   *[other] { $count } files copied
+}
+copy-skipped = { $count } skipped
+copy-cancelled = Cancelled
+copy-failed = Failed
+copy-exists = This file already exists.
+copy-partial = A part of this file is left from an earlier attempt.
+copy-overwrite = Overwrite
+copy-keep-both = Keep both
+copy-skip = Skip
+copy-resume = Resume
+copy-for-all = For all
+files-no-sftp = The server does not offer SFTP.
+
+error-not-ssh = This only works with hosts that use SSH.
+error-telnet-route = Telnet hosts cannot use a jump host or proxy. This one gets one from its group, so nothing was sent.
+error-serial = The serial port cannot be opened with these settings. Another program may be using it.
+error-baud = The baud rate must be a number.
+protocol = Protocol
+serial-line = Serial line
+serial-port = Serial port
+baud = Baud rate
+data-bits = Data bits
+stop-bits = Stop bits
+parity = Parity
+parity-even = Even
+parity-odd = Odd
+flow-control = Flow control
+telnet-hint = Telnet encrypts nothing. Everything you type can be read on the way, passwords too.
+send-break = Send break signal
