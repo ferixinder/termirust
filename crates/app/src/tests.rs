@@ -760,3 +760,36 @@ fn passive_suggestions_leave_shell_keys_alone(cx: &mut TestAppContext) {
     window.press("up", cx);
     window.wait("shell keys", cx, |_| server.typed().ends_with("\t\x1b[A"));
 }
+
+#[gpui_kit::test]
+fn snippet_completion_cannot_submit_a_trailing_newline(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    change(cx, |w| {
+        w.put(&Snippet {
+            id: SnippetId::new(),
+            label: "Example".into(),
+            package: String::new(),
+            script: "example-command --help\r\n".into(),
+        })
+    });
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("example-", cx);
+    window.wait_for("completion-menu", cx);
+    window.press("ctrl-shift-space", cx);
+    window.press("enter", cx);
+    window.wait("snippet text", cx, |_| server.typed().ends_with("--help"));
+    assert_eq!(server.typed(), "example-command --help");
+    cx.update(|cx| settings::update(cx, |s| s.disable_completion = true));
+    window.press("enter", cx);
+    window.input("example-", cx);
+    window.wait("input while disabled", cx, |_| {
+        server.typed().ends_with("\rexample-")
+    });
+    assert!(!window.shows("completion-menu", cx));
+    window.press("enter", cx);
+    cx.read(|cx| assert!(data(cx).history.is_empty()));
+}

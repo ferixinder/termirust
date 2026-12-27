@@ -78,7 +78,10 @@ impl Completion {
             self.reset();
             return None;
         }
-        let left = session.prompt_prefix()?;
+        let Some(left) = session.prompt_prefix() else {
+            self.reset();
+            return None;
+        };
         let (text, cursor) = self.line.confirmed(&left, false)?;
         (cursor == text.len()).then_some(text)
     }
@@ -108,7 +111,7 @@ impl Completion {
                 .iter()
                 .map(|s| complete::Snippet {
                     label: &s.label,
-                    script: &s.script,
+                    script: s.script.trim_end_matches(['\r', '\n']),
                 })
                 .collect();
             let context = complete::Context {
