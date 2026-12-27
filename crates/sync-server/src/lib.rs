@@ -69,6 +69,10 @@ impl From<protocol::Error> for Error {
     }
 }
 
+fn stored<T>(value: protocol::Result<T>) -> Result<T> {
+    value.map_err(|_| Error::Unavailable)
+}
+
 fn limit(body: &[u8], max: usize) -> Result<()> {
     if body.len() > max {
         return Err(Error::TooLarge);
@@ -103,8 +107,8 @@ fn config(db: &Connection) -> Result<EndpointChange> {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     Ok(EndpointChange {
-        instance: Id::new(instance).map_err(|_| Error::Unavailable)?,
-        endpoint: Endpoint::decode(&bytes).map_err(|_| Error::Unavailable)?,
+        instance: stored(Id::new(instance))?,
+        endpoint: stored(Endpoint::decode(&bytes))?,
     })
 }
 
@@ -119,8 +123,8 @@ fn context(db: &Connection, account: Id) -> Result<Context> {
         .ok_or(Error::Missing)?;
     Ok(Context {
         account,
-        instance: Id::new(instance)?,
-        vault: Id::new(vault)?,
+        instance: stored(Id::new(instance))?,
+        vault: stored(Id::new(vault))?,
     })
 }
 
@@ -220,7 +224,7 @@ impl Relay {
         let mut accounts = Vec::new();
         while let Some(row) = rows.next()? {
             accounts.push(Account {
-                id: Id::new(row.get(0)?)?,
+                id: stored(Id::new(row.get(0)?))?,
                 disabled: row.get(1)?,
                 history: row.get(2)?,
                 snapshot: row.get(3)?,

@@ -5,7 +5,7 @@ use termirust_sync_protocol::{
     relay,
 };
 
-use crate::{Error, Relay, Result, auth::authorize, config, context, limit};
+use crate::{Error, Relay, Result, auth::authorize, config, context, limit, stored};
 
 const RETENTION: i64 = 24 * 60 * 60;
 
@@ -51,7 +51,7 @@ fn mailbox(db: &Connection, account: Id, slot: Slot, now: i64) -> Result<Mailbox
         return Err(Error::Gone);
     }
     Ok(Mailbox {
-        owner: Id::new(owner)?,
+        owner: stored(Id::new(owner))?,
         digest: row.get(2)?,
         reply: row.get(3)?,
         opening: row.get(4)?,
@@ -171,7 +171,7 @@ impl Relay {
         )?;
         if anchor.pin != access.pin
             || anchor.genesis != genesis
-            || anchor.trusted != Bundle::decode(&bundle)?
+            || anchor.trusted != stored(Bundle::decode(&bundle))?
         {
             return Err(Error::InvalidObject);
         }

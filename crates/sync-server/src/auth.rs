@@ -3,7 +3,7 @@ use termirust_sync_protocol::{
     Bundle, Context, Hash, Id, Login, Pin, Secret, SetupCode, hash, relay,
 };
 
-use crate::{Error, Relay, Result, config, limit};
+use crate::{Error, Relay, Result, config, limit, stored};
 
 pub(crate) struct Access {
     pub device: Option<Id>,
@@ -29,12 +29,12 @@ pub(crate) fn authorize(db: &Connection, account: Id, bearer: &[u8], now: i64) -
         )
         .optional()?
         .ok_or(Error::Unauthorized)?;
-    let pin = Pin::decode(&pin).map_err(|_| Error::Unavailable)?;
+    let pin = stored(Pin::decode(&pin))?;
     if pin.manifest != manifest {
         return Err(Error::Unauthorized);
     }
     Ok(Access {
-        device: relay::read_challenge_request(&device)?,
+        device: stored(relay::read_challenge_request(&device))?,
         pin,
     })
 }
@@ -79,7 +79,7 @@ impl Relay {
                     challenge,
                     account.bytes(),
                     body,
-                    Pin::decode(&bytes)?.manifest,
+                    stored(Pin::decode(&bytes))?.manifest,
                     now.saturating_add(60)
                 ],
             )?;
@@ -119,9 +119,9 @@ impl Relay {
         let ctx = Context {
             instance: cfg.instance,
             account,
-            vault: Id::new(vault)?,
+            vault: stored(Id::new(vault))?,
         };
-        let manifest = Pin::decode(&pin)?.manifest;
+        let manifest = stored(Pin::decode(&pin))?.manifest;
         let valid: bool = tx
             .query_row(
                 "DELETE FROM challenges WHERE challenge=?
@@ -134,7 +134,7 @@ impl Relay {
         let verified = login.verify(
             ctx,
             &cfg.endpoint,
-            Bundle::decode(&bundle)?,
+            stored(Bundle::decode(&bundle))?,
             login.challenge(),
         );
         if verified.is_err() || !listed || !valid || body.len() != padded.len() {
