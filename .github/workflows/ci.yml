@@ -44,6 +44,42 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # The sync server the way people run it.
+  image:
+    if: inputs.all_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Without a domain
+        run: |
+          echo "ORIGIN=https://127.0.0.1:8443" > .env
+          docker compose up -d --build --wait
+          docker compose exec -T sync /termirust-sync enroll > /dev/null
+          docker compose exec -T sync /termirust-sync backup /data/backup
+          test "$(curl -sk --tls13 -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/v1/none)" = 404
+          # Clients that cannot do TLS 1.3 stay out.
+          if curl -sk --tls-max 1.2 https://127.0.0.1:8443/v1/none; then exit 1; fi
+          docker compose stop
+          docker compose logs --no-log-prefix sync | tail -n 1 | grep -x Stopped
+          docker compose down
+      - name: With a domain
+        run: |
+          echo "DOMAIN=localhost" > .env
+          docker compose -f compose.domain.yaml up -d --wait
+          docker compose -f compose.domain.yaml exec -T sync /termirust-sync enroll > /dev/null
+          ask() { curl -sk --retry 10 --retry-all-errors -w '%{http_code}' "$@" https://localhost/v1/none; }
+          test "$(ask --tls13 -o /dev/null)" = 404
+          if curl -sk --tls-max 1.2 https://localhost/v1/none; then exit 1; fi
+          docker compose -f compose.domain.yaml down
+      - name: For the other architecture
+        run: docker build --platform linux/arm64 --file Dockerfile ..
+
   dependencies:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

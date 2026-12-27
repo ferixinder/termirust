@@ -1,0 +1,49 @@
+# With a domain that points to this machine. Caddy gets the certificate by itself and
+# needs the ports 80 and 443. See docs/SELF-HOSTING.md.
+services:
+  sync:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: termirust-sync
+    restart: unless-stopped
+    environment:
+      TERMIRUST_SYNC_ORIGIN: https://${DOMAIN:?set DOMAIN, for example sync.example.org}
+      TERMIRUST_SYNC_TLS: proxy
+      TERMIRUST_SYNC_TRUSTED_PROXIES: 172.30.77.2
+      TERMIRUST_SYNC_CLIENT_IP_HEADER: x-real-ip
+    volumes:
+      - data:/data
+    networks:
+      inner:
+        ipv4_address: 172.30.77.3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 100
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks:
+      inner:
+        ipv4_address: 172.30.77.2
+
+networks:
+  inner:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
+
+volumes:
+  data:
+  certificates:
