@@ -273,12 +273,24 @@ impl Chain {
     }
 
     pub fn verify_manifest<'a>(&mut self, bytes: &'a [u8]) -> Result<VerifiedManifest<'a>> {
+        self.verify_manifest_at_head(bytes)?
+            .ok_or(Error::InvalidChain)
+    }
+
+    /// A different cut in this context returns None, without verifying the signature.
+    pub fn verify_manifest_at_head<'a>(
+        &mut self,
+        bytes: &'a [u8],
+    ) -> Result<Option<VerifiedManifest<'a>>> {
         let mut input = Decoder::new(bytes, MAX_HEADER)?;
         let context = Context::read(&mut input)?;
         let epoch = input.counter()?;
         let prior = Pin::decode(input.take(80)?)?;
-        if context != self.context || epoch != self.pin.epoch + 1 || prior != self.pin {
+        if context != self.context {
             return Err(Error::InvalidChain);
+        }
+        if epoch != self.pin.epoch + 1 || prior != self.pin {
+            return Ok(None);
         }
         let action = Action::read(&mut input)?;
         let signer = input.array()?;
@@ -315,7 +327,7 @@ impl Chain {
             .chain(devices.iter().copied())
             .collect();
         self.install(pin, recovery, devices);
-        Ok(VerifiedManifest {
+        Ok(Some(VerifiedManifest {
             context,
             pin,
             action,
@@ -325,7 +337,7 @@ impl Chain {
             envelopes,
             header,
             digest,
-        })
+        }))
     }
 
     fn author(&self, id: Id) -> Result<Bundle> {
@@ -368,20 +380,29 @@ impl Chain {
     }
 
     pub fn verify_batch<'a>(&mut self, bytes: &'a [u8]) -> Result<VerifiedBatch<'a>> {
+        self.verify_batch_at_head(bytes)?.ok_or(Error::InvalidChain)
+    }
+
+    /// A different cut in this context returns None, without verifying the signature.
+    pub fn verify_batch_at_head<'a>(
+        &mut self,
+        bytes: &'a [u8],
+    ) -> Result<Option<VerifiedBatch<'a>>> {
         let mut input = Decoder::new(bytes, MAX_HEADER)?;
         let context = Context::read(&mut input)?;
         let epoch = input.counter()?;
         let manifest = input.array()?;
         let sequence = input.counter()?;
         let previous = input.array::<32>()?;
-        if self.pin.epoch == 0
-            || context != self.context
-            || epoch != self.pin.epoch
+        if self.pin.epoch == 0 || context != self.context {
+            return Err(Error::InvalidChain);
+        }
+        if epoch != self.pin.epoch
             || manifest != self.pin.manifest
             || sequence != self.pin.sequence + 1
             || previous != self.pin.head
         {
-            return Err(Error::InvalidChain);
+            return Ok(None);
         }
         let author = self.author(Id::new(input.array()?)?)?;
         let header = &bytes[..bytes.len() - input.remaining()];
@@ -392,13 +413,13 @@ impl Chain {
             sequence,
             head: hash(bytes),
         };
-        Ok(VerifiedBatch {
+        Ok(Some(VerifiedBatch {
             context,
             pin: self.pin,
             author,
             header,
             digest,
-        })
+        }))
     }
 }
 
