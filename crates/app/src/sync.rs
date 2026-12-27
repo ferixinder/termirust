@@ -490,9 +490,19 @@ struct Queue {
     next: Instant,
     /// Changes wait until then, for example because the server asked for it.
     earliest: Instant,
+    /// The server does not want to be asked before.
+    closed: Instant,
 }
 
 impl Queue {
+    /// `pause` is the time to the next round without a reason, or `None` for as soon as
+    /// possible.
+    fn plan(&mut self, wait: Duration, pause: Option<Duration>) {
+        let now = Instant::now();
+        self.earliest = self.closed.max(now + wait);
+        self.next = self.earliest.max(now + pause.unwrap_or_default());
+    }
+
     /// `None` when nobody is interested any more.
     fn take(&mut self) -> Option<(u64, Command)> {
         loop {
@@ -538,26 +548,29 @@ fn work(
     let computer = gethostname::gethostname().to_string_lossy().into_owned();
     let mut engine = Engine::new(vault.clone(), connect(), &computer);
     let mut recovery: Option<(u64, Recovery)> = None;
-    // The server does not want to be asked before.
-    let mut closed = Instant::now();
     let mut retry = Duration::from_secs(1);
     let mut queue = Queue {
         commands,
         waiting: VecDeque::new(),
         next: Instant::now() + INTERVAL,
         earliest: Instant::now(),
+        closed: Instant::now(),
     };
     while let Some((count, command)) = queue.take() {
         user.count = count;
         let is_command = is_command(&command);
         // Whether the vault looks different, not only through what a round brought.
         let mut is_other = false;
-        let left = closed.saturating_duration_since(Instant::now());
+        let left = queue.closed.saturating_duration_since(Instant::now());
+        // The others may ask another server, or have to be remembered in any case.
+        let is_held = !left.is_zero()
+            && matches!(
+                command,
+                Command::Sync | Command::Repair | Command::Accept | Command::Invite
+            );
+        let is_round = !matches!(command, Command::Recover(_));
         let result = match command {
-            // The others may ask another server, or have to be remembered in any case.
-            Command::Sync | Command::Repair | Command::Accept | Command::Invite
-                if !left.is_zero() =>
-            {
+            _ if is_held => {
                 let wait = u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
                 Err(Error::Busy {
                     wait: wait.saturating_add(1),
@@ -607,11 +620,12 @@ fn work(
                 continue;
             }
         };
-        let now = Instant::now();
         let wait = match &result {
+            // Nobody was asked, so the pause stays as it is.
+            Err(_) if is_held => Duration::ZERO,
             Err(Error::Busy { wait }) => {
                 let wait = Duration::from_secs(u64::from(*wait)).max(SHORTEST_PAUSE);
-                closed = closed.max(now + wait);
+                queue.closed = queue.closed.max(Instant::now() + wait);
                 wait
             }
             Err(Error::Offline(_)) => {
@@ -621,15 +635,19 @@ fn work(
             // What a command could not do says nothing about the next round.
             Err(_) if !is_command => LONGEST_RETRY,
             _ => {
+                if result.is_ok() && is_round {
+                    // It answers again, or another one does.
+                    queue.closed = Instant::now();
+                }
                 retry = Duration::from_secs(1);
                 Duration::ZERO
             }
         };
-        queue.earliest = now + wait;
-        queue.next = match result {
-            Ok(_) => now + INTERVAL + jitter(Duration::from_secs(20)),
-            Err(_) => queue.earliest,
-        };
+        let pause = result.is_ok();
+        queue.plan(
+            wait,
+            pause.then(|| INTERVAL + jitter(Duration::from_secs(20))),
+        );
         let finished = Event::Finished {
             result,
             status: Status::read(vault),
@@ -663,8 +681,23 @@ mod tests {
             waiting: VecDeque::new(),
             next: Instant::now() + INTERVAL,
             earliest: Instant::now(),
+            closed: Instant::now(),
         };
         (sender, queue)
+    }
+
+    #[test]
+    fn nothing_shortens_the_wait_of_the_server() {
+        let (_sender, mut queue) = queue();
+        let closed = Instant::now() + INTERVAL;
+        queue.closed = closed;
+        // Another command failed or was turned away, or went well elsewhere.
+        for pause in [None, Some(Duration::ZERO)] {
+            queue.plan(Duration::ZERO, pause);
+            assert_eq!((queue.earliest, queue.next), (closed, closed));
+        }
+        queue.plan(INTERVAL * 2, None);
+        assert!(queue.earliest > closed && queue.next == queue.earliest);
     }
 
     #[test]

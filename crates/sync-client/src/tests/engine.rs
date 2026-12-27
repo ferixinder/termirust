@@ -982,6 +982,19 @@ fn an_older_snapshot_costs_no_edits() {
     let shown = conflicts[0].print();
     rename(&a.vault, "newest");
     assert!(matches!(resolve(shown), Err(Error::Changed)));
+    // Also when it is too large to be synced.
+    let mut large = a.vault.one::<Host>();
+    let label = std::mem::replace(
+        &mut large.label,
+        "x".repeat(2 * termirust_sync_protocol::records::MAX_VALUE),
+    );
+    a.vault.put(&large);
+    let shown_large = a.status().conflicts[0].print();
+    large.label.push('y');
+    a.vault.put(&large);
+    assert!(matches!(resolve(shown_large), Err(Error::Changed)));
+    large.label = label;
+    a.vault.put(&large);
     rename(&a.vault, "newer");
     resolve(shown).expect("resolved");
     a.sync();

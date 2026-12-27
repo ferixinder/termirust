@@ -47,10 +47,7 @@ pub struct Conflict {
 impl Conflict {
     /// Identifies what the user sees and decides about.
     pub fn print(&self) -> Hash {
-        let print = |value: &Option<Value>| {
-            let print = value.as_ref().and_then(|value| value.fingerprint().ok());
-            print.unwrap_or_default()
-        };
+        let print = |value: &Option<Value>| value.as_ref().map(Value::print).unwrap_or_default();
         let secrets = self.secrets.unwrap_or_default();
         hash(&[print(&self.mine), print(&self.theirs), secrets].concat())
     }

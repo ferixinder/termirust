@@ -88,8 +88,15 @@ impl Editor for HostEditor {
     }
 }
 
-/// Deletes the login that only belongs to one entry, unless it has got a name by now.
-fn delete_own(w: &Writer<'_>, own: Option<IdentityId>) -> termirust_vault::Result<()> {
+/// Deletes the login of an entry that is already gone, unless it has got a name or another
+/// user by now.
+pub fn delete_own(w: &Writer<'_>, own: Option<IdentityId>) -> termirust_vault::Result<()> {
+    let is_used = |settings: &Settings| own.is_some() && settings.identity == own;
+    if w.list::<Host>()?.iter().any(|h| is_used(&h.settings))
+        || w.list::<Group>()?.iter().any(|g| is_used(&g.settings))
+    {
+        return Ok(());
+    }
     let own = own.map(|id| id.uuid());
     let all = w.list::<Identity>()?;
     let mut own = all
@@ -554,12 +561,12 @@ impl HostEditor {
                 let id = host.id;
                 // Everything is read again in there: syncing can have changed it.
                 commit(self, cx, EditorEvent::Closed, move |w| {
-                    delete_own(w, own)?;
                     let forwards = w.list::<termirust_vault::Forward>()?;
                     for forward in forwards.iter().filter(|f| f.host == id) {
                         w.delete::<termirust_vault::Forward>(forward.id.uuid())?;
                     }
-                    w.delete::<Host>(id.uuid())
+                    w.delete::<Host>(id.uuid())?;
+                    delete_own(w, own)
                 });
             }
             Target::Group(group) => {
@@ -580,8 +587,8 @@ impl HostEditor {
                             w.put(&group)?;
                         }
                     }
-                    delete_own(w, own)?;
-                    w.delete::<Group>(id.uuid())
+                    w.delete::<Group>(id.uuid())?;
+                    delete_own(w, own)
                 });
             }
         }

@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::editor::Item;
 use crate::files_view::FilesView;
+use crate::host_editor::delete_own;
 use crate::pane::Source;
 use crate::store::{State, data, store};
 use crate::tests::server::{Echo, Server};
@@ -240,6 +241,40 @@ fn an_open_form_does_not_undo_a_change_from_elsewhere(cx: &mut TestAppContext) {
     window.input("4", cx);
     window.click("save", cx);
     assert_eq!(address(cx), "db.example.org234");
+}
+
+#[gpui_kit::test]
+fn a_login_that_others_use_by_now_is_not_deleted(cx: &mut TestAppContext) {
+    let _window = open(cx);
+    let login = Identity {
+        id: IdentityId::new(),
+        label: String::new(),
+        username: "root".into(),
+        password: None,
+        key: None,
+    };
+    let id = login.id;
+    let user = Group {
+        id: GroupId::new(),
+        label: "others".into(),
+        parent: None,
+        settings: Settings {
+            identity: Some(id),
+            ..Settings::default()
+        },
+    };
+    let group = user.id;
+    change(cx, move |w| {
+        w.put(&login)?;
+        w.put(&user)?;
+        delete_own(w, Some(id))
+    });
+    cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
+    change(cx, move |w| {
+        w.delete::<Group>(group.uuid())?;
+        delete_own(w, Some(id))
+    });
+    cx.read(|cx| assert!(data(cx).identities.is_empty()));
 }
 
 #[gpui_kit::test]
