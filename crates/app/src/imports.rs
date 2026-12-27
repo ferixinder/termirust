@@ -99,6 +99,9 @@ pub fn start(source: Source, window: &mut Window, cx: &mut App) -> Task<Option<R
             None
         };
         let _ = window.update(cx, |_, window, cx| {
+            if !store.read(cx).is_open() {
+                return;
+            }
             window.push_notification(Notification::info(t(Msg::ImportRunning, cx)), cx);
         });
         let work = store.update(cx, |store, cx| {

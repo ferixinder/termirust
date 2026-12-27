@@ -141,10 +141,17 @@ impl Vault {
 
     /// The key for use with `db`, unless this vault was locked at any time.
     fn session(&self, db: &Connection) -> Result<Session> {
-        if self.0.locks.load(Ordering::Relaxed) != self.1 {
-            return Err(Error::Locked);
-        }
+        self.check_locks()?;
         self.0.session(db)
+    }
+
+    /// Only meaningful while `db` is locked.
+    fn check_locks(&self) -> Result<()> {
+        if self.0.locks.load(Ordering::Relaxed) == self.1 {
+            Ok(())
+        } else {
+            Err(Error::Locked)
+        }
     }
 
     /// Fails with [`Error::Locked`] after a lock. Worth asking before slow work.
@@ -280,6 +287,8 @@ impl Vault {
     /// `None` and changes nothing when there is no password to unlock the vault with.
     pub fn lock(&self) -> Result<Option<LockedVault>> {
         let db = self.0.db.lock();
+        // A late request must not lock what was unlocked since.
+        self.check_locks()?;
         if get_meta(&db, "password_wrap")?.is_none() {
             return Ok(None);
         }
@@ -929,6 +938,7 @@ mod tests {
         unlocked.put(&host("a")).expect("stored");
         // Work that started before the lock must not go on after unlocking.
         assert!(matches!(clone.check_open(), Err(Error::Locked)));
+        assert!(matches!(clone.lock(), Err(Error::Locked)));
         assert!(matches!(clone.put(&host("b")), Err(Error::Locked)));
         assert!(matches!(clone.set_password(None), Err(Error::Locked)));
         assert_eq!(unlocked.list::<Host>().expect("list").len(), 1);

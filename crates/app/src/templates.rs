@@ -129,22 +129,31 @@ pub fn resolve_template(
 
 const MAX_PANES: usize = 64;
 const MAX_DEPTH: usize = 16;
+/// Counts splits as well, which can be empty in a file from elsewhere.
+const MAX_NODES: usize = 4 * MAX_PANES;
 
-/// Whether the layout is too big to save, show or open at once.
+/// Whether the layout is too big to save, show or open at once. Stops at the first limit.
 pub fn is_too_large(tabs: &[TemplateTab]) -> bool {
-    fn fits(node: &TemplateNode, depth: usize) -> bool {
-        match node {
-            TemplateNode::Pane(_) => true,
-            TemplateNode::Split { children, .. } => {
-                depth > 0 && children.iter().all(|child| fits(child, depth - 1))
+    fn fits(node: &TemplateNode, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        *nodes <= MAX_NODES
+            && match node {
+                TemplateNode::Pane(_) => true,
+                TemplateNode::Split { children, .. } => {
+                    depth > 0 && children.iter().all(|child| fits(child, depth - 1, nodes))
+                }
             }
-        }
     }
-    let deep =
-        |tab: &TemplateTab| matches!(tab, TemplateTab::Terminals(node) if !fits(node, MAX_DEPTH));
-    tabs.iter().any(deep) || pane_count(tabs) > MAX_PANES || tabs.len() > MAX_PANES
+    let mut nodes = 0;
+    tabs.len() > MAX_PANES
+        || !tabs.iter().all(|tab| match tab {
+            TemplateTab::Terminals(node) => fits(node, MAX_DEPTH, &mut nodes),
+            TemplateTab::Files { .. } => true,
+        })
+        || pane_count(tabs) > MAX_PANES
 }
 
+/// Only for layouts that are not too large.
 pub fn pane_count(tabs: &[TemplateTab]) -> usize {
     fn node_panes(node: &TemplateNode) -> usize {
         match node {
@@ -162,6 +171,9 @@ pub fn pane_count(tabs: &[TemplateTab]) -> usize {
 
 pub fn summary(template: &WorkspaceTemplate, cx: &App) -> String {
     let tabs = i18n(cx).text_with(Msg::TemplateTabCount, "count", template.tabs.len());
+    if is_too_large(&template.tabs) {
+        return tabs;
+    }
     let panes = pane_count(&template.tabs);
     if panes > template.tabs.len() {
         let panes = i18n(cx).text_with(Msg::TemplatePaneCount, "count", panes);
@@ -219,6 +231,9 @@ impl TemplateEditor {
         }
         if self.template.tabs.is_empty() {
             return reject(self, Msg::TemplateEmpty, cx);
+        }
+        if is_too_large(&self.template.tabs) {
+            return reject(self, Msg::TemplateTooLarge, cx);
         }
         self.template.label = label;
         self.is_new = false;
@@ -476,6 +491,20 @@ mod tests {
         assert!(is_too_large(&nested(17)));
         assert!(!is_too_large(&vec![TemplateTab::Files { host: None }; 64]));
         assert!(is_too_large(&vec![TemplateTab::Files { host: None }; 65]));
+        let wide = |child: TemplateNode, count: usize| {
+            [TemplateTab::Terminals(TemplateNode::Split {
+                axis: SplitAxis::Horizontal,
+                children: vec![child; count],
+            })]
+        };
+        let empty = TemplateNode::Split {
+            axis: SplitAxis::Vertical,
+            children: Vec::new(),
+        };
+        assert!(is_too_large(&wide(empty, 100_000)));
+        let pane = TemplateNode::Pane(TemplateSource::Local);
+        assert!(!is_too_large(&wide(pane.clone(), 64)));
+        assert!(is_too_large(&wide(pane, 65)));
     }
 
     #[test]
