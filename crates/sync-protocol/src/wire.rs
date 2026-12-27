@@ -1,5 +1,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use zeroize::Zeroizing;
+
 use crate::{Error, Hash, Result};
 
 pub const MAX_COUNTER: u64 = i64::MAX as u64;
@@ -7,7 +9,8 @@ const MAGIC: &[u8] = b"termirust-sync";
 
 /// A bounded v1 message under construction.
 pub struct Encoder {
-    bytes: Vec<u8>,
+    /// Also wiped when an error ends the message early.
+    bytes: Zeroizing<Vec<u8>>,
     limit: usize,
 }
 
@@ -20,7 +23,7 @@ impl AsRef<[u8]> for Encoder {
 impl Encoder {
     pub fn new(limit: usize) -> Self {
         Self {
-            bytes: Vec::new(),
+            bytes: Zeroizing::default(),
             limit,
         }
     }
@@ -28,7 +31,7 @@ impl Encoder {
     /// For secrets: growing would leave copies behind.
     pub(crate) fn with_capacity(limit: usize, size: usize) -> Self {
         Self {
-            bytes: Vec::with_capacity(size.min(limit)),
+            bytes: Zeroizing::new(Vec::with_capacity(size.min(limit))),
             limit,
         }
     }
@@ -60,8 +63,8 @@ impl Encoder {
         self.put(bytes)
     }
 
-    pub fn finish(self) -> Vec<u8> {
-        self.bytes
+    pub fn finish(mut self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes)
     }
 }
 

@@ -1,100 +1,309 @@
-//! One pass over a value before it is decoded, for what serde would let through.
+//! A strict reader for values. A general one would let through duplicate names, floats and
+//! lists in place of objects, and would leave copies of escaped passwords in freed memory.
 use std::collections::BTreeSet;
 use std::fmt;
 
-use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::value::{MapDeserializer, SeqDeserializer, StrDeserializer};
+use serde::de::{Deserialize, Deserializer, Error as _, IntoDeserializer, Visitor};
+use serde::forward_to_deserialize_any;
+use zeroize::Zeroizing;
+
+use crate::{Error, Result};
 
 const MAX_DEPTH: usize = 16;
 const MAX_NODES: usize = 65_536;
 
-/// Refuses duplicate names, floats, deep nesting and too many parts. The JSON grammar
-/// already excludes `+1`, `01` and a byte order mark, and `-0` counts as a float.
-pub(super) fn check(bytes: &[u8]) -> serde_json::Result<()> {
-    let mut nodes = 0;
-    let mut input = serde_json::Deserializer::from_slice(bytes);
-    Node {
-        nodes: &mut nodes,
-        depth: 1,
+type Text = Zeroizing<String>;
+
+pub(super) enum Json {
+    Null,
+    Bool(bool),
+    /// `None` for negative ones, which no field allows.
+    Integer(Option<u64>),
+    Text(Text),
+    List(Vec<Json>),
+    Object(Vec<(Text, Json)>),
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Result<Json> {
+    let mut input = Input {
+        rest: std::str::from_utf8(bytes).map_err(|_| Error::Unusable)?,
+        nodes: 0,
+    };
+    let json = input.value(1)?;
+    input.skip_space();
+    if input.rest.is_empty() {
+        Ok(json)
+    } else {
+        Err(Error::Unusable)
     }
-    .deserialize(&mut input)?;
-    input.end()
 }
 
-struct Node<'a> {
-    nodes: &'a mut usize,
-    depth: usize,
+struct Input<'a> {
+    rest: &'a str,
+    nodes: usize,
 }
 
-impl Node<'_> {
-    fn child(&mut self) -> Node<'_> {
-        Node {
-            nodes: self.nodes,
-            depth: self.depth + 1,
+impl<'a> Input<'a> {
+    fn skip_space(&mut self) {
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\n', '\r']);
+    }
+
+    /// Skips space and then this text, if it is there.
+    fn eat(&mut self, text: &str) -> bool {
+        self.skip_space();
+        let rest = self.rest.strip_prefix(text);
+        self.rest = rest.unwrap_or(self.rest);
+        rest.is_some()
+    }
+
+    fn expect(&mut self, text: &str) -> Result<()> {
+        self.eat(text).then_some(()).ok_or(Error::Unusable)
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a str> {
+        let (taken, rest) = self.rest.split_at_checked(len).ok_or(Error::Unusable)?;
+        self.rest = rest;
+        Ok(taken)
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json> {
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
+            return Err(Error::Unusable);
         }
-    }
-
-    fn enter<E: serde::de::Error>(&self) -> Result<(), E> {
-        if self.depth > MAX_DEPTH {
-            return Err(E::custom("too deep"));
-        }
-        Ok(())
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Node<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
-        *self.nodes += 1;
-        if *self.nodes > MAX_NODES {
-            return Err(D::Error::custom("too many parts"));
-        }
-        input.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Node<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON without floats")
-    }
-
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_str<E>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut items: A) -> Result<(), A::Error> {
-        self.enter()?;
-        while items.next_element_seed(self.child())?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<(), A::Error> {
-        self.enter()?;
-        let mut names = BTreeSet::new();
-        while let Some(name) = entries.next_key::<String>()? {
-            if !names.insert(name) {
-                return Err(A::Error::custom("duplicate name"));
+        self.skip_space();
+        Ok(match self.rest.as_bytes().first() {
+            Some(b'{' | b'[') if depth > MAX_DEPTH => return Err(Error::Unusable),
+            Some(b'{') => self.object(depth)?,
+            Some(b'[') => self.list(depth)?,
+            Some(b'"') => Json::Text(self.text()?),
+            Some(b'-' | b'0'..=b'9') => self.integer()?,
+            _ if self.eat("null") => Json::Null,
+            _ if self.eat("true") => Json::Bool(true),
+            _ => {
+                self.expect("false")?;
+                Json::Bool(false)
             }
-            entries.next_value_seed(self.child())?;
+        })
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Json> {
+        self.expect("{")?;
+        let mut fields = Vec::new();
+        if !self.eat("}") {
+            loop {
+                self.skip_space();
+                let name = self.text()?;
+                self.expect(":")?;
+                fields.push((name, self.value(depth + 1)?));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect("}")?;
         }
-        Ok(())
+        let mut names = BTreeSet::new();
+        if !fields.iter().all(|(name, _)| names.insert(name.as_str())) {
+            return Err(Error::Unusable);
+        }
+        Ok(Json::Object(fields))
+    }
+
+    fn list(&mut self, depth: usize) -> Result<Json> {
+        self.expect("[")?;
+        let mut items = Vec::new();
+        if !self.eat("]") {
+            loop {
+                items.push(self.value(depth + 1)?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect("]")?;
+        }
+        Ok(Json::List(items))
+    }
+
+    /// No fraction or exponent: what follows would not fit into the text around it.
+    fn integer(&mut self) -> Result<Json> {
+        let negative = self.eat("-");
+        let end = self.rest.find(|c: char| !c.is_ascii_digit());
+        let digits = self.take(end.unwrap_or(self.rest.len()))?;
+        if digits.is_empty() || (digits.starts_with('0') && (negative || digits != "0")) {
+            return Err(Error::Unusable);
+        }
+        let number = digits.parse().map_err(|_| Error::Unusable)?;
+        Ok(Json::Integer((!negative).then_some(number)))
+    }
+
+    fn text(&mut self) -> Result<Text> {
+        self.rest = self.rest.strip_prefix('"').ok_or(Error::Unusable)?;
+        let mut escaped = false;
+        let end = self.rest.bytes().position(|byte| {
+            let ends = byte == b'"' && !escaped;
+            escaped = byte == b'\\' && !escaped;
+            ends
+        });
+        let mut inner = Input {
+            rest: self.take(end.ok_or(Error::Unusable)?)?,
+            nodes: 0,
+        };
+        self.take(1)?;
+        // An escape is never shorter than what it stands for, so this does not grow.
+        let mut text = Zeroizing::new(String::with_capacity(inner.rest.len()));
+        while !inner.rest.is_empty() {
+            let end = inner.rest.find(|c| c == '\\' || c < ' ');
+            text.push_str(inner.take(end.unwrap_or(inner.rest.len()))?);
+            if !inner.rest.is_empty() {
+                text.push(inner.escape()?);
+            }
+        }
+        Ok(text)
+    }
+
+    fn escape(&mut self) -> Result<char> {
+        Ok(match self.take(2)? {
+            "\\\"" => '"',
+            "\\\\" => '\\',
+            "\\/" => '/',
+            "\\b" => '\u{8}',
+            "\\f" => '\u{c}',
+            "\\n" => '\n',
+            "\\r" => '\r',
+            "\\t" => '\t',
+            "\\u" => {
+                let first = self.unit()?;
+                let mut units = vec![first];
+                if (0xd800..0xdc00).contains(&first) && self.take(2)? == "\\u" {
+                    units.push(self.unit()?);
+                }
+                match char::decode_utf16(units).collect::<Vec<_>>()[..] {
+                    [Ok(c)] => c,
+                    _ => return Err(Error::Unusable),
+                }
+            }
+            _ => return Err(Error::Unusable),
+        })
+    }
+
+    fn unit(&mut self) -> Result<u16> {
+        let digits = self.take(4)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(Error::Unusable);
+        }
+        u16::from_str_radix(digits, 16).map_err(|_| Error::Unusable)
+    }
+}
+
+/// Why serde refused a value. Its text is dropped, because it can quote the content.
+#[derive(Debug)]
+pub(super) struct Refused(pub Error);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl serde::de::Error for Refused {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self(Error::Unusable)
+    }
+
+    fn unknown_field(_: &str, _: &'static [&'static str]) -> Self {
+        Self(Error::Newer)
+    }
+
+    fn unknown_variant(_: &str, _: &'static [&'static str]) -> Self {
+        Self(Error::Newer)
+    }
+}
+
+pub(super) fn read<'de, T: Deserialize<'de>>(json: &'de Json) -> Result<T> {
+    T::deserialize(json).map_err(|refused| refused.0)
+}
+
+impl<'de> IntoDeserializer<'de, Refused> for &'de Json {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for &'de Json {
+    type Error = Refused;
+
+    fn deserialize_any<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Refused> {
+        match self {
+            Json::Null => visitor.visit_unit(),
+            Json::Bool(value) => visitor.visit_bool(*value),
+            Json::Integer(Some(value)) => visitor.visit_u64(*value),
+            Json::Integer(None) => Err(Refused(Error::Unusable)),
+            Json::Text(text) => visitor.visit_str(text),
+            Json::List(items) => {
+                let mut items = SeqDeserializer::new(items.iter());
+                let value = visitor.visit_seq(&mut items)?;
+                items.end()?;
+                Ok(value)
+            }
+            Json::Object(fields) => {
+                let fields = fields.iter().map(|(name, value)| (name.as_str(), value));
+                let mut fields = MapDeserializer::new(fields);
+                let value = visitor.visit_map(&mut fields)?;
+                fields.end()?;
+                Ok(value)
+            }
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Refused> {
+        match self {
+            Json::Null => visitor.visit_none(),
+            _ => visitor.visit_some(self),
+        }
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        known: &'static [&'static str],
+        visitor: V,
+    ) -> std::result::Result<V::Value, Refused> {
+        let Json::Object(fields) = self else {
+            return Err(Refused(Error::Unusable));
+        };
+        // Before the values, so that the order of the fields does not matter.
+        let unknown = |(name, _): &&(Text, Json)| !known.contains(&name.as_str());
+        if let Some((name, _)) = fields.iter().find(unknown) {
+            return Err(Refused::unknown_field(name, known));
+        }
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        _: &'static [&'static str],
+        visitor: V,
+    ) -> std::result::Result<V::Value, Refused> {
+        match self {
+            Json::Text(text) => visitor.visit_enum(StrDeserializer::new(text)),
+            _ => Err(Refused(Error::Unusable)),
+        }
+    }
+
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        unit unit_struct newtype_struct seq tuple tuple_struct map identifier ignored_any
     }
 }

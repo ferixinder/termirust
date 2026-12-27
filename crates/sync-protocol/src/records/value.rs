@@ -1,12 +1,12 @@
 //! The records as they travel. They follow the vault's model but are separate from it, so
 //! that a change there cannot silently change the wire format.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{MAX_VALUE, json};
-use crate::{Error, Id, Result, wire::valid_origin};
+use super::{MAX_VALUE, content, json};
+use crate::{Decoder, Error, Id, Result, wire::valid_origin};
 
 /// Written like in the vault: lowercase with hyphens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -226,17 +226,30 @@ macro_rules! each {
     };
 }
 
-fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    json::check(bytes).map_err(|_| Error::Unusable)?;
-    serde_json::from_slice(bytes).map_err(|err| {
-        // Serde has no other way to tell these apart. A test guards the wording.
-        let text = err.to_string();
-        if text.starts_with("unknown field") || text.starts_with("unknown variant") {
-            Error::Newer
-        } else {
-            Error::Unusable
+/// Only counts, up to the limit of a value.
+struct Size(usize);
+
+impl std::io::Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        if self.0 > MAX_VALUE {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
         }
-    })
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Growing would leave copies of secrets behind, so the size is taken first.
+fn write(record: &impl Serialize) -> serde_json::Result<Zeroizing<Vec<u8>>> {
+    let mut size = Size(0);
+    serde_json::to_writer(&mut size, record)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer(&mut *bytes, record)?;
+    Ok(bytes)
 }
 
 impl Kind {
@@ -273,41 +286,43 @@ impl Value {
         each!(self, record => record.id.0)
     }
 
-    pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let bytes = each!(self, record => serde_json::to_vec(record));
-        let bytes = Zeroizing::new(bytes.map_err(|_| Error::Framing)?);
-        if bytes.len() > MAX_VALUE {
-            return Err(Error::Framing);
-        }
+    pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let bytes = each!(self, record => write(record)).map_err(|_| Error::Framing)?;
+        // Lists can have more parts than others would read.
+        json::parse(&bytes).map_err(|_| Error::Framing)?;
         Ok(bytes)
     }
 
     pub(super) fn decode(kind: Kind, bytes: &[u8]) -> Result<Self> {
+        let json = &json::parse(bytes)?;
         Ok(match kind {
-            Kind::Host => Self::Host(read(bytes)?),
-            Kind::Group => Self::Group(read(bytes)?),
-            Kind::Identity => Self::Identity(read(bytes)?),
-            Kind::SshKey => Self::SshKey(read(bytes)?),
-            Kind::KnownHost => Self::KnownHost(read(bytes)?),
-            Kind::Proxy => Self::Proxy(read(bytes)?),
-            Kind::Forward => Self::Forward(read(bytes)?),
-            Kind::Snippet => Self::Snippet(read(bytes)?),
+            Kind::Host => Self::Host(json::read(json)?),
+            Kind::Group => Self::Group(json::read(json)?),
+            Kind::Identity => Self::Identity(json::read(json)?),
+            Kind::SshKey => Self::SshKey(json::read(json)?),
+            Kind::KnownHost => Self::KnownHost(json::read(json)?),
+            Kind::Proxy => Self::Proxy(json::read(json)?),
+            Kind::Forward => Self::Forward(json::read(json)?),
+            Kind::Snippet => Self::Snippet(json::read(json)?),
         })
     }
 
     /// Rules for a single record, whatever else the vault holds.
-    pub(super) fn is_valid(&self, secrets: bool) -> bool {
+    pub(super) fn check(&self, secrets: bool) -> Result<()> {
         let settings = match self {
             Self::Host(host) => Some(&host.settings),
             Self::Group(group) => Some(&group.settings),
             _ => None,
         };
-        settings.is_none_or(|settings| settings.log_sessions.is_none())
-            && (secrets || self.hidden().iter().all(|field| field.is_none()))
-            && match self {
-                Self::KnownHost(known) => known.is_canonical(),
-                _ => true,
-            }
+        if settings.is_some_and(|settings| settings.log_sessions.is_some())
+            || (!secrets && self.hidden().iter().any(|field| field.is_some()))
+        {
+            return Err(Error::Unusable);
+        }
+        match self {
+            Self::KnownHost(known) => known.check(),
+            _ => Ok(()),
+        }
     }
 
     fn hidden(&self) -> Vec<&Hidden> {
@@ -365,29 +380,56 @@ impl Value {
 
 impl KnownHost {
     /// One exact address and key, so that equal claims are equal text.
-    pub fn is_canonical(&self) -> bool {
+    pub fn check(&self) -> Result<()> {
         let host = if self.address.parse::<std::net::Ipv6Addr>().is_ok() {
             format!("https://[{}]", self.address)
         } else if self.address.contains([':', '[']) {
-            return false;
+            return Err(Error::Unusable);
         } else {
             format!("https://{}", self.address)
         };
-        self.port != 0 && valid_origin(&host) && is_public_key(&self.key)
+        if self.port == 0 || !valid_origin(&host) {
+            return Err(Error::Unusable);
+        }
+        content(|| check_key(&self.key))
     }
 }
 
-fn is_public_key(text: &str) -> bool {
-    let Some((algorithm, encoded)) = text.split_once(' ') else {
-        return false;
+/// Exactly one complete public key. A newer version may know more algorithms.
+fn check_key(text: &str) -> Result<()> {
+    let (algorithm, encoded) = text.split_once(' ').ok_or(Error::Unusable)?;
+    let key = STANDARD.decode(encoded).map_err(|_| Error::Unusable)?;
+    let mut key = Decoder::new(&key, MAX_VALUE)?;
+    let known = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-.@".contains(&c);
+    let name = key.bytes(64)?;
+    if name != algorithm.as_bytes() || name.is_empty() || !name.iter().all(|c| known(*c)) {
+        return Err(Error::Unusable);
+    }
+    let mut part = || key.bytes(MAX_VALUE);
+    let valid = match algorithm {
+        "ssh-ed25519" => part()?.len() == 32,
+        "ssh-rsa" => is_positive(part()?) && is_positive(part()?),
+        "ecdsa-sha2-nistp256" => part()? == b"nistp256" && is_point(part()?, 32),
+        "ecdsa-sha2-nistp384" => part()? == b"nistp384" && is_point(part()?, 48),
+        "ecdsa-sha2-nistp521" => part()? == b"nistp521" && is_point(part()?, 66),
+        _ => return Err(Error::Newer),
     };
-    let Ok(key) = STANDARD.decode(encoded) else {
-        return false;
-    };
-    let inner = key.split_at_checked(4).and_then(|(len, rest)| {
-        let len = u32::from_be_bytes(len.try_into().ok()?);
-        rest.split_at_checked(usize::try_from(len).ok()?)
-    });
-    !algorithm.is_empty()
-        && inner.is_some_and(|(name, rest)| name == algorithm.as_bytes() && !rest.is_empty())
+    if !valid {
+        return Err(Error::Unusable);
+    }
+    key.finish()
+}
+
+/// Large numbers are signed and have no needless zero in front.
+fn is_positive(number: &[u8]) -> bool {
+    match number {
+        [0, second, ..] => *second >= 0x80,
+        [first, ..] => *first != 0 && *first < 0x80,
+        [] => false,
+    }
+}
+
+/// Both coordinates in full.
+fn is_point(point: &[u8], size: usize) -> bool {
+    point.len() == 1 + 2 * size && point[0] == 4
 }
