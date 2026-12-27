@@ -16,6 +16,9 @@ follow [Semantic Versioning](https://semver.org/).
 - The steps of a connection are shown until the host answers.
 - A right click in the terminal copies the selection or pastes. Shift and a right click, or a
   setting, open a menu instead.
+- Drag a tab onto a terminal or another tab to see both side by side, and move a terminal back
+  to its own tab.
+- The middle mouse button closes a tab.
 - An icon for the Windows program.
 - A first start page for language, theme, right click, suggestions and update checks.
 - A check for new versions on GitHub, which can be turned off.

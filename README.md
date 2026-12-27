@@ -75,6 +75,11 @@ subscription SSH clients that stays entirely on their machine.
 Split a tab to the right or downwards as often as you like. Broadcast sends what you type
 to all terminals of the tab. Yellow lines show that it is on.
 
+To see two hosts side by side, drag the tab of one onto the terminal of the other. The
+highlighted half shows where it goes: left, right, top or bottom. Dropping it on another tab
+works too. A button in the title bar moves a terminal back to its own tab. The middle mouse
+button closes a tab.
+
 ![One tab split into three terminals; the commands hostname and uptime were typed into all of them](docs/images/split.png)
 
 ### Workspace templates

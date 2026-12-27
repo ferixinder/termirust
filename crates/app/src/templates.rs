@@ -421,6 +421,8 @@ impl Render for TemplateEditor {
 
 #[cfg(test)]
 mod tests {
+    use crate::layout::Side;
+
     use super::{
         Axis, HostId, Node, ResolvedTab, Source, SplitAxis, TemplateId, TemplateNode,
         TemplateSource, TemplateTab, WorkspaceTemplate, capture_node, is_too_large, pane_count,
@@ -449,8 +451,13 @@ mod tests {
         let a = HostId::new();
         let b = HostId::new();
         let mut live = Node::Leaf(Source::Local);
-        live.split(&Source::Local, Source::Host(a), Axis::Horizontal, 1);
-        live.split(&Source::Host(a), Source::Host(b), Axis::Vertical, 2);
+        live.split(&Source::Local, Node::Leaf(Source::Host(a)), Side::Right, 1);
+        live.split(
+            &Source::Host(a),
+            Node::Leaf(Source::Host(b)),
+            Side::Bottom,
+            2,
+        );
 
         let captured = capture_node(&live, &|s| *s);
         let template = WorkspaceTemplate {

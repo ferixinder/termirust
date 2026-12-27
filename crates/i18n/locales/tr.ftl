@@ -218,6 +218,7 @@ error-proxy-in-use = Bu vekil sunucu hâlâ sunucular veya gruplar tarafından k
 split-right = Sağa böl
 split-down = Aşağı böl
 broadcast = Bu sekmedeki tüm terminallere yaz
+detach-terminal = Bu terminali kendi sekmesine taşı
 
 nav-logs = Oturum Kayıtları
 logs-empty-title = Henüz oturum kaydı yok

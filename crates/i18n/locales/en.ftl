@@ -236,6 +236,7 @@ error-proxy-in-use = This proxy is still used by hosts or groups.
 split-right = Split to the right
 split-down = Split downwards
 broadcast = Type into all terminals of this tab
+detach-terminal = Move this terminal to its own tab
 
 nav-logs = Session Logs
 logs-empty-title = No session logs yet

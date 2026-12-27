@@ -76,6 +76,11 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 Bir sekmeyi sağa veya aşağı istediğin kadar bölebilirsin. Toplu yazmayı açtığında yazdıkların
 sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın.
 
+İki sunucuyu yan yana görmek için birinin sekmesini diğerinin terminaline sürükle. Renklenen
+yarı nereye yerleşeceğini gösterir: sol, sağ, üst veya alt. Başka bir sekmenin üstüne de
+bırakabilirsin. Başlık çubuğundaki bir düğme terminali yeniden kendi sekmesine taşır. Orta
+fare tuşu sekmeyi kapatır.
+
 ![Üç terminale bölünmüş bir sekme; hostname ve uptime komutları hepsine birden yazılmış](docs/images/split.tr.png)
 
 ### Çalışma alanı şablonları

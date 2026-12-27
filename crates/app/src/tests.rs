@@ -134,6 +134,10 @@ impl Window {
         cx.read(|cx| self.workspace.read(cx).tab_count())
     }
 
+    fn tab_ids(&self, cx: &TestAppContext) -> Vec<usize> {
+        cx.read(|cx| self.workspace.read(cx).tab_ids())
+    }
+
     /// The network runs outside of the test's executor.
     fn wait(
         &self,
@@ -410,6 +414,109 @@ fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     window.input("exit", cx);
     window.press("enter", cx);
     window.wait("closed tab", cx, |cx| window.tabs(cx) == 0);
+}
+
+#[gpui_kit::test]
+fn a_middle_click_closes_only_its_tab(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.connect(host, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let click = |button, id, cx: &mut TestAppContext| {
+        window.act(cx, |window, cx| {
+            let options = ClickOptions::new().with_button(button);
+            window.click_with_options(("tab", id), options, cx);
+        });
+    };
+    click(MouseButton::Right, ids[0], cx);
+    assert_eq!(window.tab_ids(cx), ids);
+    click(MouseButton::Middle, ids[0], cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
+    window.wait_for_shells(1, cx);
+}
+
+/// Drags a tab to a place in the window.
+fn drag_tab(
+    window: &Window,
+    id: usize,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &mut TestAppContext,
+) {
+    window.act(cx, |window, cx| {
+        let from = window.find(("tab", id)).bounds().center();
+        window.pointer_down(from, MouseButton::Left, cx);
+        window.pointer_move(from + point(px(10.), px(0.)), Some(MouseButton::Left), cx);
+    });
+    window.act(cx, |window, cx| {
+        window.pointer_move(to, Some(MouseButton::Left), cx)
+    });
+    window.act(cx, |window, cx| {
+        window.pointer_up(to, MouseButton::Left, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn dragged_tabs_share_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (left, right) = (Server::start(), Server::start());
+    let window = open(cx);
+    let first = known_host(&left, cx, |_| {});
+    let second = known_host(&right, cx, |_| {});
+    window.connect(first, cx);
+    window.wait_for_shells(1, cx);
+    window.connect(second, cx);
+    window.wait_for_shells(2, cx);
+    let ids = window.tab_ids(cx);
+    let terminal = |window: &Window, cx: &mut TestAppContext| {
+        let mut bounds = None;
+        window.act(cx, |window, _| {
+            bounds = Some(window.find("terminal").bounds())
+        });
+        bounds.expect("a terminal")
+    };
+
+    // The second tab is in front. Dropping it on itself changes nothing.
+    let bounds = terminal(&window, cx);
+    let at_left = point(bounds.left() + px(20.), bounds.center().y);
+    drag_tab(&window, ids[1], at_left, cx);
+    assert_eq!(window.tab_ids(cx), ids);
+
+    // The first one goes to its left and gets the input alone.
+    drag_tab(&window, ids[0], at_left, cx);
+    assert_eq!(window.tab_ids(cx), [ids[1]]);
+    let focused = |cx: &mut TestAppContext| cx.read(|cx| window.workspace.read(cx).focused_pane());
+    assert_eq!(focused(cx), Some(0));
+    window.input("a", cx);
+    window.wait("input", cx, |_| left.typed() == "a");
+    assert_eq!(right.typed(), "");
+
+    // Neither connection ends when it gets its own tab again.
+    window.click("detach", cx);
+    let ids = window.tab_ids(cx);
+    assert_eq!(ids.len(), 2);
+    window.input("b", cx);
+    window.wait("input", cx, |_| left.typed() == "ab");
+
+    // On another tab it goes to the right, and is not typed into together with the others.
+    window.click(("tab", ids[0]), cx);
+    window.click("split-right", cx);
+    window.wait_for_shells(3, cx);
+    window.click("broadcast", cx);
+    let mut target = None;
+    window.act(cx, |window, _| {
+        target = Some(window.find(("tab", ids[0])).bounds().center());
+    });
+    drag_tab(&window, ids[1], target.expect("a tab"), cx);
+    assert_eq!(window.tab_ids(cx), [ids[0]]);
+    assert_eq!(focused(cx), Some(2));
+    window.input("c", cx);
+    window.wait("input", cx, |_| left.typed() == "abc");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(right.typed(), "");
 }
 
 /// Right clicks into a terminal of a split, counted from the left.

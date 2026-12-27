@@ -347,6 +347,7 @@ messages! {
     SplitRight => "split-right",
     SplitDown => "split-down",
     Broadcast => "broadcast",
+    DetachTerminal => "detach-terminal",
     NavLogs => "nav-logs",
     LogsEmptyTitle => "logs-empty-title",
     LogsEmptyBody => "logs-empty-body",
