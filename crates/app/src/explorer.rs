@@ -460,8 +460,8 @@ impl Explorer {
         .detach();
     }
 
-    /// The selected hosts and groups with what is in them. First those that stay on this
-    /// computer, then those that are synced. Empty while syncing is off.
+    /// The selected entries with what is in them. First those that stay on this computer,
+    /// then the hosts and groups that are synced. Empty while syncing is off.
     fn places(&self, cx: &App) -> [Vec<Uuid>; 2] {
         let Some(status) = &sync(cx).read(cx).status else {
             return [Vec::new(), Vec::new()];
@@ -475,8 +475,12 @@ impl Explorer {
                 let is_serial = matches!(host.protocol, Protocol::Serial(_));
                 (!is_serial).then(|| id.uuid())
             }
-            Item::Group(id) => Some(id.uuid()),
-            _ => None,
+            // The rest follows the hosts, but can stay behind when they are gone.
+            item => {
+                let id = place(&item)?;
+                let is_here = status.here.contains(&id);
+                (is_here || matches!(item, Item::Group(_))).then_some(id)
+            }
         });
         let (here, synced) = ids.partition(|id| status.here.contains(id));
         [here, synced]
@@ -962,12 +966,17 @@ impl Render for Explorer {
     }
 }
 
-/// Of a host or a group, about which the user decides whether it is synced.
+/// Of an entry that can stay on this computer on its own. A forward or a host key follows
+/// its host.
 fn place(item: &Item) -> Option<Uuid> {
     match item {
         Item::Host(id) => Some(id.uuid()),
         Item::Group(id) => Some(id.uuid()),
-        _ => None,
+        Item::Identity(id) => Some(id.uuid()),
+        Item::Key(id) => Some(id.uuid()),
+        Item::Snippet(id) => Some(id.uuid()),
+        Item::Proxy(id) => Some(id.uuid()),
+        Item::KnownHost(_) | Item::Forward(_) | Item::Log(_) | Item::Template(_) => None,
     }
 }
 

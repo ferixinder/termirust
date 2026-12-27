@@ -18,11 +18,14 @@ use crate::{Error, Links, Result, Status};
 
 /// Outlives the account, so that joining one again does not send what should stay here.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Scope {
     /// Only what the user picks is synced. Otherwise everything but `kept`.
     pub picked: bool,
-    /// Hosts and groups that the user wants only here.
+    /// Hosts and groups that the user wants only here, and what stayed because of them.
     pub kept: BTreeSet<Uuid>,
+    /// Hosts and groups that the user wants everywhere.
+    pub shared: BTreeSet<Uuid>,
 }
 
 impl Scope {
@@ -34,27 +37,37 @@ impl Scope {
         Ok(writer.put_sync_part("scope", self)?)
     }
 
-    /// Marks the hosts that stay because of a group or a jump host. They must not go out only
-    /// because that one is deleted.
+    /// Marks what stays only because of something else, such as the identity of a kept host.
+    /// It must not go out only because that host is deleted.
     pub fn note(
         &mut self,
         writer: &Writer<'_>,
         locals: &Locals,
-        staying: &BTreeSet<Uuid>,
+        ids: &BTreeMap<Uuid, Uuid>,
     ) -> Result<()> {
-        // Then the user has not said anything about them.
-        if self.picked {
-            return Ok(());
-        }
+        // The user has said nothing about what is only not picked.
+        let marks = Self {
+            picked: false,
+            ..self.clone()
+        };
         let count = self.kept.len();
-        let hosts = staying
-            .iter()
-            .filter(|id| locals.get(id).is_some_and(is_host));
-        self.kept.extend(hosts);
+        // A forward is deleted together with its host.
+        let is_noted = |id: &Uuid| !matches!(locals.get(id), Some(Local::Forward(_)));
+        let staying = staying(locals, ids, &marks);
+        self.kept.extend(staying.into_iter().filter(is_noted));
         match self.kept.len() == count {
             true => Ok(()),
             false => self.save(writer),
         }
+    }
+
+    /// What the user said about a host or a group, or about the closest group around it.
+    fn is_kept(&self, locals: &Locals, id: Uuid) -> Option<bool> {
+        let mut path = std::iter::once(id).chain(around(locals, id));
+        path.find_map(|id| match self.kept.contains(&id) {
+            true => Some(true),
+            false => self.shared.contains(&id).then_some(false),
+        })
     }
 }
 
@@ -94,29 +107,44 @@ fn around(locals: &Locals, id: Uuid) -> Vec<Uuid> {
     path
 }
 
-fn is_host(local: &Local) -> bool {
-    matches!(local, Local::Host(_))
+fn is_place(local: &Local) -> bool {
+    matches!(local, Local::Host(_) | Local::Group(_))
 }
 
 /// Adds to `kept` what connects through it, as long as `can` allows that.
-fn add_users(locals: &Locals, kept: &mut BTreeSet<Uuid>, can: impl Fn(&Uuid, &Local) -> bool) {
-    loop {
-        let is_kept = |id: Uuid| {
-            let own = locals.get(&id).map(Local::jump_hosts).unwrap_or_default();
-            own.iter().any(|host| kept.contains(host))
-        };
-        let more = locals.iter().filter(|(id, local)| {
-            let mut path = around(locals, **id).into_iter();
-            !kept.contains(id)
-                && can(id, local)
-                && (is_kept(**id) || path.any(|group| kept.contains(&group) || is_kept(group)))
-        });
-        let more: Vec<Uuid> = more.map(|(id, _)| *id).collect();
-        if more.is_empty() {
-            return;
-        }
-        kept.extend(more);
+fn add_users(locals: &Locals, kept: &mut BTreeSet<Uuid>, can: impl Fn(&Uuid) -> bool) {
+    type Map = BTreeMap<Uuid, Vec<Uuid>>;
+    fn of(map: &Map, id: &Uuid) -> Vec<Uuid> {
+        map.get(id).cloned().unwrap_or_default()
     }
+    let mut users: Map = BTreeMap::new();
+    let mut members: Map = BTreeMap::new();
+    for (id, local) in locals {
+        for host in local.jump_hosts() {
+            users.entry(host).or_default().push(*id);
+        }
+        if let Some(group) = local.above() {
+            members.entry(group).or_default().push(*id);
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut next: Vec<Uuid> = kept.iter().flat_map(|id| of(&users, id)).collect();
+    while let Some(id) = next.pop() {
+        if !found.insert(id) {
+            continue;
+        }
+        // Hosts take the jump hosts over from their groups.
+        next.extend(of(&members, &id));
+        if can(&id) && kept.insert(id) {
+            next.extend(of(&users, &id));
+        }
+    }
+}
+
+/// Finds the port of a host key, which is part of what identifies it.
+fn port(locals: &Locals, id: Uuid) -> u16 {
+    let mut path = std::iter::once(id).chain(around(locals, id));
+    path.find_map(|id| locals.get(&id)?.port()).unwrap_or(22)
 }
 
 /// The records that have no id for the account and get none.
@@ -126,48 +154,46 @@ pub(crate) fn staying(
     scope: &Scope,
 ) -> BTreeSet<Uuid> {
     let is_free = |id: &Uuid| !ids.contains_key(id);
-    if *scope == Scope::default() {
+    if !scope.picked && scope.kept.is_empty() {
         return BTreeSet::new();
     }
+    let places = locals.iter().filter(|(_, local)| is_place(local));
+    let said: BTreeMap<Uuid, bool> = places
+        .filter_map(|(id, _)| Some((*id, scope.is_kept(locals, *id)?)))
+        .collect();
     let mut kept: BTreeSet<Uuid> = scope.kept.iter().copied().filter(is_free).collect();
-    if scope.picked {
-        let hosts = locals
-            .iter()
-            .filter(|(id, local)| is_free(id) && is_host(local));
-        kept.extend(hosts.map(|(id, _)| *id));
-    }
     // A group can have an id because of another host in it.
-    let marked = locals.keys().filter(|id| {
-        let path = around(locals, **id);
-        is_free(id) && path.iter().any(|group| scope.kept.contains(group))
-    });
-    kept.extend(marked);
-    add_users(locals, &mut kept, |id, local| is_free(id) && is_host(local));
+    let marked = said.iter().filter(|(id, kept)| **kept && is_free(id));
+    kept.extend(marked.map(|(id, _)| *id));
+    add_users(locals, &mut kept, is_free);
 
     let theirs = with_needs(locals, kept.iter().copied());
     let synced = locals.iter().filter(|(id, local)| match local {
         _ if !is_free(id) => true,
         Local::Forward(_) | Local::KnownHost(_) => false,
-        _ => !scope.picked && !theirs.contains(id),
+        _ if kept.contains(id) => false,
+        _ => said.get(id) == Some(&false) || !scope.picked && !theirs.contains(id),
     });
     let mut synced = with_needs(locals, synced.map(|(id, _)| *id));
 
     // These say something about a host, which decides for them.
-    let addresses = |is_synced: bool| -> BTreeSet<String> {
-        let hosts = locals.iter().filter_map(|(id, local)| match local {
-            Local::Host(host) if synced.contains(id) == is_synced => Some(host),
-            _ => None,
-        });
-        hosts
-            .map(|host| host.address.to_ascii_lowercase())
-            .collect()
-    };
-    let (ours, others) = (addresses(false), addresses(true));
-    let follow = locals.iter().filter(|(_, local)| match local {
+    let mut ours = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for (id, local) in locals {
+        if let Local::Host(host) = local {
+            let place = (host.address.to_ascii_lowercase(), port(locals, *id));
+            match synced.contains(id) {
+                true => others.insert(place),
+                false => ours.insert(place),
+            };
+        }
+    }
+    let follow = locals.iter().filter(|(id, local)| match local {
         Local::Forward(forward) => synced.contains(&forward.host.uuid()),
         Local::KnownHost(known) => {
-            let address = known.address.to_ascii_lowercase();
-            others.contains(&address) || !scope.picked && !ours.contains(&address)
+            let place = (known.address.to_ascii_lowercase(), known.port);
+            let is_ours = scope.picked || kept.contains(id) || ours.contains(&place);
+            others.contains(&place) || !is_ours
         }
         _ => false,
     });
@@ -179,19 +205,29 @@ pub(crate) fn staying(
     staying.map(|(id, _)| *id).collect()
 }
 
+/// The hosts and groups among these, and those in the groups.
+fn content(locals: &Locals, chosen: &[Uuid]) -> BTreeSet<Uuid> {
+    let chosen: BTreeSet<Uuid> = chosen.iter().copied().collect();
+    let places = locals.iter().filter(|(_, local)| is_place(local));
+    let places = places.map(|(id, _)| *id);
+    let is_in =
+        |id: &Uuid| chosen.contains(id) || around(locals, *id).iter().any(|id| chosen.contains(id));
+    places.filter(is_in).collect()
+}
+
 impl Links {
     /// Takes these out of the account, but not out of the vault. What connects through them
     /// follows, because it would need them there.
     pub(crate) fn keep(&mut self, writer: &Writer<'_>, chosen: &[Uuid]) -> Result<()> {
         let locals = read_all(writer)?;
-        let is_place = |local: &Local| matches!(local, Local::Host(_) | Local::Group(_));
-        let mut kept: BTreeSet<Uuid> = chosen.iter().copied().collect();
-        kept.retain(|id| locals.get(id).is_some_and(is_place));
-        add_users(&locals, &mut kept, |_, local| is_place(local));
+        let mut kept = content(&locals, chosen);
+        add_users(&locals, &mut kept, |_| true);
 
         let mut scope = Scope::load(writer)?;
         scope.kept.retain(|id| locals.contains_key(id));
         scope.kept.extend(&kept);
+        let is_shared = |id: &Uuid| locals.contains_key(id) && !kept.contains(id);
+        scope.shared.retain(is_shared);
         scope.save(writer)?;
         let forwards = locals.iter().filter_map(|(id, local)| match local {
             Local::Forward(forward) => kept.contains(&forward.host.uuid()).then_some(*id),
@@ -207,15 +243,21 @@ impl Links {
     pub(crate) fn share(&mut self, writer: &Writer<'_>, chosen: &[Uuid]) -> Result<()> {
         let locals = read_all(writer)?;
         let mut scope = Scope::load(writer)?;
-        for (id, local) in &locals {
-            let is_chosen = |id: &Uuid| chosen.contains(id);
-            if !is_chosen(id) && !around(&locals, *id).iter().any(is_chosen) {
-                continue;
-            }
+        let mut shared = content(&locals, chosen);
+        scope.shared.extend(&shared);
+        // These stayed because of something else, and can be meant on their own.
+        let is_other = |id: &&Uuid| locals.get(id).is_some_and(|local| !is_place(local));
+        shared.extend(chosen.iter().filter(is_other));
+        for id in &shared {
             scope.kept.remove(id);
-            let is_place = matches!(local, Local::Host(_) | Local::Group(_));
-            if is_place && local.is_synced() && !self.ids.contains_key(id) {
-                self.ids.insert(*id, outer(Id::generate()?));
+            if locals[id].is_synced() && !self.ids.contains_key(id) {
+                self.assign(*id, outer(Id::generate()?));
+            }
+        }
+        // What they use goes out with them.
+        for id in with_needs(&locals, shared) {
+            if !is_place(&locals[&id]) {
+                scope.kept.remove(&id);
             }
         }
         scope.save(writer)

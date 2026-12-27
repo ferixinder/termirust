@@ -401,6 +401,10 @@ impl Local {
         hosts.into_iter().flatten().map(|id| id.uuid()).collect()
     }
 
+    pub(crate) fn port(&self) -> Option<u16> {
+        self.settings()?.port
+    }
+
     /// What this cannot do without, except for the group and the host of a forward.
     pub(crate) fn uses(&self) -> Vec<Uuid> {
         let mut used = self.jump_hosts();
