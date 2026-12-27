@@ -5,11 +5,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      all_platforms:
-        description: Also check macOS and Linux
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -26,8 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pushes check Windows only, to save minutes while the repository is private.
-        os: ${{ fromJSON(inputs.all_platforms && '["windows-2025","macos-26","ubuntu-24.04"]' || '["windows-2025"]') }}
+        os: [windows-2025, macos-26, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -46,7 +40,6 @@ jobs:
 
   # The sync server the way people run it.
   image:
-    if: inputs.all_platforms
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
