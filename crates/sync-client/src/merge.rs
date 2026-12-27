@@ -15,6 +15,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::convert::{Local, Locals, delete, read_all};
+use crate::scope::{Scope, staying};
 use crate::{Error, Result};
 
 /// Which records of the vault and of the account belong together. Ids of the account are
@@ -22,7 +23,7 @@ use crate::{Error, Result};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Links {
     /// From ids of the vault to those of the account.
-    ids: BTreeMap<Uuid, Uuid>,
+    pub(crate) ids: BTreeMap<Uuid, Uuid>,
     /// Records that changed on both sides, with a fingerprint of the last common version.
     conflicts: BTreeMap<Uuid, Option<Hash>>,
     /// Secrets that stay here because they were kept out when another device turned syncing
@@ -31,6 +32,13 @@ pub struct Links {
     /// The same for records in a conflict, once the account has another secret for them. The
     /// user sees both then, but a restored or second record must not bring ours along.
     set_aside: BTreeMap<Uuid, Hash>,
+    /// The same for records that have no id for the account, by their ids in the vault.
+    #[serde(default)]
+    held: BTreeMap<Uuid, Hash>,
+    /// What the user took out of the account while the others can still use it. From ids of
+    /// the account to those of the vault.
+    #[serde(default)]
+    detached: BTreeMap<Uuid, Uuid>,
 }
 
 /// A record that changed on both sides. `None` stands for a deletion.
@@ -106,15 +114,18 @@ struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    /// Gives every record that can be synced an id for the account.
+    /// Gives every record an id for the account that can be synced and does not stay here.
     fn new(writer: &Writer<'_>, links: &'a mut Links, state: &State) -> Result<Self> {
         let locals = read_all(writer)?;
         let mut names = BTreeMap::new();
         for (local, wire) in &links.ids {
             names.insert(inner(*wire)?, *local);
         }
+        let mut scope = Scope::load(writer)?;
+        scope.note(writer, &locals, &links.ids)?;
+        let staying = staying(&locals, &links.ids, &scope);
         for (id, local) in &locals {
-            if links.ids.contains_key(id) || !local.is_synced() {
+            if links.ids.contains_key(id) || staying.contains(id) || !local.is_synced() {
                 continue;
             }
             // Two devices that trust the same key share one claim.
@@ -126,7 +137,7 @@ impl<'a> View<'a> {
                 .then(|| state.rows().map(|(id, _)| id).find(same))
                 .flatten();
             let wire = known.map_or_else(Id::generate, Ok)?;
-            links.ids.insert(*id, outer(wire));
+            links.assign(*id, outer(wire));
             names.insert(wire, *id);
         }
         Ok(Self {
@@ -164,6 +175,7 @@ impl<'a> View<'a> {
         self.links.withheld.remove(&outer(id));
         self.links.set_aside.remove(&outer(id));
         self.links.conflicts.remove(&outer(id));
+        self.links.detached.remove(&outer(id));
     }
 
     /// The secret of a record that the user has not agreed to send. A changed one does not
@@ -181,18 +193,20 @@ impl<'a> View<'a> {
         let local = self.names.get(&id).copied();
         let withheld = self.kept_out(id);
         self.unlink(id);
-        if let (Some(local), Some(secrets)) = (local, withheld) {
-            self.withhold(local, secrets)?;
+        match local {
+            Some(local) => self.link(local, withheld),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Keeps the secret of a record out that the account does not know yet.
-    fn withhold(&mut self, local: Uuid, secrets: Hash) -> Result<()> {
+    /// Syncs a record that the account does not know yet, but not this secret of it.
+    fn link(&mut self, local: Uuid, withheld: Option<Hash>) -> Result<()> {
         let id = Id::generate()?;
-        self.links.ids.insert(local, outer(id));
+        self.links.assign(local, outer(id));
         self.names.insert(id, local);
-        self.links.withheld.insert(outer(id), secrets);
+        if let Some(secrets) = withheld {
+            self.links.withheld.insert(outer(id), secrets);
+        }
         Ok(())
     }
 
@@ -211,6 +225,8 @@ impl<'a> View<'a> {
         let Some(local) = self.names.get(&id).copied() else {
             return Ok(());
         };
+        // From now on this is the record here, and not the one that was taken out before.
+        self.links.detached.remove(&outer(id));
         let Some(theirs) = theirs else {
             if self.locals.remove(&local).is_some() {
                 delete(writer, kind, local)?;
@@ -261,6 +277,83 @@ impl<'a> View<'a> {
 }
 
 impl View<'_> {
+    /// What the vault lacks of this version of the account. Groups that are gone are cleaned up
+    /// instead, but one that only stays here can be what its hosts connect through.
+    fn lacks(&self, theirs: &Value) -> Vec<Id> {
+        // A forward is cleaned up together with its host.
+        if matches!(theirs, Value::Forward(_)) {
+            return Vec::new();
+        }
+        let detached = &self.links.detached;
+        let used = theirs.references().into_iter();
+        let used = used.filter(|(kind, id)| {
+            let is_asked = *kind != Kind::Group || detached.contains_key(&outer(*id));
+            is_asked && self.local(*id).is_none()
+        });
+        used.map(|(_, id)| id).collect()
+    }
+
+    /// Others can start to use a record that the user has just taken out of the account. It
+    /// stays there then, because connecting without a proxy could reveal what it hides. One
+    /// that has changed here since `old` does not come back like this: what is private would
+    /// go out with it.
+    fn take_back(&mut self, old: &State, theirs: &Value) {
+        let used = |value: &Value| match value {
+            Value::Forward(_) => Vec::new(),
+            value => value.references(),
+        };
+        let mut next = used(theirs);
+        let mut back = BTreeMap::new();
+        while let Some((_, id)) = next.pop() {
+            let Some(local) = self.links.detached.get(&outer(id)).copied() else {
+                continue;
+            };
+            if !self.locals.contains_key(&local) || self.links.ids.contains_key(&local) {
+                continue;
+            }
+            if let Some(placeholder) = self.names.insert(id, local) {
+                self.links.ids.remove(&placeholder);
+            }
+            self.links.detached.remove(&outer(id));
+            self.links.assign(local, outer(id));
+            back.insert(id, local);
+            next.extend(value(old, id).map(used).unwrap_or_default());
+        }
+        // They are compared together, because they can refer to each other.
+        let is_changed = |view: &Self, id: Id| {
+            // What it started to use here is not in the version for the account.
+            let used = view.local(id).into_iter();
+            let mut used = used.flat_map(|local| local.uses().into_iter().chain(local.above()));
+            let mine = view.mine(id, old.secrets());
+            used.any(|id| !view.links.ids.contains_key(&id)) || mine.as_ref() != value(old, id)
+        };
+        while let Some(id) = back.keys().copied().find(|id| is_changed(self, *id)) {
+            if let Some(local) = back.remove(&id)
+                && let Some(placeholder) = self.links.detach(local)
+            {
+                self.names.insert(id, placeholder);
+            }
+        }
+    }
+
+    /// The user deleted something that others started to use at the same time, and decides
+    /// again.
+    fn ask_about(&mut self, state: &State, missing: Vec<Id>) -> Result<()> {
+        for id in missing {
+            if let Some(theirs) = value(state, id)
+                && !self.links.conflicts.contains_key(&outer(id))
+            {
+                let mut base = theirs.clone();
+                if !state.secrets() {
+                    base.hide();
+                }
+                let base = base.fingerprint()?;
+                self.links.conflicts.insert(outer(id), Some(base));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether taking `theirs` over would drop or replace a secret that only this device
     /// has. That is up to the user. `before` is what the account had.
     fn costs_secret(
@@ -292,11 +385,57 @@ impl View<'_> {
         let values = values.filter(|value| !matches!(value, Value::Forward(_)));
         let used = values.flat_map(|value| value.references());
         let used = used.filter(|(kind, id)| *kind != Kind::Group && deleted.contains(id));
-        used.map(|(_, id)| id).collect()
+        let used = used.map(|(_, id)| id);
+        // What stays here has no id there.
+        let ids = &self.links.ids;
+        let here = self.locals.iter().filter(|(id, _)| !ids.contains_key(id));
+        let here = here.flat_map(|(_, local)| local.uses());
+        let here = here.filter_map(|id| inner(*ids.get(&id)?).ok());
+        used.chain(here.filter(|id| deleted.contains(id))).collect()
     }
 }
 
 impl Links {
+    /// Gives a record its id for the account. A secret that was kept out stays out.
+    pub(crate) fn assign(&mut self, local: Uuid, id: Uuid) {
+        self.ids.insert(local, id);
+        if let Some(secrets) = self.held.remove(&local) {
+            self.withheld.insert(id, secrets);
+        }
+    }
+
+    /// For the account this is deleted. The vault keeps it. Returns what has its id now, as if
+    /// there had been another record that is gone.
+    pub(crate) fn detach(&mut self, local: Uuid) -> Option<Uuid> {
+        let id = self.ids.remove(&local)?;
+        let placeholder = Uuid::now_v7();
+        self.ids.insert(placeholder, id);
+        self.detached.insert(id, local);
+        let secrets = self.withheld.remove(&id);
+        if let Some(secrets) = secrets.or(self.set_aside.remove(&id)) {
+            self.held.insert(local, secrets);
+        }
+        Some(placeholder)
+    }
+
+    /// The secrets that the user has not agreed to send, by their records in the vault.
+    pub(crate) fn kept_out(&self) -> BTreeMap<Uuid, Hash> {
+        let mut all = self.held.clone();
+        for (local, id) in &self.ids {
+            let secrets = self.withheld.get(id).or(self.set_aside.get(id));
+            all.extend(secrets.map(|secrets| (*local, *secrets)));
+        }
+        all
+    }
+
+    /// For an account that the vault has not been in, or has left.
+    pub(crate) fn holding(secrets: BTreeMap<Uuid, Hash>) -> Self {
+        Self {
+            held: secrets,
+            ..Self::default()
+        }
+    }
+
     /// Deletes everything that the account has. What only this computer knows stays, but it
     /// cannot use the rest any more.
     pub fn wipe(&mut self, writer: &Writer<'_>, state: &State) -> Result<()> {
@@ -337,6 +476,7 @@ impl Links {
         if !new.secrets() {
             view.links.withheld.clear();
             view.links.set_aside.clear();
+            view.links.held.clear();
         } else if !was_on && preference != Preference::Chosen {
             for id in view.names.keys().copied().collect::<Vec<_>>() {
                 let mine = view.local(id).and_then(Local::secrets);
@@ -353,6 +493,13 @@ impl Links {
                     kept.insert(outer(id), secrets);
                 }
             }
+            // The user can decide later to sync what stays here, but that is no decision
+            // about the secrets.
+            let links = &mut *view.links;
+            let here = view.locals.iter();
+            let here = here.filter(|(id, _)| !links.ids.contains_key(id));
+            let here = here.filter_map(|(id, local)| Some((*id, local.secrets()?)));
+            links.held.extend(here);
         }
 
         let changed: Vec<_> = new
@@ -377,6 +524,14 @@ impl Links {
                 view.links.ids.insert(local, outer(*id));
                 view.names.insert(*id, local);
                 added.insert(*id);
+            }
+        }
+
+        for (id, row) in &changed {
+            if let Some(theirs) = row.value()
+                && (added.contains(id) || view.local(*id).is_some())
+            {
+                view.take_back(old, theirs);
             }
         }
 
@@ -458,9 +613,16 @@ impl Links {
                 view.links.conflicts.insert(outer(id), base);
             }
         }
+        let mut missing = Vec::new();
         for (id, row, keep, _) in accepted {
             view.accept(writer, id, row.kind(), row.value(), keep)?;
+            missing.extend(row.value().map(|value| (id, value)));
         }
+        // Some come in only now.
+        missing.retain(|(id, _)| view.local(*id).is_some());
+        let missing = missing.iter().flat_map(|(_, value)| view.lacks(value));
+        let missing = missing.collect();
+        view.ask_about(new, missing)?;
         let links = &mut *view.links;
         links
             .set_aside
@@ -476,6 +638,8 @@ impl Links {
         };
         self.ids
             .retain(|_, id| !gone(id) || self.conflicts.contains_key(id));
+        let known: BTreeSet<_> = self.ids.values().copied().collect();
+        self.detached.retain(|id, _| known.contains(id));
         // Once the user has sent another secret, going back to the first one is a change too.
         self.withheld.retain(|id, _| {
             let theirs = inner(*id).ok().and_then(|id| value(state, id));
@@ -553,12 +717,17 @@ impl Links {
         {
             let copy = mine.copy();
             copy.put(writer)?;
-            if let Some(secrets) = view.kept_out(id) {
-                view.withhold(copy.id(), secrets)?;
-            }
+            view.link(copy.id(), view.kept_out(id))?;
         }
         view.links.set_aside.remove(&outer(id));
+        if let Some(theirs) = row.value() {
+            view.take_back(state, theirs);
+        }
         view.accept(writer, id, row.kind(), row.value(), !state.secrets())?;
+        if let Some(theirs) = row.value() {
+            let missing = view.lacks(theirs);
+            view.ask_about(state, missing)?;
+        }
         view.repair(writer)
     }
 

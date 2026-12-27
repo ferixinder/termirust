@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use crate::form::{input, password, password_input, text, value};
 use crate::i18n::t;
 use crate::sync::{Command, error_text, send, sync};
-use crate::sync_page::{card, small};
+use crate::sync_page::{card, scope_choice, small};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Purpose {
@@ -197,6 +197,7 @@ impl Render for SignInForm {
             })
             .child(input(Msg::SignInName, &self.name, cx))
             .child(password_input(Msg::SignInPassword, &self.password, cx))
+            .when(is_new, |this| this.children(scope_choice(cx)))
             .children(suggested)
             .child(
                 h_flex()

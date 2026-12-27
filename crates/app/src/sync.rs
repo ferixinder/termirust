@@ -16,6 +16,7 @@ use termirust_sync_client::{
     SignIn, Status, Transport, join,
 };
 use termirust_vault::Vault;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::editor::vault_error;
@@ -115,6 +116,8 @@ pub struct Sync {
     connect: Connect,
     /// `None` when syncing is off or the vault is not open.
     pub status: Option<Status>,
+    /// Whether only hosts that the user picks are synced. Also without an account.
+    pub picked: bool,
     pub busy: bool,
     pub synced: Option<Timestamp>,
     pub error: Option<Error>,
@@ -144,6 +147,7 @@ pub fn init(connect: Connect, cx: &mut App) {
     let sync = cx.new(|cx| Sync {
         connect,
         status: None,
+        picked: false,
         busy: false,
         synced: None,
         error: None,
@@ -245,12 +249,14 @@ impl Sync {
             return;
         };
         let vault = vault.clone();
-        let read = cx.background_spawn(async move { Status::read(&vault) });
+        let read = cx.background_spawn(async move {
+            Ok::<_, Error>((Status::read(&vault)?, Status::is_picked(&vault)?))
+        });
         cx.spawn(async move |this, cx| {
             let status = read.await;
             let _ = this.update(cx, |this, cx| {
                 match status {
-                    Ok(status) => this.status = status,
+                    Ok((status, picked)) => (this.status, this.picked) = (status, picked),
                     Err(err) => this.error = Some(err),
                 }
                 if this.status.is_some() && this.worker.is_none() {
@@ -421,6 +427,30 @@ impl Sync {
 
     pub fn resolve(&mut self, id: Id, shown: Hash, choice: Choice, cx: &mut Context<Self>) {
         self.with_vault(move |vault| Status::resolve(vault, id, shown, choice), cx);
+    }
+
+    pub fn pick(&mut self, picked: bool, cx: &mut Context<Self>) {
+        self.picked = picked;
+        self.with_vault(move |vault| Status::pick(vault, picked), cx);
+        self.sync_later(cx);
+        cx.notify();
+    }
+
+    /// Takes hosts and groups out of the account, but not out of this vault.
+    pub fn keep_here(&mut self, ids: Vec<Uuid>, cx: &mut Context<Self>) {
+        self.with_vault(move |vault| Status::keep_here(vault, &ids), cx);
+        self.sync_later(cx);
+    }
+
+    pub fn share(&mut self, ids: Vec<Uuid>, cx: &mut Context<Self>) {
+        self.with_vault(move |vault| Status::share(vault, &ids), cx);
+        self.sync_later(cx);
+    }
+
+    fn sync_later(&mut self, cx: &mut Context<Self>) {
+        if self.status.is_some() {
+            self.sync_soon(cx);
+        }
     }
 
     pub fn forget_news(&mut self, cx: &mut Context<Self>) {

@@ -12,10 +12,11 @@ use termirust_vault::Vault;
 use zeroize::Zeroizing;
 
 use crate::account::{Account, Outbox, Rescue, Wishes, load_links, save_links};
-use crate::merge::Preference;
+use crate::merge::{Preference, outer};
 use crate::remote::{Remote, Transport};
+use crate::scope::{Scope, delete_sync};
 use crate::walk::{Fault, Known, Taken, Walk};
-use crate::{Error, Result};
+use crate::{Error, Links, Result};
 
 /// The part of the user while two computers are connected.
 pub trait Compare {
@@ -143,19 +144,27 @@ impl NewDeviceKeys {
 fn adopt(vault: &Vault, account: &Account) -> Result<()> {
     vault.try_write(|w| {
         let before = Account::load(w)?.filter(|old| old.context() == account.context());
-        let mut links = match before {
-            Some(_) => load_links(w)?,
-            None => Default::default(),
-        };
+        let known = before.as_ref().map(|_| load_links(w)).transpose()?;
         // What the user asked for before still goes first.
         let wishes = match before {
             Some(_) => Wishes::load(w)?,
             None => Wishes::default(),
         };
-        w.delete_sync()?;
-        let old = before.map_or_else(|| State::empty(false), |old| old.state);
-        // Nobody knows whether secrets were off in the meantime.
-        links.pull(w, &old, &account.state, Preference::Flipped)?;
+        delete_sync(w)?;
+        let left = Scope::load(w)?;
+        let is_back = left.account == Some(outer(account.context().account));
+        let mut links = match known {
+            Some(links) => links,
+            None if is_back => Links::holding(left.secrets),
+            None => Links::default(),
+        };
+        let (old, preference) = match before {
+            // Nobody knows whether secrets were off in the meantime.
+            Some(old) => (old.state, Preference::Flipped),
+            // The user decides to join the account as it is, with or without secrets.
+            None => (State::empty(account.state.secrets()), Preference::Same),
+        };
+        links.pull(w, &old, &account.state, preference)?;
         save_links(w, &links)?;
         wishes.save(w)?;
         Wishes::settle(w, account)?;
@@ -224,7 +233,7 @@ impl Draft {
             return Err(Error::WrongCode);
         }
         vault.try_write(|w| {
-            w.delete_sync()?;
+            delete_sync(w)?;
             self.account.save(w)?;
             self.genesis.save(w)
         })

@@ -143,6 +143,10 @@ that only your user can open.
    address of the server, such as `sync.example.org:8443`, the user name and the password.
    Everything arrives at once.
 
+When a computer already has hosts, choose what happens with them: **Sync all**, or **Let me
+choose**. If you choose, a right click on a host or group in the side panel and **Sync** sends it.
+**Only on this computer** in the same menu takes it back from the others.
+
 The password opens everything, and whoever has the data of the server can try to guess it. So
 let termirust suggest one, and keep it in a password manager.
 

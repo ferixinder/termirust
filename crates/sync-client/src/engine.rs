@@ -1,6 +1,8 @@
 //! Keeps the vault and the relay at the same point of the history.
 mod signin;
 
+use std::collections::BTreeSet;
+
 use termirust_sync_protocol::pairing::Trusted;
 use termirust_sync_protocol::records::{self, Reference, State, decode_changes};
 use termirust_sync_protocol::relay::Upload;
@@ -15,9 +17,11 @@ use crate::account::{
     Account, Device, MAX_NAME, News, Outbox, SignIns, Wishes, load_links, name, news, note_devices,
     save_links, save_news,
 };
+use crate::convert::read_all;
 use crate::join::{Attempt, Compare, compact};
 use crate::merge::{Preference, inner, outer};
 use crate::remote::{Remote, Transport, short_id};
+use crate::scope::{Scope, delete_sync, staying};
 use crate::walk::{Fault, Known, Walk, was_removed};
 use crate::{Choice, Conflict, Error, Result};
 
@@ -57,6 +61,10 @@ pub struct Status {
     pub news: Vec<News>,
     pub conflicts: Vec<Conflict>,
     pub signin: Option<SignedIn>,
+    /// Whether only what the user picks is synced.
+    pub picked: bool,
+    /// Records that stay on this computer.
+    pub here: BTreeSet<Uuid>,
     /// Setting a password was interrupted. It has to be set again or turned off.
     pub is_signin_unfinished: bool,
     /// Devices that should be gone are still there, such as the one of the password before.
@@ -81,6 +89,8 @@ impl Status {
             let mut links = load_links(w)?;
             let conflicts = links.conflicts(w, &account.state)?;
             save_links(w, &links)?;
+            let scope = Scope::load(w)?;
+            let here = staying(&read_all(w)?, &links.ids, &scope);
             // Names can be the same, by accident or on purpose.
             let named = |id| {
                 let id = inner(id)?;
@@ -116,6 +126,8 @@ impl Status {
             });
             drop(listed);
             Ok(Some(Self {
+                here,
+                picked: scope.picked,
                 signin,
                 is_signin_unfinished: account.signins().any(|id| is_draft(&id)),
                 is_removing: !Wishes::load(w)?.remove.is_empty(),
@@ -150,7 +162,7 @@ impl Status {
 
     /// The records stay. The server and the other devices do not learn about it.
     pub fn turn_off(vault: &Vault) -> Result<()> {
-        Ok(vault.write(|w| w.delete_sync())?)
+        vault.try_write(delete_sync)
     }
 }
 
@@ -360,7 +372,7 @@ impl Run<'_> {
         }
         self.write(|w| {
             load_links(w)?.wipe(w, &self.account.state)?;
-            Ok(w.delete_sync()?)
+            delete_sync(w)
         })?;
         self.changed = true;
         Ok(Error::Left)

@@ -15,6 +15,7 @@ icon_assets!(
         ChevronRight,
         CircleCheck,
         ClipboardPaste,
+        CloudOff,
         Columns2,
         Copy,
         Download,

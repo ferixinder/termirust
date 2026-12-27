@@ -144,6 +144,10 @@ kullanıcının açabildiği bir yere koy.
 5. Diğer bilgisayarlarda, ilk açılışta veya ayarlarda **Giriş yap**'ı seç. Sunucunun adresini
    (örneğin `sync.example.org:8443`), kullanıcı adını ve parolayı gir. Her şey hemen gelir.
 
+Bilgisayarda zaten hostlar varsa onlara ne olacağını seç: **Hepsini eşitle** veya **Ben
+seçeceğim**. Kendin seçersen yan panelde bir hosta veya gruba sağ tıklayıp **Eşitle** dediğinde
+gönderilir. Aynı menüdeki **Yalnızca bu bilgisayarda** onu diğer bilgisayarlardan geri alır.
+
 Parola her şeyi açar ve sunucudaki verileri ele geçiren biri onu tahmin etmeyi deneyebilir. Bu
 yüzden parolayı termirust'a önerttir ve bir parola yöneticisinde sakla.
 

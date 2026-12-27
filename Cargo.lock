@@ -8763,6 +8763,7 @@ dependencies = [
  "termirust-vault",
  "tokio",
  "ureq",
+ "uuid",
  "windows-sys 0.61.2",
  "zeroize",
 ]

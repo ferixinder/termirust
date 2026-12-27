@@ -167,7 +167,11 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   Old copies, offline clients and backups may retain secrets. Rotate if exposed.
   Turning on preserves rows then offers local secrets as ordinary edits from the
   initiating device. Other devices never auto-publish previously excluded values.
-  This also holds when a device only sees that the flag went off and on again. Two different
+  This also holds when a device only sees that the flag went off and on again, and for
+  records without a wire UUID, which can get one later. A vault that joins an account for the
+  first time has excluded nothing yet: with the flag on its secrets are sent like the rest, and
+  the user is told so before. What it had excluded, or all while the
+  flag was off, is remembered when syncing is turned off, for the same account. Two different
   secrets for one row are a conflict. Empty secrets are invalid on the wire, null means none.
 - Value is a UTF-8 JSON object using the [model](../crates/vault/src/model.rs)
   Serde names and types, all fields present, UUIDs lowercase hyphenated, ID matching
@@ -208,6 +212,30 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   identical claims. New or differing keys including another algorithm require local
   fingerprint verification before trust. Never replace or delete a local pin remotely.
   Stop an actual host-key mismatch even if another computer accepted it.
+
+### What stays on one computer
+
+The user decides about hosts and groups, on each computer for itself. The relay and the other
+devices do not learn of it.
+
+- Either everything is synced but what is marked as kept, or only what was picked. The mark of a
+  group counts for what comes into it later, and the closest mark wins. Keep the marks when syncing is turned off or the
+  device is removed, so that joining again sends nothing by surprise.
+- A record that stays has no wire UUID, so nothing can send it. What came from the account
+  always has one, and so does everything that a synced host needs: jump hosts, groups, identity,
+  key, proxy and snippet. Otherwise the others would connect without the proxy, for example.
+  This also shares a kept record that the user puts into use there.
+- Everything else follows the hosts: forwards and host keys theirs (by address and port), and
+  what only kept hosts use stays with them. A host that connects through a kept one stays too.
+  All these are marked as well, so that deleting the kept host does not send its identity. The
+  user can still share such a record.
+- Keeping a synced host here deletes it, its forwards and the hosts that connect through it from
+  the account like any other deletion. What they used stays there, because the user did not
+  delete it. A change that others made at the same time is a conflict. If they started to use
+  the record at the same time, it stays in the account, because they need it. If it was changed
+  or deleted here since, that is a conflict, except for deleted groups. So nothing private goes
+  out with it. Its forwards stay here, because nobody else needs them.
+- Sharing gives a new wire UUID, because a deletion is final.
 
 ### Sync loop and compaction
 
