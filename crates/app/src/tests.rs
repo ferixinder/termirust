@@ -247,7 +247,7 @@ fn connecting_asks_once_and_remembers(cx: &mut TestAppContext) {
     window.connect(id, cx);
     // The username, then the server's key, then the password.
     window.wait_for("keep", cx);
-    window.press("ctrl-a", cx);
+    window.press("secondary-a", cx);
     window.input(server::USER, cx);
     window.click("keep", cx);
     window.press("enter", cx);
