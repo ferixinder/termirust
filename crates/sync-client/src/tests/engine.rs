@@ -112,6 +112,8 @@ struct Trouble {
     fake: Option<(&'static str, Pin)>,
     /// After the next request whose path ends like this, nobody is let in any more.
     refuse: Option<&'static str>,
+    /// The server says that there is nothing at such a path.
+    missing: Option<&'static str>,
     is_out: bool,
     /// Nobody is let in, and this is the answer to why.
     removal: Option<Vec<u8>>,
@@ -166,6 +168,13 @@ impl Transport for Wire {
         if trouble.is_out || trouble.removal.is_some() {
             return Ok(Answer {
                 status: 401,
+                retry_after: None,
+                body: Vec::new(),
+            });
+        }
+        if trouble.missing.is_some_and(|end| ask.path.ends_with(end)) {
+            return Ok(Answer {
+                status: 404,
                 retry_after: None,
                 body: Vec::new(),
             });

@@ -735,7 +735,8 @@ async fn a_password_signs_in_until_its_device_leaves() -> Test {
     let (ferit, right) = (name("ferit"), password("correct horse battery"));
 
     // Only for a device on the list.
-    let (first, second) = (device()?, device()?);
+    let signin = || Keys::signin(&Secret::generate()?, &Secret::generate()?);
+    let (first, second) = (signin()?, signin()?);
     let id = |keys: &Keys| keys.bundle().id().expect("id");
     let owner = client.login(&mut db, &client.owner)?;
     let bearer = |bearer: &Hash, from: String| format!("{}{from}", token(bearer));
@@ -750,6 +751,9 @@ async fn a_password_signs_in_until_its_device_leaves() -> Test {
         409,
     )
     .await?;
+    // No computer can be the sign-in device.
+    let computer = (None, id(&client.owner));
+    set_password(&web, &client, &head, (&ferit, &right), computer, 409).await?;
     let listed = |all: &[&Keys]| all.iter().map(|keys| keys.bundle()).collect::<Vec<_>>();
     let add = client.epoch(Action::Add, listed(&[&client.owner, &first]))?;
     client.advance(&mut db, &owner, &add)?;

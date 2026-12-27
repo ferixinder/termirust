@@ -170,6 +170,7 @@ messages! {
     SyncDeviceAdded => "sync-device-added",
     SyncDeviceRemoved => "sync-device-removed",
     SyncPasswordAdded => "sync-password-added",
+    SyncPasswordRemoved => "sync-password-removed",
     SyncNewsHint => "sync-news-hint",
     SyncNewsSeen => "sync-news-seen",
     SyncErrorOffline => "sync-error-offline",

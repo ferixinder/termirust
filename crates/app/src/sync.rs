@@ -449,7 +449,8 @@ pub fn news_text(news: &News, cx: &App) -> SharedString {
     let (msg, name) = match news {
         News::Added(name) => (Msg::SyncDeviceAdded, name),
         News::Removed(name) => (Msg::SyncDeviceRemoved, name),
-        News::SignIn(name) => (Msg::SyncPasswordAdded, name),
+        News::SignInAdded(name) => (Msg::SyncPasswordAdded, name),
+        News::SignInRemoved(name) => (Msg::SyncPasswordRemoved, name),
     };
     i18n(cx).text_with(msg, "name", name.clone()).into()
 }

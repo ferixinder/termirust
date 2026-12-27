@@ -20,7 +20,7 @@ pub use chain::{
 };
 pub use codes::{Code, EndpointChange, Invitation, RecoveryCode, SetupCode, Slot};
 pub use content::Plaintext;
-pub use keys::{Bundle, Keys, Secret, hash};
+pub use keys::{Bundle, Keys, Secret, hash, signin_id};
 pub use login::Login;
 pub use wire::{Context, Decoder, Encoder, Endpoint, Id, MAX_COUNTER, Pin};
 

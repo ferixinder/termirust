@@ -99,6 +99,17 @@ impl NewDeviceKeys {
         })
     }
 
+    /// For a sign-in device, which nobody mistakes for a computer.
+    pub fn signin() -> Result<Self> {
+        let (signing, wrapping) = (Secret::generate()?, Secret::generate()?);
+        let id = Keys::signin(&signing, &wrapping)?.bundle().id();
+        Ok(Self {
+            id: id.ok_or(Content::Framing)?,
+            signing,
+            wrapping,
+        })
+    }
+
     pub fn keys(&self) -> Result<Keys> {
         Ok(Keys::device(self.id, &self.signing, &self.wrapping)?)
     }
