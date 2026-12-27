@@ -8373,6 +8373,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "futures-lite",
  "gpui-kit",
  "jiff 1.1.1",

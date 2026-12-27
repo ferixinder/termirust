@@ -522,6 +522,22 @@ impl Session {
         }
     }
 
+    /// Everything on the screen and above it.
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let start = Point::new(term.topmost_line(), Column(0));
+        let end = Point::new(term.bottommost_line(), term.last_column());
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        term.selection = Some(selection);
+        self.shared.update_ended();
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+        self.shared.update_ended();
+    }
+
     pub fn selected_text(&self) -> Option<String> {
         let mut term = self.term.lock();
         let held = self.shared.held.lock();
@@ -701,6 +717,17 @@ mod tests {
             while self.events.recv_blocking().expect("session is alive") != SessionEvent::Wakeup {}
             self.session.frame()
         }
+    }
+
+    #[test]
+    fn select_all_includes_the_history() {
+        let h = harness();
+        let lines: Vec<_> = (0..40).map(|n| n.to_string()).collect();
+        h.feed(&lines.join("\r\n"));
+        h.session.select_all();
+        let text = h.session.selected_text().expect("selected");
+        let selected: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(selected, lines);
     }
 
     #[test]

@@ -9,8 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, Modifiers, MouseButton, TestAppContext,
+    WindowOptions, point, px,
+};
 use termirust_files::Policy;
 use termirust_vault::{
     DeviceKeys, Forward, ForwardId, ForwardKind, Group, GroupId, Host, HostId, Identity,
@@ -705,6 +708,90 @@ fn confirmed_history_is_encrypted_ordered_and_clearable(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(data(cx).history.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_silent_server_shows_progress_until_something_is_typed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Off);
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    assert!(window.shows("connecting", cx));
+    window.input("a", cx);
+    window.wait("typed below the progress", cx, |_| server.typed() == "a");
+    assert!(!window.shows("connecting", cx));
+}
+
+#[gpui_kit::test]
+fn the_first_output_replaces_the_progress(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let snippet = Snippet {
+        id: SnippetId::new(),
+        label: "Example".into(),
+        package: String::new(),
+        script: "hello".into(),
+    };
+    let id = known_host(&server, cx, |settings| {
+        settings.startup_snippet = Some(snippet.id)
+    });
+    change(cx, move |w| w.put(&snippet));
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    // Only the startup script was sent, whose echo is the first output.
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+}
+
+#[gpui_kit::test]
+fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("hello", cx);
+    window.wait("echo", cx, |_| server.typed() == "hello");
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+    let clipboard = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|i| i.text());
+
+    let word = ClickOptions::new()
+        .with_offset(point(px(12.), px(14.)))
+        .with_count(2);
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", word, cx);
+        window.right_click("terminal", cx);
+    });
+    assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    assert_eq!(server.typed(), "hello");
+
+    // The selection is gone, so the next click pastes.
+    window.act(cx, |window, cx| window.right_click("terminal", cx));
+    window.wait("pasted text", cx, |_| server.typed() == "hellohello");
+
+    // Neither happens where the menu opens.
+    let menu = |shift| {
+        ClickOptions::new()
+            .with_button(MouseButton::Right)
+            .with_modifiers(Modifiers {
+                shift,
+                ..Modifiers::default()
+            })
+    };
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", menu(true), cx);
+    });
+    window.press("escape", cx);
+    cx.update(|cx| settings::update(cx, |s| s.right_click_menu = true));
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", menu(false), cx);
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(server.typed(), "hellohello");
 }
 
 #[gpui_kit::test]

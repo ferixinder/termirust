@@ -13,6 +13,10 @@ follow [Semantic Versioning](https://semver.org/).
 - Suggestions while typing, from an encrypted history that can be cleared or turned off.
 - Workspace templates that open saved tabs and splits again.
 - Custom keyboard shortcuts.
+- The steps of a connection are shown until the host answers.
+- A right click in the terminal copies the selection or pastes. Shift and a right click, or a
+  setting, open a menu instead.
+- An icon for the Windows program.
 
 ## [0.1.0] - 2026-12-27
 

@@ -253,6 +253,8 @@ shortcuts to their defaults.
 | Show / hide the side panel | Ctrl+Shift+B | Cmd+B |
 | Settings | Ctrl+, | Cmd+, |
 | Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Copy the selection or paste | Right click | Right click |
+| Terminal menu | Shift+right click | Shift+right click |
 | Focus autocomplete suggestions | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Scroll a page | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown |
 

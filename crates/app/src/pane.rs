@@ -18,7 +18,7 @@ use termirust_terminal::{Backend, Palette, Session, SessionEvent, TermSize, loca
 use termirust_vault::{Host, HostId, LogWriter, SessionLog};
 
 use crate::connect::error_text;
-use crate::dial::{Dial, DialEvent, card, error_line, has_focus};
+use crate::dial::{Dial, DialEvent, Step, card, error_line, has_focus, progress};
 use crate::editor::vault_error;
 use crate::i18n::{i18n, t};
 use crate::line::{Cancel, Line, error_text as line_error, line, send_break};
@@ -28,6 +28,8 @@ use crate::store::{data, store};
 use crate::terminal_view::{SCROLLBACK, TerminalEvent, TerminalView, Typed};
 use crate::theme::terminal_palette;
 
+/// Servers can take a while until they show a prompt, but some never show anything.
+const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait for the reason when a shell ends without an exit code.
 const REASON_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -75,6 +77,8 @@ pub struct Pane {
     /// Why the connection ended.
     lost: Option<Msg>,
     silent: bool,
+    /// Whether the server has not shown anything yet.
+    waiting: bool,
     /// Only serial lines have it.
     break_signal: Option<Arc<Break>>,
     focus: FocusHandle,
@@ -107,6 +111,7 @@ impl Pane {
             state: State::Starting,
             lost: None,
             silent: false,
+            waiting: false,
             break_signal: None,
             focus: cx.focus_handle(),
             _task: Task::ready(()),
@@ -168,6 +173,7 @@ impl Pane {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lost = None;
         self.silent = false;
+        self.waiting = false;
         self.break_signal = None;
         let line = match self.source {
             Source::Local => None,
@@ -251,10 +257,11 @@ impl Pane {
                 }
             };
             let exited = started.0.exit_notifier();
-            if this
-                .update_in(cx, |this, window, cx| this.run(started, window, cx))
-                .is_err()
-            {
+            let shown = this.update_in(cx, |this, window, cx| {
+                this.run(started, window, cx);
+                this.wait_for_output(cx);
+            });
+            if shown.is_err() {
                 return;
             }
             let since = std::time::Instant::now();
@@ -310,7 +317,10 @@ impl Pane {
                 }
             };
             let exited = started.0.exit_notifier();
-            let shown = this.update_in(cx, |this, window, cx| this.run(started, window, cx));
+            let shown = this.update_in(cx, |this, window, cx| {
+                this.run(started, window, cx);
+                this.wait_for_output(cx);
+            });
             if shown.is_err() {
                 return;
             }
@@ -478,7 +488,11 @@ impl Pane {
         let view = cx.new(|cx| TerminalView::new(session, events, palette, Some(self.source), cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             TerminalEvent::TitleChanged => cx.emit(PaneEvent::Changed),
-            TerminalEvent::Typed(typed) => cx.emit(PaneEvent::Typed(typed.clone())),
+            TerminalEvent::Output => this.show_terminal(cx),
+            TerminalEvent::Typed(typed) => {
+                this.show_terminal(cx);
+                cx.emit(PaneEvent::Typed(typed.clone()));
+            }
             TerminalEvent::Ended(Some(0)) => cx.emit(PaneEvent::Closed),
             TerminalEvent::Ended(code) => this.on_end(*code, window, cx),
         });
@@ -490,12 +504,39 @@ impl Pane {
         self.set_state(running, window, cx);
     }
 
+    /// Keeps the progress on screen instead of an empty terminal.
+    fn wait_for_output(&mut self, cx: &mut Context<Self>) {
+        self.waiting = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIRST_OUTPUT_TIMEOUT).await;
+            let _ = this.update(cx, |this, cx| this.show_terminal(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn show_terminal(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.waiting) {
+            cx.notify();
+        }
+    }
+
+    /// For a host whose login is done.
+    fn render_opening(&self, cx: &mut Context<Self>) -> Div {
+        let close = Button::new("close-pane")
+            .outline()
+            .label(t(Msg::Cancel, cx))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Closed)));
+        progress(self.name.clone(), Step::Open, None, close, cx)
+    }
+
     fn on_end(&mut self, code: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let text = match (code, &self.lost) {
             (Some(code), _) => i18n(cx).text_with(Msg::TerminalExited, "code", code).into(),
             (None, Some(msg)) => t(*msg, cx),
             (None, None) => t(Msg::TerminalExitedUnknown, cx),
         };
+        self.waiting = false;
         let focused = has_focus(&self.focus, window, cx);
         if let State::Running { ended, .. } = &mut self.state {
             *ended = Some(text);
@@ -573,8 +614,11 @@ fn watch_log(stopped: async_channel::Receiver<Stopped>, cx: &mut AsyncWindowCont
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.state {
-            // This is so fast that anything shown here would only flicker.
-            State::Starting => div(),
+            State::Starting => match self.source {
+                // This is so fast that anything shown here would only flicker.
+                Source::Local => div(),
+                Source::Host(_) => self.render_opening(cx),
+            },
             State::Dialing { dial, .. } => div().size_full().child(dial.clone()),
             State::Opening { status, .. } => {
                 let progress = h_flex()
@@ -600,7 +644,29 @@ impl Render for Pane {
                 let (border, background) = (theme.border, theme.sidebar);
                 v_flex()
                     .size_full()
-                    .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(view.clone())
+                            .when(self.waiting, |this| {
+                                let view = view.clone();
+                                this.child(
+                                    self.render_opening(cx)
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(cx.theme().background)
+                                        .occlude()
+                                        // What is typed goes to the terminal below.
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            view.focus_handle(cx).focus(window, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                )
+                            }),
+                    )
                     .when(self.silent && ended.is_none(), |this| {
                         this.child(
                             div()
