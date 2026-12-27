@@ -37,6 +37,17 @@ fn number(value: Option<&Value>) -> Option<u64> {
     }
 }
 
+fn referenced(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Nothing | Value::Number(0.0)) => false,
+        Some(Value::Text(text)) => !text.trim().is_empty(),
+        Some(Value::Object(fields)) => ["id", "local_id"]
+            .iter()
+            .any(|key| referenced(fields.get(*key))),
+        _ => true,
+    }
+}
+
 /// One table without outdated copies.
 struct Table<'a> {
     name: &'static str,
@@ -193,27 +204,72 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
         keep(&mut out.snippets, &mut out.skipped.unreadable, snippet)?;
     }
 
+    let proxies: HashSet<_> = out.proxies.iter().map(|p| p.id).collect();
+    // Never use an actual proxy id here, even one from an earlier import.
+    let missing = ProxyId::from_uuid(Uuid::new_v5(&NAMESPACE, b"missing route"));
+    let settings = |row: &Row, outer: &[&Row], login, extra: &mut Option<Identity>| {
+        let config = source.configs.find(row.fields.get("ssh_config"));
+        let mut settings = match source.settings(config, outer, login, extra) {
+            Err(Error::Unreadable) => Settings {
+                proxy: Some(missing),
+                ..Settings::default()
+            },
+            result => result?,
+        };
+        let needs_proxy = config.is_some_and(|c| referenced(c.fields.get("proxycommand")));
+        if (config.is_none() && referenced(row.fields.get("ssh_config")))
+            || (needs_proxy && !settings.proxy.is_some_and(|id| proxies.contains(&id)))
+        {
+            settings.proxy = Some(missing);
+        }
+        Ok::<_, Error>(settings)
+    };
     for row in &source.groups.rows {
         let chain = source.group_chain(Some(row));
         let mut extra = None;
         let group = (|| {
-            let config = source.configs.find(row.fields.get("ssh_config"));
+            let mut settings = settings(row, &chain[1..], uuid("group login", row), &mut extra)?;
+            if chain.len() == 1 && referenced(row.fields.get("parent_group")) {
+                settings.proxy = Some(missing);
+            }
             Ok(Some(Group {
                 id: GroupId::from_uuid(source.groups.uuid(row)),
                 label: source.text(row, "label")?,
                 parent: chain
                     .get(1)
                     .map(|parent| GroupId::from_uuid(source.groups.uuid(parent))),
-                settings: source.settings(
-                    config,
-                    &chain[1..],
-                    uuid("group login", row),
-                    &mut extra,
-                )?,
+                settings,
             }))
         })();
         keep(&mut out.groups, &mut out.skipped.unreadable, group)?;
         out.identities.extend(extra);
+    }
+
+    // A group may have failed conversion after its children were read.
+    let parents: HashMap<_, _> = out
+        .groups
+        .iter()
+        .filter(|g| g.settings.proxy != Some(missing))
+        .map(|g| (g.id, g.parent))
+        .collect();
+    let broken = |mut next: Option<GroupId>| {
+        let mut seen = HashSet::new();
+        while let Some(id) = next {
+            let Some(parent) = parents.get(&id) else {
+                return true;
+            };
+            if !seen.insert(id) {
+                return true;
+            }
+            next = *parent;
+        }
+        false
+    };
+    for group in &mut out.groups {
+        if broken(Some(group.id)) {
+            group.settings.proxy = Some(missing);
+            out.skipped.unreadable += 1;
+        }
     }
 
     let hosts = table("hosts");
@@ -229,9 +285,8 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
         }
     }
     for row in &hosts.rows {
-        let config = source.configs.find(row.fields.get("ssh_config"));
-        let uses_telnet =
-            config.is_none() && matches!(row.fields.get("telnet_config"), Some(Value::Object(_)));
+        let uses_telnet = !referenced(row.fields.get("ssh_config"))
+            && referenced(row.fields.get("telnet_config"));
         let telnet = telnet_configs.find(row.fields.get("telnet_config"));
         // Without its settings the port would only be a guess.
         if uses_telnet && telnet.is_none() {
@@ -249,8 +304,11 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
             let mut tags = tags_of.remove(&hosts.uuid(row)).unwrap_or_default();
             tags.sort();
             tags.dedup();
-            let mut settings =
-                source.settings(config, &chain, uuid("host login", row), &mut extra)?;
+            let mut settings = settings(row, &chain, uuid("host login", row), &mut extra)?;
+            let group = group.map(|g| GroupId::from_uuid(source.groups.uuid(g)));
+            if (group.is_none() && referenced(row.fields.get("group"))) || broken(group) {
+                settings.proxy = Some(missing);
+            }
             let protocol = if uses_telnet {
                 settings.port = telnet.and_then(|config| port(config, "port"));
                 Protocol::Telnet
@@ -262,12 +320,17 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
                 label: source.text(row, "label")?,
                 address: expand_ipv4(address),
                 protocol,
-                group: group.map(|g| GroupId::from_uuid(source.groups.uuid(g))),
+                group,
                 tags,
                 notes: String::new(),
                 settings,
             }))
         })();
+        if let Ok(Some(host)) = &host
+            && host.settings.proxy == Some(missing)
+        {
+            out.skipped.unreadable += 1;
+        }
         keep(&mut out.hosts, &mut out.skipped.unreadable, host)?;
         out.identities.extend(extra);
     }
@@ -304,7 +367,7 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
     }
 
     let known = table("known_hosts");
-    let mut revoked = Vec::new();
+    let mut revoked = HashSet::new();
     for row in &known.rows {
         let entry = (|| {
             Ok((
@@ -324,8 +387,9 @@ pub(super) fn convert(tables: &Tables, cipher: &Cipher) -> Result<Import, Error>
             out.skipped.unreadable += 1;
             continue;
         };
-        if marker.contains("revoked") {
-            revoked.push(key.clone());
+        let marker = marker.trim_start_matches('\u{feff}').trim();
+        if marker.to_ascii_lowercase().contains("revoked") {
+            revoked.insert(key.clone());
         }
         if !marker.is_empty() {
             out.skipped.known_hosts += 1;
@@ -436,10 +500,10 @@ impl<'a> Source<'a> {
 
     fn proxy(&self, id: ProxyId, row: &Row) -> Result<Option<Proxy>, Error> {
         let kind = self.text(row, "type")?.to_lowercase();
-        let kind = match () {
-            () if kind.contains("socks") => ProxyKind::Socks5,
-            () if kind.contains("http") => ProxyKind::Http,
-            () => return Ok(None),
+        let kind = match kind.as_str() {
+            "socks" | "socks5" => ProxyKind::Socks5,
+            "http" => ProxyKind::Http,
+            _ => return Ok(None),
         };
         let address = self.text(row, "hostname")?;
         let Some(port) = port(row, "port").filter(|_| !address.is_empty()) else {
@@ -834,6 +898,127 @@ mod tests {
         assert!(import.hosts[0].settings.proxy.is_some());
         assert!(import.known_hosts.is_empty());
         assert_eq!(import.skipped.known_hosts, 2);
+    }
+
+    #[test]
+    fn only_exact_proxy_types_are_supported() {
+        for (kind, expected) in [
+            ("socks", Some(ProxyKind::Socks5)),
+            ("http", Some(ProxyKind::Http)),
+            ("https", None),
+            ("socks4", None),
+        ] {
+            let rows = [
+                (
+                    "hosts",
+                    vec![row! {id:1,address:seal("web"),ssh_config:to(1)}],
+                ),
+                ("ssh_configs", vec![row! {id:1,proxycommand:to(1)}]),
+                (
+                    "proxies",
+                    vec![row! {id:1,r#type:kind,hostname:"gateway",port:80}],
+                ),
+            ];
+            let out = import(&rows, KEY).expect("import");
+            let id = out.hosts[0].settings.proxy.expect("required");
+            assert_eq!(
+                out.proxies.iter().find(|p| p.id == id).map(|p| &p.kind),
+                expected.as_ref()
+            );
+        }
+    }
+
+    #[test]
+    fn broken_routes_block_hosts_and_descendants() {
+        let rows = [
+            (
+                "groups",
+                vec![
+                    row! {id:1,parent_group:to(9)},
+                    row! {id:2,parent_group:to(1)},
+                    row! {id:3,ssh_config:to(9)},
+                    row! {id:4,ssh_config:to(1)},
+                ],
+            ),
+            (
+                "hosts",
+                vec![
+                    row! {id:1,address:seal("a"),group:to(2)},
+                    row! {id:2,address:"b",group:to(9)},
+                    row! {id:3,address:"c",ssh_config:to(9),telnet_config:to(1)},
+                    row! {id:4,address:"d",ssh_config:to(1)},
+                    row! {id:5,address:"e",group:to(3)},
+                    row! {id:6,address:"f",group:to(4)},
+                    row! {id:7,address:"g",ssh_config:0,group:row!{},telnet_config:to(1)},
+                    row! {id:8,address:"h",ssh_config:Value::Nothing,group:"",telnet_config:row!{}},
+                ],
+            ),
+            ("ssh_configs", vec![row! {id:1,proxycommand:to(9)}]),
+            ("telnet_configs", vec![row! {id:1,port:23}]),
+        ];
+        let out = import(&rows, KEY).expect("import");
+        let missing = out.groups[0].settings.proxy.expect("blocked");
+        assert!(out.proxies.is_empty());
+        assert_eq!(out.skipped.unreadable, 10);
+        assert!(out.groups.iter().all(|g| g.settings.proxy == Some(missing)));
+        assert_eq!(out.hosts.len(), 8);
+        for host in &out.hosts {
+            let address = host.address.as_str();
+            let blocked = !matches!(address, "g" | "h");
+            assert_eq!(host.settings.proxy, blocked.then_some(missing), "{address}");
+            assert_eq!(host.protocol == Protocol::Telnet, address == "g");
+        }
+        assert_eq!(
+            import(&rows, KEY).expect("again").groups[0].settings.proxy,
+            Some(missing)
+        );
+    }
+
+    #[test]
+    fn unreadable_groups_and_configs_block_descendants() {
+        let damaged = STANDARD.encode([&[4, 1][..], &[0; 60]].concat());
+        let rows = [
+            (
+                "groups",
+                vec![
+                    row! {id:1,label:damaged.clone()},
+                    row! {id:2,parent_group:to(1)},
+                ],
+            ),
+            (
+                "hosts",
+                vec![
+                    row! {id:1,address:"a",group:to(2)},
+                    row! {id:2,address:"b",ssh_config:to(1)},
+                ],
+            ),
+            ("ssh_configs", vec![row! {id:1,env_variables:damaged}]),
+        ];
+        let dir = tempfile::tempdir().expect("dir");
+        testing::write(dir.path(), &rows);
+        let tables = super::super::indexeddb::read(dir.path(), |_| true).expect("read");
+        let cipher = Cipher::from_keychain(STANDARD.encode(KEY).as_bytes()).expect("cipher");
+        let out = convert(&tables, &cipher).expect("convert");
+        assert_eq!(
+            (out.groups.len(), out.hosts.len(), out.skipped.unreadable),
+            (1, 2, 4)
+        );
+        assert!(out.groups[0].settings.proxy.is_some());
+        assert!(out.hosts.iter().all(|h| h.settings.proxy.is_some()));
+    }
+
+    #[test]
+    fn mixed_case_revocation_applies_to_other_names() {
+        let rows = [(
+            "known_hosts",
+            vec![
+                row! {id:1,hostnames:seal("web"),key:HOST_KEY,marker:""},
+                row! {id:2,hostnames:"*",key:HOST_KEY,marker:"\u{feff}@ReVoKeD"},
+            ],
+        )];
+        let out = import(&rows, KEY).expect("import");
+        assert!(out.known_hosts.is_empty());
+        assert_eq!(out.skipped.known_hosts, 2);
     }
 
     #[test]
