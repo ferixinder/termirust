@@ -303,9 +303,10 @@ guessing the password offline, one run of Argon2id per guess.
   secrets exist only in the locker, and while it is made or used. So the history rules,
   signatures and envelopes stay the same, and 0.2 clients keep working. It takes one of the 16
   places.
-  It has no name record. 0.2 clients show its short ID, and removing it there turns the sign-in
-  off. Newer ones ask the relay which device it is, but still list, count and announce it like
-  any other: the relay could be lying about a stranger.
+  Its ID is no random one but `H("termirust-sync sign-in id" || u16(1) || signing public
+  key)[..16]`. So everybody recognizes it in the signed history, without asking the relay. It
+  has no name record. 0.2 clients show its short ID, and removing it there turns the sign-in
+  off. Newer ones say what it is, and ask the relay only for the user name.
 - Locker `N || Seal'`, where the plaintext is `u16(1) || P || genesisHash || pin || D_S ||
   signing:32 || wrapping:32`, the pin is one that lists S, and the key is
   `HKDF(export_key, "termirust-sync locker" || u16(1) || B(name))`, XChaCha20-Poly1305 with a
@@ -324,12 +325,14 @@ in the app. On the first computer it follows the setup code.
    to be free, and replaces the entry. Otherwise 409.
 3. Sign in once with the typed password over the pinned connection, up to opening the locker,
    to prove that it works.
-4. Remove the S from before with action 2. Only when the verified history shows that, report
-   success and erase the pending state. Until then say that the old password may still work.
+4. Remove every other S in the verified history with action 2. Until that has happened say
+   that the old password may still work. Then ask the relay once more, and report success only
+   when this S is listed and is the entry: another computer could have set one at the same time.
 
 The password itself is never saved. After a restart, an error or a lost answer look at the
-verified history and at the entry first. S is the entry: go on at 4, without asking. Otherwise
-say that it is unfinished, and ask for the password again or turn it off. The next try uses
+verified history and at the entry first. Until step 3 has worked say that it is unfinished,
+remove nothing, and ask for the password again or turn it off. That the relay names S as the
+entry proves nothing. The next try uses
 the same S, listed or not, so a lost request that arrives late adds nothing unknown. It takes a
 new S when this one is the entry by then, because that belongs to the password typed before, or
 when it has left. Never add an S again that has left.
@@ -337,18 +340,16 @@ when it has left. Never add an S again that has left.
 Changing the password always means a new S. That protects what is written after the change is
 complete. Whoever has the old password and an old copy of the relay's data can read
 everything up to it, so never use a password again that this sign-in had before, also not
-after turning it off. Turning it off is action 2 for S and nothing else.
+after turning it off. Turning it off is action 2 for every listed S and nothing else.
 
 **Removing a computer.** The same dialog asks for a new password, chosen by default. First sign
 the action 2, then set the password as above. Once that is complete, the pin of the only locker
 comes after the removal, so the relay cannot hide it from a new computer. Whoever declines is
 told that a dishonest relay could. A stolen computer may have set a password of its own. So the
-same action 2 removes every S that the removing computer did not make itself: the entry, and
-all devices that never had a name record, because computers send theirs as soon as they are in.
-Decide that right after pulling, when the names of new computers have arrived.
+same action 2 removes every listed S that the removing computer did not make itself.
 
-For the same reason never remove a device with a name because the relay calls it the S from
-before: it could name any computer.
+Never remove a device because the relay calls it an S. It could name any computer, which would
+then delete its synced records. The relay in turn takes only an S as the entry.
 
 **Signing in.**
 

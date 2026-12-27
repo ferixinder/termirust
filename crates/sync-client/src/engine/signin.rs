@@ -5,35 +5,25 @@ use termirust_sync_protocol::signin::messages::{
     Entry, decode_registration_answer, encode_registration,
 };
 use termirust_sync_protocol::signin::{Locker, Password, Registration, UserName};
-use termirust_sync_protocol::{Bundle, Id, MAX_DEVICES};
+use termirust_sync_protocol::{Id, MAX_DEVICES};
 use termirust_vault::Writer;
 use uuid::Uuid;
 
 use super::{Change, Engine, Report, Run};
-use crate::account::{Account, SignInDraft, SignIns, StoredKeys, Wishes};
+use crate::account::{Account, SignIns, StoredKeys, Wishes};
 use crate::join::NewDeviceKeys;
-use crate::merge::{inner, outer};
+use crate::merge::outer;
 use crate::remote::Transport;
 use crate::signin::{prove, strong};
 use crate::{Error, Result};
 
-/// Devices that never were a computer: those say their name as soon as they are in.
-fn nameless(account: &Account) -> impl Iterator<Item = Uuid> {
-    let devices = account.chain.roster().map_or(&[][..], |r| &r.devices);
-    let ids = devices.iter().filter_map(Bundle::id);
-    ids.filter(|id| *id != account.device && account.state.row(*id).is_none())
-        .map(outer)
-}
-
 /// The sign-in devices that somebody else has made. When a computer is stolen, it may have
 /// set a password of its own.
-pub(super) fn doubtful(writer: &Writer<'_>, account: &Account) -> Result<BTreeSet<Uuid>> {
+pub(super) fn foreign(writer: &Writer<'_>, account: &Account) -> Result<BTreeSet<Uuid>> {
     let signins = SignIns::load(writer)?;
-    let mut found: BTreeSet<Uuid> = nameless(account).collect();
-    found.extend(signins.current.map(|(_, id)| id));
-    let draft = signins.draft.map(|draft| draft.keys.id());
-    found.retain(|id| *id != outer(account.device) && Some(*id) != signins.mine);
-    found.retain(|id| Some(*id) != draft);
+    let draft = signins.draft.map(|draft| draft.id());
+    let mut found: BTreeSet<Uuid> = account.signins().map(outer).collect();
+    found.retain(|id| Some(*id) != signins.mine && Some(*id) != draft);
     Ok(found)
 }
 
@@ -45,7 +35,6 @@ impl<T: Transport> Engine<T> {
         self.run(|run| {
             let password = strong(&name, run.account.endpoint.origin(), password)?;
             run.set_password(&name, &password)?;
-            run.sync()?;
             Ok(run.report())
         })
     }
@@ -53,28 +42,16 @@ impl<T: Transport> Engine<T> {
     /// Until it has happened, also after a failure, nothing else is sent.
     pub fn turn_off_password(&mut self) -> Result<Report> {
         self.run(|run| {
+            // Also when the server cannot be reached now.
+            run.drop_signins()?;
             run.pull_all()?;
-            let current = run.ask_signin()?;
-            run.write(|w| {
-                let mut wishes = Wishes::load(w)?;
-                let signins = SignIns::load(w)?;
-                let nameless: BTreeSet<Uuid> = nameless(&run.account).collect();
-                if let Some((_, id)) = current
-                    && !nameless.contains(&outer(id))
-                {
-                    // The server could name any computer.
-                    return Err(Error::Rollback);
-                }
-                wishes.remove.extend(current.map(|(_, id)| outer(id)));
-                wishes.remove.extend(signins.mine);
-                if let Some(draft) = signins.draft {
-                    wishes.remove.insert(draft.keys.id());
-                    wishes.remove.extend(draft.replaces);
-                }
-                wishes.save(w)?;
-                SignIns::default().save(w)
-            })?;
-            run.clean()
+            run.drop_signins()?;
+            let report = run.clean()?;
+            match run.account.signins().next() {
+                None => Ok(report),
+                // Another computer has just set one.
+                Some(_) => Err(Error::Busy { wait: 1 }),
+            }
         })
     }
 }
@@ -91,86 +68,49 @@ impl Run<'_> {
         Ok(current)
     }
 
-    /// Asks what a new device without a name is, for [`super::Status`].
+    /// Every sign-in device that is known by now has to go.
+    fn drop_signins(&self) -> Result<()> {
+        self.write(|w| {
+            let mut wishes = Wishes::load(w)?;
+            wishes.remove.extend(self.account.signins().map(outer));
+            wishes.save(w)?;
+            SignIns::default().save(w)
+        })
+    }
+
+    /// Asks for the user name of a password that another computer has set.
     pub(super) fn name_signin(&mut self) -> Result<()> {
-        let current = self.write(|w| Ok(SignIns::load(w)?.current))?;
-        let current = current.map(|(_, id)| id);
-        // Only one device at a time can be the current one.
-        let mut unknown: Vec<Uuid> = nameless(&self.account).collect();
-        unknown.retain(|id| Some(*id) != current);
-        if !unknown.is_empty() && !current.is_some_and(|id| self.lists_outer(id)) {
+        let signins = self.write(SignIns::load)?;
+        let known = signins.current.map(|(_, id)| id);
+        let draft = signins.draft.map(|draft| draft.id());
+        let is_new = |id: Uuid| Some(id) != known && Some(id) != draft;
+        let has_new = self.account.signins().map(outer).any(is_new);
+        if has_new {
             self.ask_signin()?;
         }
         Ok(())
     }
 
-    fn lists_outer(&self, id: Uuid) -> bool {
-        inner(id).is_ok_and(|id| self.lists(id))
-    }
-
     fn lists(&self, id: Id) -> bool {
-        let devices = self.account.chain.roster().map_or(&[][..], |r| &r.devices);
-        devices.iter().any(|device| device.id() == Some(id))
-    }
-
-    /// After setting a password was interrupted: the server may have taken it.
-    pub(super) fn resume_signin(&mut self) -> Result<()> {
-        let draft = self.write(|w| Ok(SignIns::load(w)?.draft))?;
-        let Some(draft) = draft else {
-            return Ok(());
-        };
-        match self.ask_signin()? {
-            Some((_, id)) if outer(id) == draft.keys.id() => self.complete_signin(),
-            _ => Ok(()),
-        }
-    }
-
-    /// The new password works, so the one before has to go.
-    fn complete_signin(&mut self) -> Result<()> {
-        self.write(|w| {
-            let mut signins = SignIns::load(w)?;
-            let Some(draft) = signins.draft.take() else {
-                return Ok(());
-            };
-            let id = draft.keys.id();
-            let mut wishes = Wishes::load(w)?;
-            let old = draft.replaces.into_iter().filter(|old| *old != id);
-            wishes.remove.extend(old);
-            wishes.save(w)?;
-            signins.mine = Some(id);
-            signins.save(w)
-        })
+        self.account.signins().any(|signin| signin == id)
     }
 
     /// Keeps the keys of the new sign-in device before the server hears of them.
     fn draft_signin(&mut self, current: Option<Id>) -> Result<NewDeviceKeys> {
         self.write(|w| {
             let mut signins = SignIns::load(w)?;
+            let draft = signins.draft.take().map(|draft| draft.read()).transpose()?;
             let roster = self.account.chain.roster().ok_or(Error::Off)?;
-            let mut replaces = BTreeSet::new();
-            let mut keys = None;
-            if let Some(draft) = signins.draft.take() {
-                let device = draft.keys.read()?;
-                replaces = draft.replaces;
-                // The one that the server has belongs to another password by now, and one that
-                // had to go never comes back.
-                if Some(device.id) == current || roster.retired_ids.contains(&device.id) {
-                    replaces.insert(draft.keys.id());
-                } else {
-                    keys = Some(device);
-                }
-            }
-            // The server could name any computer. Such a one stays.
-            let current = current.map(outer);
-            replaces.extend(nameless(&self.account).filter(|id| Some(*id) == current));
-            let device = match keys {
-                Some(device) => device,
-                None => NewDeviceKeys::generate()?,
-            };
-            signins.draft = Some(SignInDraft {
-                keys: StoredKeys::new(&device),
-                replaces,
+            // The one that the server has belongs to a password that may have been another, and
+            // one that had to go never comes back.
+            let usable = draft.filter(|draft| {
+                Some(draft.id) != current && !roster.retired_ids.contains(&draft.id)
             });
+            let device = match usable {
+                Some(device) => device,
+                None => NewDeviceKeys::signin()?,
+            };
+            signins.draft = Some(StoredKeys::new(&device));
             signins.save(w)?;
             Ok(device)
         })
@@ -244,8 +184,43 @@ impl Run<'_> {
         if opened.device != id || opened.genesis != self.account.genesis {
             return Err(Error::Rollback);
         }
-        self.ask_signin()?;
-        self.complete_signin()
+        self.keep_only(id)?;
+        // Another computer can have set a password in the meantime. Both may have removed what
+        // the other one did, so success is only what is still there now.
+        let now = self.ask_signin()?.map(|(_, id)| id);
+        if now != Some(id) || !self.lists(id) {
+            return Err(Error::Busy { wait: 1 });
+        }
+        Ok(())
+    }
+
+    /// The new password works, so every other one has to go. It is what the signed history
+    /// lists that counts, not what the server says.
+    fn keep_only(&mut self, id: Id) -> Result<()> {
+        for _ in 0..3 {
+            self.pull_all()?;
+            if !self.lists(id) {
+                return Err(Error::Busy { wait: 1 });
+            }
+            self.write(|w| {
+                let mut wishes = Wishes::load(w)?;
+                let others = self.account.signins().filter(|other| *other != id);
+                wishes.remove.extend(others.map(outer));
+                wishes.save(w)?;
+                let mut signins = SignIns::load(w)?;
+                signins.mine = Some(outer(id));
+                signins.draft = None;
+                signins.save(w)
+            })?;
+            self.sync()?;
+            if self.broken.is_some() {
+                return Err(Error::Paused);
+            }
+            if self.account.signins().all(|other| other == id) {
+                return Ok(());
+            }
+        }
+        Err(Error::Busy { wait: 5 })
     }
 
     fn prove(

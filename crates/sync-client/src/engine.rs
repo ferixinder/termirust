@@ -66,9 +66,8 @@ pub struct Status {
 /// The password that opens the account on a new computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedIn {
-    /// The user name. Only the server says so.
-    pub name: String,
-    /// It is listed like a computer, but it is none.
+    /// The user name, as the server said last.
+    pub name: Option<String>,
     pub device: Id,
 }
 
@@ -91,27 +90,33 @@ impl Status {
                     false => format!("{name} ({short})"),
                 })
             };
-            let signins = SignIns::load(w)?;
-            let current = signins.current.as_ref();
-            let user = |device: Uuid| current.filter(|now| now.1 == device).map(|now| &now.0);
+            let is_signin = |id| Ok::<_, Error>(account.is_signin(inner(id)?));
             let news = news(w)?.into_iter().map(|news| {
                 Ok(match news {
-                    News::Added(id) if let Some(user) = user(id) => News::SignIn(user.clone()),
+                    News::Added(id) if is_signin(id)? => News::SignInAdded(named(id)?),
+                    News::Removed(id) if is_signin(id)? => News::SignInRemoved(named(id)?),
                     News::Added(id) => News::Added(named(id)?),
                     News::Removed(id) => News::Removed(named(id)?),
-                    News::SignIn(id) => News::SignIn(named(id)?),
+                    News::SignInAdded(id) => News::SignInAdded(named(id)?),
+                    News::SignInRemoved(id) => News::SignInRemoved(named(id)?),
                 })
             });
             let news = news.collect::<Result<_>>()?;
             let devices = account.devices();
-            let signin = signins.current.map(|(name, id)| {
-                let device = inner(id)?;
-                Ok::<_, Error>(SignedIn { name, device })
+            let signins = SignIns::load(w)?;
+            let draft = signins.draft.map(|draft| draft.id());
+            // Usually there is one. Another one comes from another computer in between.
+            let mut listed = account.signins().filter(|id| Some(outer(*id)) != draft);
+            let signin = listed.next().map(|device| SignedIn {
+                name: signins
+                    .current
+                    .and_then(|(name, id)| (id == outer(device)).then_some(name)),
+                device,
             });
-            let signin = signin.transpose()?;
+            drop(listed);
             Ok(Some(Self {
-                signin: signin.filter(|now| devices.iter().any(|d| d.id == now.device)),
-                is_signin_unfinished: signins.draft.is_some(),
+                signin,
+                is_signin_unfinished: draft.is_some(),
                 is_removing: !Wishes::load(w)?.remove.is_empty(),
                 origin: account.endpoint.origin().to_owned(),
                 secrets: account.state.secrets(),
@@ -225,7 +230,6 @@ impl<T: Transport> Engine<T> {
     /// Takes over what others did and sends what changed here.
     pub fn sync(&mut self) -> Result<Report> {
         self.run(|run| {
-            run.resume_signin()?;
             run.sync()?;
             run.name_signin()?;
             Ok(run.report())
@@ -396,13 +400,13 @@ impl Run<'_> {
         Err(Error::Busy { wait: 1 })
     }
 
-    /// Who has to go. Only right after a pull: a new computer may not have a name before.
+    /// Who has to go. After a pull, because a stolen computer may just have set a password.
     fn unwanted(&self) -> Result<Vec<Id>> {
         self.write(|w| {
             let wishes = Wishes::load(w)?;
             let mut ids = wishes.remove;
             if wishes.with_signins {
-                ids.extend(signin::doubtful(w, &self.account)?);
+                ids.extend(signin::foreign(w, &self.account)?);
             }
             ids.into_iter().map(inner).collect()
         })

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use termirust_sync_protocol::records::{Row, State, Value};
 use termirust_sync_protocol::{
     Bundle, Chain, Context, Decoder, Encoder, Endpoint, EpochKey, Hash, Id, Keys, MAX_SNAPSHOT,
-    Pin, Roster, Secret, hash,
+    Pin, Roster, Secret, hash, signin_id,
 };
 use termirust_vault::Writer;
 use uuid::Uuid;
@@ -26,6 +26,8 @@ pub struct Device {
     pub name: String,
     pub fingerprint: String,
     pub is_this: bool,
+    /// It belongs to the password for new computers, and is no computer.
+    pub is_signin: bool,
 }
 
 impl Device {
@@ -38,6 +40,7 @@ impl Device {
             name: name(state, id),
             fingerprint: groups.collect::<Vec<_>>().join(" "),
             is_this: id == this,
+            is_signin: bundle.is_signin(),
         })
     }
 }
@@ -77,9 +80,10 @@ pub(crate) fn name(state: &State, id: Id) -> String {
 pub enum News<T = String> {
     Added(T),
     Removed(T),
-    /// A password was set, with this user name. Never stored: the server tells which device
-    /// that is.
-    SignIn(T),
+    /// The device of a password for new computers came or went. Never stored: the signed
+    /// history tells what they are.
+    SignInAdded(T),
+    SignInRemoved(T),
 }
 
 pub(crate) struct Account {
@@ -137,6 +141,20 @@ impl Account {
         devices
             .filter_map(|bundle| Device::new(bundle, self.device, &self.state))
             .collect()
+    }
+
+    /// The listed sign-in devices.
+    pub fn signins(&self) -> impl Iterator<Item = Id> {
+        let devices = self.chain.roster().map_or(&[][..], |r| &r.devices);
+        let signins = devices.iter().filter(|device| device.is_signin());
+        signins.filter_map(Bundle::id)
+    }
+
+    /// Whether this is or was a sign-in device.
+    pub fn is_signin(&self, id: Id) -> bool {
+        let retired = self.chain.roster().map(|roster| &roster.retired_keys);
+        let mut retired = retired.into_iter().flatten();
+        self.signins().any(|signin| signin == id) || retired.any(|key| signin_id(key) == id)
     }
 
     pub fn load(writer: &Writer<'_>) -> Result<Option<Self>> {
@@ -411,15 +429,8 @@ pub(crate) struct SignIns {
     pub current: Option<(String, Uuid)>,
     /// The sign-in device that this computer made.
     pub mine: Option<Uuid>,
-    pub draft: Option<SignInDraft>,
-}
-
-/// A password that is being set. Its device may be listed already.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct SignInDraft {
-    pub keys: StoredKeys,
-    /// The ones before, to be removed once the new password works.
-    pub replaces: BTreeSet<Uuid>,
+    /// The one of a password that is being set. It may be listed already.
+    pub draft: Option<StoredKeys>,
 }
 
 impl SignIns {

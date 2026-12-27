@@ -23,10 +23,8 @@ impl Synced {
 
     /// What the user sees as a computer.
     fn computers(&self) -> usize {
-        let status = self.status();
-        let signin = status.signin.map(|signin| signin.device);
-        let real = status.devices.iter().filter(|d| Some(d.id) != signin);
-        real.count()
+        let devices = self.status().devices;
+        devices.iter().filter(|device| !device.is_signin).count()
     }
 
     fn block(&self, path: &'static str) {
@@ -56,7 +54,7 @@ fn a_password_brings_everything_to_a_new_computer() {
     assert!(matches!(weak, Err(Error::WeakPassword)));
     a.set(FIRST).expect("set");
     let signin = a.status().signin.expect("set");
-    assert_eq!(signin.name, "ferit");
+    assert_eq!(signin.name.as_deref(), Some("ferit"));
     assert!(a.is_tidy(1));
 
     let mut b = add_device(&server, &mut a);
@@ -130,18 +128,34 @@ fn an_interrupted_change_of_the_password_can_go_on() {
 }
 
 #[test]
-fn a_stored_password_is_completed_without_typing_it_again() {
+fn an_unproven_password_does_not_replace_the_one_before() {
     let server = Server::start();
     let (mut a, _) = server.first_device(true);
     a.set(FIRST).expect("set");
-    // The server has the new one, but this computer never heard of it.
+    let old = a.status().signin.expect("set").device;
+    // The server has the new one, but nobody has seen it work.
     a.block("/v1/signin");
     assert!(matches!(a.set(SECOND), Err(Error::Offline(_))));
-    assert!(a.status().is_signin_unfinished);
     a.sync();
-    assert!(a.is_tidy(1));
+    let status = a.status();
+    assert!(status.is_signin_unfinished && !status.is_removing);
+    assert!(status.devices.iter().any(|device| device.id == old));
+    // Another computer goes on with another one, and the first must not bring its own back.
+    let mut b = add_device(&server, &mut a);
+    b.set("copper tunnel feather moon").expect("set");
+    a.set(SECOND).expect("typed again");
+    assert!(a.is_tidy(2));
+    b.sync();
+    assert_eq!(b.status().signin, a.status().signin);
     assert!(is_wrong(a.open(FIRST)));
     a.open(SECOND).map(|_| ()).expect("the new one works");
+    let news = b.status().news;
+    assert!(news.iter().any(|news| matches!(news, News::SignInAdded(_))));
+    assert!(
+        news.iter()
+            .any(|news| matches!(news, News::SignInRemoved(_)))
+    );
+    a.engine.remove(vec![b.account().device]).expect("removed");
     // One that was given up leaves nothing behind.
     a.block("/signin/start");
     a.set(FIRST).expect_err("blocked");
@@ -191,7 +205,7 @@ fn a_removed_computer_takes_its_password_along() {
     b.set(FIRST).expect("set");
     a.sync();
     let lost = b.account().device;
-    // Also when it does not say that there is a password, and after a failure.
+    // Also after a failure.
     a.block("/epochs");
     a.engine.remove(vec![lost]).expect_err("blocked");
     assert!(a.status().is_removing);
@@ -204,10 +218,16 @@ fn a_removed_computer_takes_its_password_along() {
     let mut c = add_device(&server, &mut a);
     let mut d = server.device();
     d.sign_in(SECOND).expect("signed in");
-    d.sync();
+    a.sync();
     a.engine.remove(vec![c.account().device]).expect("removed");
     assert!(matches!(c.engine.sync(), Err(Error::Left)));
+    d.sync();
     assert!(a.is_tidy(2));
+    // The signed list decides, whatever the server says about the password.
+    d.trouble.lock().expect("lock").missing = Some("/signin");
+    d.engine.turn_off_password().expect("turned off");
+    assert_eq!(d.status().devices.len(), 2);
+    assert!(is_wrong(server.device().sign_in(SECOND)));
 }
 
 #[test]
