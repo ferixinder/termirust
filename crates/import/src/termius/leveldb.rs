@@ -4,9 +4,11 @@
 //! files of a running application.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+pub(super) const BUDGET: usize = 1024 * 1024 * 1024;
 const LOG_BLOCK: usize = 32 * 1024;
 const TABLE_MAGIC: u64 = 0xdb47_7524_8b80_fb57;
 /// Far above any real profile; protects against reading something absurd.
@@ -71,9 +73,11 @@ pub(super) fn read(
     wanted: impl Fn(&[u8]) -> bool,
 ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     // The application may replace files while we read. Start over with the new list then.
+    let mut files = BUDGET;
+    let mut blocks = BUDGET;
     let mut attempts = 0;
     loop {
-        match read_once(dir, &wanted) {
+        match read_once(dir, &wanted, &mut files, &mut blocks) {
             Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound && attempts < 5 => {
                 attempts += 1;
             }
@@ -84,13 +88,40 @@ pub(super) fn read(
 
 type Entries = HashMap<Vec<u8>, (u64, Option<Vec<u8>>)>;
 
-fn read_once(dir: &Path, wanted: &impl Fn(&[u8]) -> bool) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
-    let current = fs::read_to_string(dir.join("CURRENT"))?;
+fn charge(left: &mut usize, size: usize) -> Result<()> {
+    *left = left.checked_sub(size).ok_or(Error::Damaged("size limit"))?;
+    Ok(())
+}
+
+fn read_file(path: PathBuf, left: &mut usize) -> Result<Vec<u8>> {
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(Error::Damaged("file type"));
+    }
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > *left as u64 {
+        return Err(Error::Damaged("file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(*left as u64 + 1).read_to_end(&mut bytes)?;
+    charge(left, bytes.len())?;
+    Ok(bytes)
+}
+
+fn read_once(
+    dir: &Path,
+    wanted: &impl Fn(&[u8]) -> bool,
+    files: &mut usize,
+    blocks: &mut usize,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    let mut read = |path| read_file(path, files);
+    let current = read(dir.join("CURRENT"))?;
+    let current = std::str::from_utf8(&current).map_err(|_| Error::Damaged("CURRENT"))?;
     let manifest = current.trim_end();
     if !manifest.starts_with("MANIFEST-") || manifest.contains(['/', '\\']) {
         return Err(Error::Damaged("CURRENT"));
     }
-    let version = Version::parse(&fs::read(dir.join(manifest))?)?;
+    let version = Version::parse(&read(dir.join(manifest))?)?;
 
     let mut entries = Entries::new();
     let mut add = |key: &[u8], sequence: u64, value: Option<&[u8]>| {
@@ -104,13 +135,13 @@ fn read_once(dir: &Path, wanted: &impl Fn(&[u8]) -> bool) -> Result<BTreeMap<Vec
     };
 
     for number in &version.tables {
-        let table = match fs::read(dir.join(format!("{number:06}.ldb"))) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::read(dir.join(format!("{number:06}.sst")))?
+        let table = match read(dir.join(format!("{number:06}.ldb"))) {
+            Err(Error::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                read(dir.join(format!("{number:06}.sst")))?
             }
             other => other?,
         };
-        read_table(&table, &mut add)?;
+        read_table(&table, blocks, &mut add)?;
     }
     for file in fs::read_dir(dir)? {
         let name = file?.file_name();
@@ -121,7 +152,7 @@ fn read_once(dir: &Path, wanted: &impl Fn(&[u8]) -> bool) -> Result<BTreeMap<Vec
         if let Some(number) = number
             && (number >= version.log || number == version.previous_log)
         {
-            for batch in log_records(&fs::read(dir.join(&name))?) {
+            for batch in log_records(&read(dir.join(&name))?) {
                 read_batch(&batch, &mut add).ok_or(Error::Damaged("log"))?;
             }
         }
@@ -240,7 +271,11 @@ fn read_batch(batch: &[u8], add: &mut impl FnMut(&[u8], u64, Option<&[u8]>)) -> 
     Some(())
 }
 
-fn read_table(table: &[u8], add: &mut impl FnMut(&[u8], u64, Option<&[u8]>)) -> Result<()> {
+fn read_table(
+    table: &[u8],
+    left: &mut usize,
+    add: &mut impl FnMut(&[u8], u64, Option<&[u8]>),
+) -> Result<()> {
     const BAD: Error = Error::Damaged("table");
     let footer = table.len().checked_sub(48).ok_or(BAD)?;
     let mut footer = Reader(&table[footer..]);
@@ -253,13 +288,13 @@ fn read_table(table: &[u8], add: &mut impl FnMut(&[u8], u64, Option<&[u8]>)) -> 
     let index = handle(&mut footer).ok_or(BAD)?;
 
     let mut blocks = Vec::new();
-    for_entries(&read_block(table, index)?, |_, value| {
+    for_entries(&read_block(table, index, left)?, left, |_, value| {
         blocks.push(handle(&mut Reader(value))?);
         Some(())
     })
     .ok_or(BAD)?;
     for block in blocks {
-        for_entries(&read_block(table, block)?, |key, value| {
+        for_entries(&read_block(table, block, left)?, left, |key, value| {
             let (key, trailer) = key.split_last_chunk::<8>()?;
             let trailer = u64::from_le_bytes(*trailer);
             let deleted = trailer & 0xff == 0;
@@ -271,7 +306,7 @@ fn read_table(table: &[u8], add: &mut impl FnMut(&[u8], u64, Option<&[u8]>)) -> 
     Ok(())
 }
 
-fn read_block(table: &[u8], (offset, size): (usize, usize)) -> Result<Vec<u8>> {
+fn read_block(table: &[u8], (offset, size): (usize, usize), left: &mut usize) -> Result<Vec<u8>> {
     const BAD: Error = Error::Damaged("block");
     let mut r = Reader(table.get(offset..).ok_or(BAD)?);
     let checked = r.0;
@@ -282,9 +317,14 @@ fn read_block(table: &[u8], (offset, size): (usize, usize)) -> Result<Vec<u8>> {
         return Err(BAD);
     }
     match compression {
-        0 => Ok(data.to_vec()),
+        0 => {
+            charge(left, data.len())?;
+            Ok(data.to_vec())
+        }
         1 => {
-            if snap::raw::decompress_len(data).map_err(|_| BAD)? > MAX_BLOCK {
+            let len = snap::raw::decompress_len(data).map_err(|_| BAD)?;
+            charge(left, len)?;
+            if len > MAX_BLOCK {
                 return Err(BAD);
             }
             snap::raw::Decoder::new()
@@ -296,7 +336,11 @@ fn read_block(table: &[u8], (offset, size): (usize, usize)) -> Result<Vec<u8>> {
 }
 
 /// Walks a block, whose keys are stored as differences to the previous key.
-fn for_entries(block: &[u8], mut each: impl FnMut(&[u8], &[u8]) -> Option<()>) -> Option<()> {
+fn for_entries(
+    block: &[u8],
+    left: &mut usize,
+    mut each: impl FnMut(&[u8], &[u8]) -> Option<()>,
+) -> Option<()> {
     let (rest, restarts) = block.split_last_chunk::<4>()?;
     let restarts = (u32::from_le_bytes(*restarts) as usize).checked_mul(4)?;
     let mut r = Reader(rest.get(..rest.len().checked_sub(restarts)?)?);
@@ -306,6 +350,8 @@ fn for_entries(block: &[u8], mut each: impl FnMut(&[u8], &[u8]) -> Option<()>) -
         if shared > key.len() {
             return None;
         }
+        // Prefix compression can repeat a large key for just a few bytes.
+        *left = left.checked_sub(shared)?;
         key.truncate(shared);
         key.extend_from_slice(r.take(unshared)?);
         each(&key, r.take(value)?)?;
@@ -519,6 +565,29 @@ mod tests {
         let expected: [(&[u8], &[u8]); 3] =
             [(b"alpha", b"new"), (b"alpine", b"kept"), (b"long", &long)];
         assert!(entries.iter().map(|(k, v)| (&k[..], &v[..])).eq(expected));
+    }
+
+    #[test]
+    fn file_and_block_budgets_are_cumulative() {
+        let dir = tempfile::tempdir().expect("dir");
+        let table = table(&[(b"a", 1, Some(&[7; 4096]))]);
+        database(dir.path(), &table, &[]);
+        let current = dir.path().join("CURRENT");
+        let mut left = 20;
+        read_file(current.clone(), &mut left).expect("first");
+        assert!(read_file(current, &mut left).is_err());
+        assert!(read_file(dir.path().to_owned(), &mut left).is_err());
+        assert!(read_once(dir.path(), &|_| true, &mut 20, &mut 8192).is_err());
+        assert!(read_once(dir.path(), &|_| true, &mut 8192, &mut 4096).is_err());
+        assert!(read_once(dir.path(), &|_| true, &mut 8192, &mut 8192).is_ok());
+    }
+
+    #[test]
+    fn shared_key_bytes_count_toward_the_block_budget() {
+        let key = [1; 100];
+        let table = table(&[(&key, 1, Some(b"a")), (&key, 2, Some(b"b"))]);
+        let mut remaining = 200;
+        assert!(read_table(&table, &mut remaining, &mut |_, _, _| {}).is_err());
     }
 
     #[test]

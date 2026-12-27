@@ -19,16 +19,22 @@ pub(super) enum Value {
 }
 
 /// Decodes one IndexedDB value. Returns `None` for unknown or damaged data.
-pub(super) fn decode(bytes: &[u8]) -> Option<Value> {
-    let mut r = Reader(bytes);
-    // Chromium wraps large values: 0xff 0x11 followed by how they are stored.
-    if let [0xff, 0x11, 2, compressed @ ..] = bytes {
-        if snap::raw::decompress_len(compressed).ok()? > 64 * 1024 * 1024 {
+pub(super) fn decode(bytes: &[u8], left: &mut Option<usize>) -> Option<Value> {
+    // Chromium wraps large values once.
+    let inner;
+    let bytes = if let [0xff, 0x11, 2, compressed @ ..] = bytes {
+        let size = snap::raw::decompress_len(compressed).ok()?;
+        if size > 64 * 1024 * 1024 {
             return None;
         }
-        let inner = snap::raw::Decoder::new().decompress_vec(compressed).ok()?;
-        return decode(&inner);
-    }
+        charge(left, size)?;
+        inner = snap::raw::Decoder::new().decompress_vec(compressed).ok()?;
+        &inner
+    } else {
+        charge(left, bytes.len())?;
+        bytes
+    };
+    let mut r = Reader(bytes);
     // Two headers can follow each other: Blink's, then V8's.
     while r.0.first() == Some(&0xff) {
         r.byte();
@@ -37,10 +43,17 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Value> {
             r.take(1 + 8 + 4)?;
         }
     }
-    value(&mut r, 0)
+    value(&mut r, 0, left)
 }
 
-fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
+fn charge(left: &mut Option<usize>, size: usize) -> Option<()> {
+    *left = (*left)?.checked_sub(size);
+    left.map(|_| ())
+}
+
+fn value(r: &mut Reader<'_>, depth: usize, left: &mut Option<usize>) -> Option<Value> {
+    // A one-byte tag can allocate a whole array element.
+    charge(left, size_of::<Value>())?;
     if depth > MAX_DEPTH {
         return None;
     }
@@ -68,7 +81,7 @@ fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
             r.take(bits >> 1)?;
             Value::Nothing
         }
-        b's' => value(r, depth + 1)?,
+        b's' => value(r, depth + 1, left)?,
         b'"' => {
             let len = r.length()?;
             Value::Text(r.take(len)?.iter().map(|b| char::from(*b)).collect())
@@ -93,7 +106,7 @@ fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
             Value::Nothing
         }
         b'o' => {
-            let object = properties(r, b'{', depth)?;
+            let object = properties(r, b'{', depth, left)?;
             r.varint()?;
             Value::Object(object)
         }
@@ -104,23 +117,23 @@ fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
                 return None;
             }
             let list = (0..len)
-                .map(|_| value(r, depth + 1))
+                .map(|_| value(r, depth + 1, left))
                 .collect::<Option<_>>()?;
-            properties(r, b'$', depth)?;
+            properties(r, b'$', depth, left)?;
             r.varint()?;
             r.varint()?;
             Value::List(list)
         }
         b'a' => {
             r.varint()?;
-            let object = properties(r, b'@', depth)?;
+            let object = properties(r, b'@', depth, left)?;
             r.varint()?;
             r.varint()?;
             Value::List(object.into_values().collect())
         }
         b';' => {
             while r.0.first()? != &b':' {
-                value(r, depth + 1)?;
+                value(r, depth + 1, left)?;
             }
             r.take(1)?;
             r.varint()?;
@@ -128,7 +141,7 @@ fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
         }
         b'\'' => {
             while r.0.first()? != &b',' {
-                value(r, depth + 1)?;
+                value(r, depth + 1, left)?;
             }
             r.take(1)?;
             r.varint()?;
@@ -150,15 +163,20 @@ fn value(r: &mut Reader<'_>, depth: usize) -> Option<Value> {
     })
 }
 
-fn properties(r: &mut Reader<'_>, end: u8, depth: usize) -> Option<HashMap<String, Value>> {
+fn properties(
+    r: &mut Reader<'_>,
+    end: u8,
+    depth: usize,
+    left: &mut Option<usize>,
+) -> Option<HashMap<String, Value>> {
     let mut object = HashMap::new();
     while r.0.first()? != &end {
-        let name = match value(r, depth + 1)? {
+        let name = match value(r, depth + 1, left)? {
             Value::Text(name) => name,
             Value::Number(index) => index.to_string(),
             _ => return None,
         };
-        object.insert(name, value(r, depth + 1)?);
+        object.insert(name, value(r, depth + 1, left)?);
     }
     r.take(1)?;
     Some(object)
@@ -224,6 +242,29 @@ pub(super) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_values_are_unwrapped_once_and_share_a_budget() {
+        let wrap = |bytes: &[u8]| {
+            let mut out = vec![0xff, 0x11, 2];
+            out.extend(
+                snap::raw::Encoder::new()
+                    .compress_vec(bytes)
+                    .expect("compress"),
+            );
+            out
+        };
+        let data = wrap(b"T");
+        assert_eq!(decode(&wrap(&data)), None);
+        let mut left = Some(size_of::<Value>() + 1);
+        assert_eq!(super::decode(&data, &mut left), Some(Value::Bool(true)));
+        assert_eq!(super::decode(&data, &mut left), None);
+        assert!(left.is_none());
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Value> {
+        super::decode(bytes, &mut Some(usize::MAX))
+    }
 
     #[test]
     fn values_round_trip() {
