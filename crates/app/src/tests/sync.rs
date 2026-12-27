@@ -144,7 +144,7 @@ fn set_up(window: &Window, service: &Service, cx: &mut TestAppContext) -> String
     window.input("not a code", cx);
     window.click("sync-submit", cx);
     assert!(window.shows("sync-error", cx));
-    window.press("ctrl-a", cx);
+    window.press("secondary-a", cx);
     window.input(&service.setup_code(), cx);
     window.click("sync-submit", cx);
     window.click("sync-copy", cx);
