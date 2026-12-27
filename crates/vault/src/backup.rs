@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{Kdf, Key, SecretBuffer};
 use crate::model::decode_id;
-use crate::{Error, Secret, Vault};
+use crate::{Error, KnownHost, Record, Secret, Vault};
 
 const MAGIC: &[u8] = b"termirust backup";
 const VERSION: u8 = 1;
@@ -134,9 +134,11 @@ impl Vault {
         let records = split(&records).ok_or(BackupError::NewerFormat)?;
 
         Ok(self.write(|w| {
+            let known = w.known_endpoints()?;
             let mut restored = Restored::default();
             for (kind, id, data) in &records {
-                if w.add_encoded(*kind, *id, data)? {
+                let trusted = *kind == KnownHost::KIND && known(&crate::crypto::decode(data)?);
+                if !trusted && w.add_encoded(*kind, *id, data)? {
                     restored.added += 1;
                 } else {
                     restored.existing += 1;
@@ -263,6 +265,33 @@ mod tests {
         let key = kdf.derive(&password()).expect("key");
         let sealed = key.seal(records, &header).expect("sealed");
         std::fs::write(path, [header, sealed].concat()).expect("written");
+    }
+
+    #[test]
+    fn backups_only_add_keys_for_new_endpoints() {
+        let from = Fixture::new();
+        let to = Fixture::new();
+        let path = from.dir.path().join("backup");
+        let source = from.unlocked();
+        let vault = to.unlocked();
+        let host = |address: &str, port, key: &str| KnownHost {
+            id: crate::KnownHostId::new(),
+            address: address.into(),
+            port,
+            key: key.into(),
+        };
+        vault.put(&host("WEB", 22, "pinned")).expect("pin");
+        let deleted = host("web", 23, "obsolete");
+        vault.put(&deleted).expect("old");
+        vault.delete::<KnownHost>(deleted.uuid()).expect("delete");
+        for (port, key) in [(22, "other"), (23, "a"), (23, "b")] {
+            source.put(&host("web", port, key)).expect("key");
+        }
+        write(&path, &source.collect(MAX_SIZE).expect("records"));
+        let restored = vault.import(&password(), &path).expect("import");
+        assert_eq!((restored.added, restored.existing), (2, 1));
+        let keys = vault.list::<KnownHost>().expect("keys");
+        assert!(keys.iter().all(|h| h.port == 23 || h.key == "pinned"));
     }
 
     #[test]

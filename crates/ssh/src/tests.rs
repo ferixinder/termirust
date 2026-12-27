@@ -873,6 +873,10 @@ fn openssh_patterns_hashes_and_revoked_markers() {
         format!("|1|AAECAwQFBgcICQoLDA0ODxAREhM=|/iIk3xXncyJA1RFYnllh7IWeZBo= {KEY}")
             .parse()
             .expect("OpenSSH hash");
+    let mixed: KnownHost = format!("\u{feff}@RevOked [cache.example]:2222 {KEY}")
+        .parse()
+        .expect("mixed case");
+    assert!(mixed.revoked);
     let revoked: KnownHost = format!("@revoked [cache.example]:2222 {KEY}")
         .parse()
         .expect("OpenSSH marker");
@@ -1365,20 +1369,37 @@ async fn agent_binding_only_allows_success_or_explicit_refusal() {
         .agent_session_binding()
         .expect("binding");
     for (response, expected) in [
-        (&[0, 0, 0, 1, 6][..], Ok(())),
-        (&[0, 0, 0, 1, 5], Ok(())),
+        (&[0, 0, 0, 1, 6][..], Ok(true)),
+        (&[0, 0, 0, 1, 5], Ok(false)),
+        (&[0, 0, 0, 1, 28], Ok(false)),
+        (&[0, 0, 0, 1, 0], Err(Error::AgentUnavailable)),
+        (&[0, 0, 0, 2, 6, 0], Err(Error::AgentUnavailable)),
         (&[255; 4], Err(Error::AgentUnavailable)),
         (&[0, 0, 0, 1], Err(Error::Timeout)),
     ] {
-        let (client, mut fake) = tokio::io::duplex(4096);
+        let (mut agent, mut fake) = tokio::io::duplex(4096);
         fake.write_all(response).await.expect("fake reply");
-        let mut agent = russh::keys::agent::client::AgentClient::connect(client).dynamic();
         let result = crate::runtime::deadline(
             Duration::from_millis(100),
             auth::bind_agent(&mut agent, binding, true),
         )
         .await;
         assert_eq!(result, expected);
+        let len = fake.read_u32().await.expect("length");
+        let mut request = vec![0; len as usize];
+        fake.read_exact(&mut request).await.expect("bind request");
+        let mut fields = request.strip_prefix(auth::SESSION_BIND).expect("extension");
+        for field in [
+            binding.host_key(),
+            &binding.session_id()[..],
+            binding.signature(),
+        ] {
+            fields = fields
+                .strip_prefix(&(field.len() as u32).to_be_bytes())
+                .expect("length");
+            fields = fields.strip_prefix(field).expect("field");
+        }
+        assert_eq!(fields, [1]);
     }
 }
 
@@ -1471,6 +1492,49 @@ async fn local_remote_and_dynamic_forwarding() {
                 .expect("stream closed")
                 .expect("EOF"),
             0
+        );
+    }
+}
+
+#[tokio::test]
+async fn forwarded_agent_filters_requests_and_bounds_both_directions() {
+    for bound in [true, false] {
+        let (mut remote, channel) = tokio::io::duplex(4096);
+        let (agent, mut fake) = tokio::io::duplex(4096);
+        let task = tokio::spawn(crate::connect::relay_agent(channel, agent, bound));
+        let bind = b"\x1b\0\0\0\x18session-bind@openssh.com\0";
+        for (message, allowed) in [
+            (&[17][..], false),
+            (&[11], true),
+            (&[13], true),
+            (b"\x1b\0\0\0\x19session-bind@openssh.comx", false),
+            (bind, bound),
+        ] {
+            remote
+                .write_u32(message.len() as u32)
+                .await
+                .expect("length");
+            remote.write_all(message).await.expect("request");
+            if allowed {
+                assert_eq!(fake.read_u32().await.expect("length"), message.len() as u32);
+                let mut received = vec![0; message.len()];
+                fake.read_exact(&mut received).await.expect("forwarded");
+                assert_eq!(received, message);
+                fake.write_all(&[0, 0, 0, 1, 6]).await.expect("reply");
+            }
+            let mut reply = [0; 5];
+            remote.read_exact(&mut reply).await.expect("result");
+            assert_eq!(reply, [0, 0, 0, 1, if allowed { 6 } else { 5 }]);
+        }
+        if bound {
+            remote.write_all(&[0, 0, 0, 1, 11]).await.expect("request");
+            fake.write_u32(262145).await.expect("oversized reply");
+        } else {
+            remote.write_u32(262145).await.expect("oversized request");
+        }
+        assert_eq!(
+            task.await.expect("relay").expect_err("oversized").kind(),
+            std::io::ErrorKind::InvalidData
         );
     }
 }

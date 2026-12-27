@@ -5,30 +5,32 @@ use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::agent::{AgentIdentity, AgentSessionBinding};
 use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use crate::connect::Handler;
 use crate::runtime::deadline;
 use crate::{Auth, Error, InteractivePrompt, MethodKind, Peer, Prompter, Question, Secret};
 
-pub(crate) type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+type Agent = Box<dyn AgentStream + Send + Unpin>;
+pub(crate) const SESSION_BIND: &[u8] = b"\x1b\0\0\0\x18session-bind@openssh.com";
 
 pub(crate) async fn open_agent() -> Result<Agent, Error> {
     #[cfg(unix)]
     {
         AgentClient::connect_env()
             .await
-            .map(AgentClient::dynamic)
+            .map(AgentClient::into_inner)
             .map_err(|_| Error::AgentUnavailable)
     }
     #[cfg(windows)]
     {
         if let Ok(agent) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-            return Ok(agent.dynamic());
+            return Ok(agent.into_inner());
         }
         AgentClient::connect_pageant()
             .await
-            .map(AgentClient::dynamic)
+            .map(AgentClient::into_inner)
             .map_err(|_| Error::AgentUnavailable)
     }
     #[cfg(not(any(unix, windows)))]
@@ -36,14 +38,37 @@ pub(crate) async fn open_agent() -> Result<Agent, Error> {
 }
 
 pub(crate) async fn bind_agent(
-    agent: &mut Agent,
+    agent: &mut (impl AgentStream + Unpin),
     binding: &AgentSessionBinding,
     forwarding: bool,
-) -> Result<(), Error> {
-    match agent.bind_session(binding, forwarding).await {
-        // Older agents reject the extension with a complete failure frame.
-        Ok(()) | Err(russh::keys::Error::AgentFailure) => Ok(()),
-        Err(_) => Err(Error::AgentUnavailable),
+) -> Result<bool, Error> {
+    // russh maps every non-success reply to AgentFailure. Only explicit refusals
+    // permit us to keep using an unbound connection.
+    let mut frame = vec![0; 4];
+    frame.extend_from_slice(SESSION_BIND);
+    for field in [
+        binding.host_key(),
+        binding.session_id(),
+        binding.signature(),
+    ] {
+        frame.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        frame.extend_from_slice(field);
+    }
+    frame.push(u8::from(forwarding));
+    let len = frame.len() - 4;
+    frame[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    agent
+        .write_all(&frame)
+        .await
+        .map_err(|_| Error::AgentUnavailable)?;
+    agent.flush().await.map_err(|_| Error::AgentUnavailable)?;
+    if agent.read_u32().await.ok() != Some(1) {
+        return Err(Error::AgentUnavailable);
+    }
+    match agent.read_u8().await {
+        Ok(6) => Ok(true),
+        Ok(5 | 28) => Ok(false),
+        _ => Err(Error::AgentUnavailable),
     }
 }
 
@@ -411,6 +436,7 @@ async fn agent_auth(
     if let Some(binding) = handle.agent_session_binding() {
         bind_agent(&mut agent, binding, false).await?;
     }
+    let mut agent = AgentClient::connect(agent);
     let identities = agent
         .request_identities()
         .await

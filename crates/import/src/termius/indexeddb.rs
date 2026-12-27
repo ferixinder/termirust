@@ -89,6 +89,7 @@ pub(super) fn read(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result<Tables, 
     }
 
     let mut tables = Tables::default();
+    let mut left = Some(leveldb::BUDGET);
     let mut stores: BTreeMap<u64, u64> = BTreeMap::new();
     for (key, value) in &entries {
         let mut r = Reader(key);
@@ -107,7 +108,12 @@ pub(super) fn read(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result<Tables, 
             _ => None,
         };
         let mut content = Reader(value);
-        let decoded = content.varint().and_then(|_| v8::decode(content.0));
+        let decoded = content
+            .varint()
+            .and_then(|_| v8::decode(content.0, &mut left));
+        if left.is_none() {
+            return Err(leveldb::Error::Damaged("value limit"));
+        }
         match decoded {
             Some(Value::Object(fields)) => tables
                 .rows

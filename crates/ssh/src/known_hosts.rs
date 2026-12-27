@@ -46,9 +46,9 @@ impl FromStr for KnownHost {
 
     /// Parses a plain or @revoked OpenSSH known_hosts record.
     fn from_str(line: &str) -> Result<Self, Self::Err> {
-        let mut fields = line.split_whitespace();
+        let mut fields = line.trim_start_matches('\u{feff}').split_whitespace();
         let first = fields.next().ok_or(Error::KeyUnreadable)?;
-        let revoked = first == "@revoked";
+        let revoked = first.eq_ignore_ascii_case("@revoked");
         let hosts = if revoked {
             fields.next().ok_or(Error::KeyUnreadable)?
         } else {

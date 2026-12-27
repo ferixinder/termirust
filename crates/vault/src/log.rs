@@ -88,11 +88,18 @@ impl SessionLog {
     }
 
     pub fn read(&self, dir: &Path) -> Result<LogContent> {
-        let mut file = File::open(self.path(dir))?;
-        // The end marker may follow a full log.
-        if file.metadata()?.len() > MAX_LOG + OVERHEAD as u64 {
+        let path = self.path(dir);
+        if !fs::symlink_metadata(&path)?.is_file() {
             return Err(Error::Damaged);
         }
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        // The end marker may follow a full log.
+        let limit = MAX_LOG + OVERHEAD as u64;
+        if !metadata.is_file() || metadata.len() > limit {
+            return Err(Error::Damaged);
+        }
+        let mut file = file.take(limit + 1);
         let key = self.key()?;
         let mut content = LogContent {
             output: Zeroizing::new(Vec::new()),
@@ -114,12 +121,18 @@ impl SessionLog {
             }
             if let Some(output) = key.open(&sealed, &context(self.id, chunk, false)) {
                 append(&mut content.output, &output);
-            } else if key.open(&sealed, &context(self.id, chunk, true)).is_some() {
+            } else if let Some(end) = key.open(&sealed, &context(self.id, chunk, true)) {
+                if !end.is_empty() || file.read(&mut [0])? != 0 {
+                    return Err(Error::Damaged);
+                }
                 content.complete = true;
                 break;
             } else {
                 return Err(Error::Damaged);
             }
+        }
+        if file.limit() == 0 {
+            return Err(Error::Damaged);
         }
         Ok(content)
     }
@@ -254,6 +267,31 @@ mod tests {
         let torn = read(&raw[..2 * chunk - 1]).expect("readable");
         assert_eq!((&torn.output[..], torn.complete), (&b"one"[..], false));
         assert!(matches!(read(&[0xff; 64]), Err(Error::Damaged)));
+    }
+
+    #[test]
+    fn logs_require_regular_files_and_a_final_empty_marker() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let log = log();
+        let path = log.path(dir.path());
+        let damaged = || assert!(matches!(log.read(dir.path()), Err(Error::Damaged)));
+        log.create(dir.path()).expect("file").finish().expect("end");
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("file")
+            .write_all(&[1])
+            .expect("extra byte");
+        damaged();
+        log.delete(dir.path()).expect("delete");
+        log.create(dir.path())
+            .expect("file")
+            .chunk(b"extra", true)
+            .expect("end");
+        damaged();
+        log.delete(dir.path()).expect("delete");
+        fs::create_dir(path).expect("directory");
+        damaged();
     }
 
     #[test]

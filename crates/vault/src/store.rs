@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +13,7 @@ use uuid::Uuid;
 use crate::crypto::{Kdf, Key, decode, encode, random};
 use crate::device::DeviceKeys;
 use crate::model::Record;
-use crate::{Error, Result, Secret};
+use crate::{Error, KnownHost, Result, Secret};
 
 const FORMAT: i64 = 1;
 /// The vault key wrapped by a key in the system keychain.
@@ -200,6 +201,10 @@ impl Vault {
         // Key and records have to come from the same state of the file.
         let tx = db.transaction()?;
         let Session { key, .. } = self.0.session(&tx)?;
+        self.list_in(&tx, &key)
+    }
+
+    fn list_in<T: Record>(&self, tx: &Transaction<'_>, key: &Key) -> Result<Vec<T>> {
         let mut query = tx.prepare_cached(
             "SELECT id, revision, updated_at, data FROM records
              WHERE kind = ?1 AND data IS NOT NULL ORDER BY id",
@@ -209,7 +214,7 @@ impl Vault {
         })?;
         rows.map(|row| {
             let (id, revision, updated_at, data): (Vec<u8>, i64, i64, Vec<u8>) = row?;
-            self.decrypt(&key, &id, revision, updated_at, &data)
+            self.decrypt(key, &id, revision, updated_at, &data)
         })
         .collect()
     }
@@ -305,6 +310,14 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    /// Snapshot before adding any keys, so a new endpoint can have several keys.
+    pub fn known_endpoints(&self) -> Result<impl Fn(&KnownHost) -> bool> {
+        let endpoint = |host: &KnownHost| (host.address.to_ascii_lowercase(), host.port);
+        let hosts = self.vault.list_in::<KnownHost>(self.tx, &self.key)?;
+        let known: HashSet<_> = hosts.iter().map(endpoint).collect();
+        Ok(move |host: &KnownHost| known.contains(&endpoint(host)))
+    }
+
     pub fn put<T: Record>(&self, record: &T) -> Result<()> {
         self.put_encoded(T::KIND, record.uuid(), &encode(record)?)
     }

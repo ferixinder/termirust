@@ -81,12 +81,21 @@ impl Import {
             Ok(added)
         }
         vault.write(|w| {
+            let mut known_hosts = 0;
+            if !self.known_hosts.is_empty() {
+                let known = w.known_endpoints()?;
+                for host in &self.known_hosts {
+                    if !known(host) && w.add(host)? {
+                        known_hosts += 1;
+                    }
+                }
+            }
             Ok(Added {
                 groups: add(w, &self.groups)?,
                 hosts: add(w, &self.hosts)?,
                 identities: add(w, &self.identities)?,
                 keys: add(w, &self.keys)?,
-                known_hosts: add(w, &self.known_hosts)?,
+                known_hosts,
                 proxies: add(w, &self.proxies)?,
                 forwards: add(w, &self.forwards)?,
                 snippets: add(w, &self.snippets)?,
