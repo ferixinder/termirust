@@ -6,8 +6,8 @@
 
 termirust is an open-source SSH client for Windows, macOS and Linux, written in Rust with
 [GPUI](https://gpui.rs). It keeps hosts, logins and keys in an encrypted vault on your own
-computer. There is no account, no cloud service and no telemetry. It asks GitHub once a day
-whether there is a new version; you can turn that off in the settings.
+computer. There is no account, no cloud service and no telemetry. It asks GitHub at start
+and once a day whether there is a new version; you can turn that off in the settings.
 
 It is for people who work on several servers every day and want an alternative to
 subscription SSH clients that stays entirely on their machine.

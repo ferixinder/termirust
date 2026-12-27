@@ -18,6 +18,8 @@ use crate::settings::{settings, update};
 const LATEST: &str = "https://api.github.com/repos/ferixinder/termirust/releases/latest";
 const RELEASES: &str = "https://github.com/ferixinder/termirust/releases/tag/v";
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// After a check that failed, for example because the network was not up yet.
+const RETRY: Duration = Duration::from_secs(60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ANSWER: u64 = 1024 * 1024;
 
@@ -119,7 +121,11 @@ pub fn init(fetch: Fetch, cx: &mut App) {
                 if checked.is_err() {
                     return;
                 }
-                cx.background_executor().timer(INTERVAL).await;
+                cx.background_executor().timer(RETRY).await;
+                let failed = this.read_with(cx, |this, _| this.status == Status::Failed);
+                if !failed.unwrap_or(false) {
+                    cx.background_executor().timer(INTERVAL - RETRY).await;
+                }
             }
         }),
     });

@@ -7,8 +7,8 @@
 termirust; Windows, macOS ve Linux için Rust ve [GPUI](https://gpui.rs) ile yazılmış açık
 kaynaklı bir SSH istemcisi. Sunucularını, giriş bilgilerini ve anahtarlarını kendi
 bilgisayarındaki şifreli bir kasada saklar. Hesap açman gerekmez; bulut hizmeti ve telemetri
-yoktur. Günde bir kez GitHub'a yeni sürüm olup olmadığını sorar; bunu ayarlardan
-kapatabilirsin.
+yoktur. Açılışta ve günde bir kez GitHub'a yeni sürüm olup olmadığını sorar; bunu
+ayarlardan kapatabilirsin.
 
 Her gün birden çok sunucuda çalışan ve abonelikli SSH istemcilerine, tamamen kendi
 bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
