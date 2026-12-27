@@ -300,11 +300,11 @@ impl Links {
     /// Deletes everything that the account has. What only this computer knows stays, but it
     /// cannot use the rest any more.
     pub fn wipe(&mut self, writer: &Writer<'_>, state: &State) -> Result<()> {
+        // Before the view links what only looks the same, such as a host key trusted here.
+        let linked: BTreeSet<Uuid> = self.ids.keys().copied().collect();
         let mut view = View::new(writer, self, state)?;
-        let known = view
-            .names
-            .iter()
-            .filter(|(id, _)| state.row(**id).is_some());
+        let known = view.names.iter();
+        let known = known.filter(|(id, local)| linked.contains(local) && state.row(**id).is_some());
         let known: Vec<_> = known.map(|(id, local)| (*id, *local)).collect();
         for (id, local) in &known {
             if let Some(record) = view.locals.remove(local) {

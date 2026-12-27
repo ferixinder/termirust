@@ -182,7 +182,7 @@ impl<T: Transport> Engine<T> {
         };
         run.remote.connect()?;
         let result = match work(&mut run) {
-            Err(Error::Removed) => Err(run.leave()?),
+            Err(Error::Removed) => Err(run.leave().unwrap_or_else(|err| err)),
             result => result,
         };
         self.token = run.remote.token.take();
@@ -312,7 +312,8 @@ impl Run<'_> {
 
     /// After the server did not let this device in. Its word is not enough to delete anything.
     fn leave(&mut self) -> Result<Error> {
-        if !was_removed(&mut self.remote, &self.keys, &self.account.chain)? {
+        let Account { chain, newest, .. } = &self.account;
+        if !was_removed(&mut self.remote, &self.keys, chain, *newest)? {
             return Ok(Error::Removed);
         }
         self.write(|w| {

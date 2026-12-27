@@ -81,9 +81,16 @@ pub(crate) struct Found {
 
 /// Whether another device removed this one. The server alone cannot make that up: every
 /// step up to the removal is signed by a device that was listed before it. A recovery does
-/// not count, because it can go on from less than what is here.
-pub(crate) fn was_removed(remote: &mut Remote<'_>, keys: &Keys, from: &Chain) -> Result<bool> {
+/// not count, because it can go on from less than what is here. The way has to lead through
+/// `seen`, as in [`Walk::new`]: a removal on another branch is none.
+pub(crate) fn was_removed(
+    remote: &mut Remote<'_>,
+    keys: &Keys,
+    from: &Chain,
+    seen: Pin,
+) -> Result<bool> {
     let mut chain = from.clone();
+    let mut is_past = chain.pin() == seen;
     let mut size = 0;
     loop {
         let page = match remote.removal(keys, chain.pin().head) {
@@ -108,10 +115,15 @@ pub(crate) fn was_removed(remote: &mut Remote<'_>, keys: &Keys, from: &Chain) ->
                     let action = chain.verify_manifest(bytes)?.action();
                     let roster = chain.roster().ok_or(Error::Rollback)?;
                     if !roster.devices.contains(&keys.bundle()) {
-                        return Ok(action == Action::Remove);
+                        return match action {
+                            Action::Remove if is_past => Ok(true),
+                            Action::Remove => Err(Error::Rollback),
+                            _ => Ok(false),
+                        };
                     }
                 }
             }
+            is_past |= chain.pin() == seen;
         }
     }
 }
