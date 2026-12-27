@@ -13,9 +13,8 @@ Her gün birden çok sunucuda çalışan ve abonelikli SSH istemcilerine, tamame
 bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 
 > [!WARNING]
-> **Proje henüz başlangıç aşamasında.** Yayımlanmış bir sürüm yok, termirust'ı kaynak koddan
-> kendin derlemen gerekiyor. Bazı şeyler değişebilir veya bozulabilir. Önemli anahtar ve
-> parolalarının bir kopyasını başka bir yerde de sakla.
+> **Proje henüz başlangıç aşamasında.** Bazı şeyler değişebilir veya bozulabilir.
+> Önemli anahtar ve parolalarının bir kopyasını başka bir yerde de sakla.
 
 ![İç içe gruplarla sunucu listesi ve yanında web-1 sunucusunun sayfası](docs/images/hosts.tr.png)
 
@@ -300,7 +299,9 @@ bilinen güvenlik açıkları, lisans ve kaynak yönünden denetler.
 
 ### Sürüm yayımlama
 
-Henüz sürüm yayımlanmadı. Yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
+Windows, macOS ve Linux için hazır programlar
+[sürümler sayfasında](https://github.com/ferixinder/termirust/releases). İmzalı olmadıkları için
+sistem ilk açılışta uyarabilir. Yeni bir sürüm yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
 `CHANGELOG.md` dosyasına o sürümün bölümünü ekle, birleştir ve `vX.Y.Z` etiketini gönder.
 Sürüm ancak tüm platformlarda derleme başarılı olursa yayımlanır.
 

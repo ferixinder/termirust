@@ -75,10 +75,14 @@ pub fn read() -> Result<Import, Error> {
         }
     }
     if let Ok(host_keys) = host_keys {
+        let mut remaining = MAX_HOST_KEY_FILE;
         for (name, value) in host_keys.values().map_err(std::io::Error::from)? {
             if source.host_keys.len() >= MAX_HOST_KEYS {
                 return Err(Error::TooLarge);
             }
+            remaining = remaining
+                .checked_sub(name.len() + value.len())
+                .ok_or(Error::TooLarge)?;
             match text(value) {
                 Some(value) => source.host_keys.push((decode(&name), value)),
                 None => source.unreadable += 1,

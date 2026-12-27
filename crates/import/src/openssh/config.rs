@@ -18,7 +18,8 @@ const MAX_PATTERNS: usize = 50_000;
 const MAX_GLOB: usize = 10_000;
 pub(super) const MAX_HOSTS: usize = 10_000;
 
-const KEYWORDS: [&str; 13] = [
+const KEYWORDS: [&str; 14] = [
+    "canonicalizehostname",
     "certificatefile",
     "dynamicforward",
     "forwardagent",
@@ -111,11 +112,22 @@ impl Config {
         true
     }
 
-    /// Check possible proxies before the first unconditional proxy.
+    /// Whether a proxy may apply that comes before the first certain one.
     pub fn uncertain_proxy(&self, name: &str, address: &str, first: Option<&Directive>) -> bool {
-        if self.match_blocks == 0 {
+        // OpenSSH may read everything again with another name, such as `web.example.org`, so
+        // any other block may apply as well.
+        let canonical = self
+            .directives
+            .iter()
+            .any(|d| d.keyword == "canonicalizehostname" && !d.args[0].eq_ignore_ascii_case("no"));
+        if self.match_blocks == 0 && !canonical {
             return false;
         }
+        let other_address = canonical
+            || self
+                .directives
+                .iter()
+                .any(|d| d.keyword == "hostname" && self.is_conditional(d.block));
         let lower = name.to_ascii_lowercase();
         let address = address.to_ascii_lowercase();
         let mut active: Vec<bool> = Vec::with_capacity(self.blocks.len());
@@ -124,17 +136,34 @@ impl Config {
             active.push(
                 parent
                     && if block.conditional {
-                        block.matches(&lower) || (block.check_address && block.matches(&address))
+                        block.matches(&lower)
+                            || (block.check_address && (other_address || block.matches(&address)))
                     } else {
                         block.matches(name)
+                            || (canonical && block.patterns.iter().any(|p| !p.starts_with('!')))
                     },
             );
         }
         self.directives
             .iter()
             .take(first.map_or(self.directives.len(), |d| d.index))
-            .find(|d| matches!(d.keyword, "proxyjump" | "proxycommand") && active[d.block])
-            .is_some_and(|d| !d.args[0].eq_ignore_ascii_case("none"))
+            // A `none` that may not apply settles nothing.
+            .any(|d| {
+                matches!(d.keyword, "proxyjump" | "proxycommand")
+                    && active[d.block]
+                    && !d.args[0].eq_ignore_ascii_case("none")
+            })
+    }
+
+    fn is_conditional(&self, block: usize) -> bool {
+        let mut next = Some(block);
+        while let Some(block) = next {
+            if self.blocks[block].conditional {
+                return true;
+            }
+            next = self.blocks[block].parent;
+        }
+        false
     }
 
     /// Everything that applies to a host, in the order of the files.
@@ -274,7 +303,10 @@ impl Reader<'_> {
             return self.host(parent, Some(vec!["*".into()]));
         }
         self.config.match_blocks += 1;
-        let mut block = parent;
+        let any = self.block(parent, vec!["*".into()]);
+        self.check_patterns(&["*".into()])?;
+        self.config.blocks[any].conditional = true;
+        let mut block = any;
         let mut words = args.iter();
         while let Some(word) = words.next() {
             let keyword = word.to_ascii_lowercase();
@@ -284,9 +316,14 @@ impl Reader<'_> {
             ) {
                 continue;
             }
-            let Some(value) = words.next() else { break };
-            if !matches!(keyword.trim_start_matches('!'), "host" | "originalhost") {
-                continue;
+            // Without understanding every word, such as `host=web`, the block may apply to all.
+            let value = words.next().filter(|value| !value.contains('='));
+            let Some(value) = value else { return Ok(any) };
+            match keyword.trim_start_matches('!') {
+                "host" | "originalhost" => {}
+                "command" | "exec" | "localnetwork" | "localuser" | "sessiontype" | "tagged"
+                | "user" | "version" => continue,
+                _ => return Ok(any),
             }
             let patterns: Vec<_> = value.split(',').map(str::to_ascii_lowercase).collect();
             self.check_patterns(&patterns)?;
@@ -301,15 +338,12 @@ impl Reader<'_> {
             self.config.blocks[block].conditional = true;
             self.config.blocks[block].check_address = keyword == "host";
         }
-        if block == parent {
-            block = self.block(parent, vec!["*".into()]);
-            self.config.blocks[block].conditional = true;
-        }
         Ok(block)
     }
 
     fn check_patterns(&mut self, patterns: &[String]) -> Result<(), Error> {
-        self.patterns += patterns.len();
+        // Blocks without any have to be checked for every host as well.
+        self.patterns += patterns.len().max(1);
         if self.patterns > MAX_PATTERNS || patterns.iter().any(|p| p.len() > MAX_NAME) {
             return Err(Error::TooLarge);
         }

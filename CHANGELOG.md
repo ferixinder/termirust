@@ -7,15 +7,24 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Encrypted workspace templates to save, reopen, rename and delete tab and split layouts, skipping deleted hosts with a notice.
-- Customizable keyboard shortcuts page with conflict warnings, refusal of unusable keys and single or full reset to defaults.
-- Echo-checked terminal suggestions and clearable encrypted command history.
-- Mosh sessions over direct SSH and UDP, with a warning during network outages.
-- Password-protected vault backups and restore without overwriting existing records.
+- Import from OpenSSH, PuTTY and CSV files.
+- Encrypted backups that can be restored without changing existing entries.
+- Mosh connections, with a notice when the network is gone.
+- Suggestions while typing, from an encrypted history that can be cleared or turned off.
+- Workspace templates that open saved tabs and splits again.
+- Custom keyboard shortcuts.
+
+## [0.1.0] - 2026-12-27
+
+The first version. It is young: keep a copy of important keys and passwords elsewhere. The
+programs are not signed, so Windows and macOS may warn when you start them.
+
+### Added
+
 - SSH with passwords, keys, agents, jump hosts and proxies; Telnet and serial ports.
 - Split view, broadcast, snippets, port forwards and encrypted session logs.
 - Two-pane file view for this computer and hosts.
-- Encrypted vault with an optional master password, and import from Termius, OpenSSH, PuTTY and CSV.
+- Encrypted vault with an optional master password, and import from Termius.
 - Local terminal tabs with true color, selection, scrollback and safe pasting.
 - Light, dark and system themes.
 - English and Turkish interface.

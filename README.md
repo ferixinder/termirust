@@ -12,9 +12,8 @@ It is for people who work on several servers every day and want an alternative t
 subscription SSH clients that stays entirely on their machine.
 
 > [!WARNING]
-> **Early development.** There are no releases yet, so you have to build termirust
-> yourself. Things may still change or break. Keep a copy of important keys and passwords
-> somewhere else.
+> **Early development.** Things may still change or break. Keep a copy of important keys and
+> passwords somewhere else.
 
 ![The hosts list with nested groups, next to the page of the host web-1](docs/images/hosts.png)
 
@@ -293,7 +292,9 @@ dependencies for known vulnerabilities, licenses and sources.
 
 ### Releases
 
-There has not been one yet. To make one, set the version in `Cargo.toml`, add its section to
+The [releases page](https://github.com/ferixinder/termirust/releases) has programs for Windows,
+macOS and Linux. They are not signed, so the system may warn when you start them. To make a
+release, set the version in `Cargo.toml`, add its section to
 `CHANGELOG.md`, merge, and push the tag `vX.Y.Z`. It is published only if all platforms build.
 
 ## Contributing
