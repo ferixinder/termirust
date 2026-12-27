@@ -37,6 +37,7 @@ struct Raw {
     tls: Option<String>,
     certificate: Option<PathBuf>,
     key: Option<PathBuf>,
+    private_network: Option<bool>,
     trusted_proxies: Option<Vec<IpAddr>>,
     client_ip_header: Option<String>,
 }
@@ -54,7 +55,7 @@ impl Settings {
         Self::parse(&text, var)
     }
 
-    fn parse(text: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
+    pub(crate) fn parse(text: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let mut raw: Raw = toml::from_str(text).context("the configuration is not valid")?;
         let path = |name| var(name).map(PathBuf::from);
         raw.data = path("DATA").or(raw.data);
@@ -64,6 +65,13 @@ impl Settings {
         raw.certificate = path("CERTIFICATE").or(raw.certificate);
         raw.key = path("KEY").or(raw.key);
         raw.client_ip_header = var("CLIENT_IP_HEADER").or(raw.client_ip_header);
+        if let Some(value) = var("PRIVATE_NETWORK") {
+            raw.private_network = Some(
+                value
+                    .parse()
+                    .context("private_network must be true or false")?,
+            );
+        }
         if let Some(accounts) = var("ACCOUNTS") {
             raw.accounts = Some(accounts.parse().context("accounts is not a number")?);
         }
@@ -94,6 +102,23 @@ impl Raw {
             mode == "proxy" || self.trusted_proxies.is_none() && self.client_ip_header.is_none(),
             "trusted_proxies and client_ip_header only belong to tls = \"proxy\""
         );
+        let listen: SocketAddr = self
+            .listen
+            .as_deref()
+            .unwrap_or("127.0.0.1:8443")
+            .parse()
+            .context("listen must be an IP address and port")?;
+        ensure!(
+            mode == "proxy" || self.private_network.is_none(),
+            "private_network requires proxy mode"
+        );
+        ensure!(
+            mode != "proxy"
+                || listen.ip().to_canonical().is_loopback()
+                || self.private_network == Some(true),
+            "proxy mode requires a loopback listener or private_network = true on an isolated container network"
+        );
+        ensure!(self.accounts != Some(0), "accounts must be positive");
         let tls = match mode {
             "self-signed" => Tls::SelfSigned,
             "files" => Tls::Files {
@@ -113,13 +138,10 @@ impl Raw {
             },
             _ => bail!("tls has to be \"self-signed\", \"files\" or \"proxy\""),
         };
-        let listen = self.listen.as_deref().unwrap_or("127.0.0.1:8443");
         Ok(Settings {
             data: self.data.context("data is not set")?,
             origin,
-            listen: listen
-                .parse()
-                .context("listen has to look like 0.0.0.0:8443")?,
+            listen,
             accounts: self.accounts.unwrap_or(8),
             tls,
         })
@@ -151,6 +173,7 @@ mod tests {
             ("ORIGIN", "https://[fd00::1]:8443"),
             ("LISTEN", "0.0.0.0:80"),
             ("TLS", "proxy"),
+            ("PRIVATE_NETWORK", "true"),
             ("TRUSTED_PROXIES", "127.0.0.1, ::1"),
             ("CLIENT_IP_HEADER", "X-Real-IP"),
         ];
@@ -161,6 +184,16 @@ mod tests {
             settings.tls,
             Tls::Proxy { peers, header } if peers.len() == 2 && header == "x-real-ip"
         ));
+    }
+
+    #[test]
+    fn plaintext_requires_explicit_consent_off_loopback() {
+        let proxy = "data = '/data'\norigin = 'https://a.example'\ntls = 'proxy'\ntrusted_proxies = ['127.0.0.1']\nclient_ip_header = 'x-real-ip'";
+        assert!(parse(proxy, &[]).is_ok());
+        let public = format!("{proxy}\nlisten = '0.0.0.0:8443'");
+        assert!(parse(&public, &[]).is_err());
+        assert!(parse(&public, &[("PRIVATE_NETWORK", "false")]).is_err());
+        assert!(parse(&format!("{public}\nprivate_network = true"), &[]).is_ok());
     }
 
     #[test]
