@@ -75,7 +75,8 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    - 0 create, sole initial device signs. 1 add exactly one, existing device signs.
    - 2 remove one or more, surviving device signs. 3 compact, unchanged list,
      any current device signs. 4 recover, R signs, replace all with one fresh device.
-   - 5 change secret preference, unchanged list, any current device signs.
+   - 5 change secret preference, unchanged list, any current device signs. It must flip
+     the flag. Every other action keeps it.
 2. Draw a fresh 32-byte epoch secret S for **every** proposal. For R then each listed
    device, [HPKE Base](https://www.rfc-editor.org/rfc/rfc9180) seal S separately
    (X25519/HKDF-SHA256 0x0020, HKDF-SHA256 0x0001, ChaCha20Poly1305 0x0003).
@@ -123,13 +124,16 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
   has chance 1 in 2^24.
   The trusted device signs action 1 at that pin. New device polls login, verifies
   history from the compared genesis through the exact pin and trusted bundle, then
-  requires that signer's immediate add of its exact bundle. Persist this anchor.
+  requires that signer's immediate add of its exact bundle. Persist this anchor only
+  after its envelope and snapshot open cleanly.
 - For total loss, reconstruct R, authenticate as zero D and verify genesis hash, R
   and all successors. Require any saved pin on that path. Without a
   recent pin, allow recovery after confirming **“The server could be showing an old
   vault. Recent edits or removals may be missing.”** Preview state, sign action 4,
   verify inclusion with the replacement device and wipe recovery material on exit.
-  A new computer cannot establish freshness beyond its independent anchor.
+  If the current snapshot or R's envelope is unusable and no local state exists, warn,
+  then sign action 4 with an empty snapshot and the same secrets flag. Data then comes
+  only from a backup or another computer. A new computer cannot establish freshness beyond its independent anchor.
 
 ### Records and local storage
 
@@ -220,6 +224,10 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
      rejected content. Keep it locally as evidence and show skipped edits as conflicts
      where they can be read. If the author removed this device first, only another
      listed device or the recovery code can act.
+   - If only this device's own envelope fails, others may have used the epoch. At
+     sequence 0 repair as above. Later, pause and ask for action 3 from a device that
+     opened the epoch, or use the recovery code. Overwrite the epoch's batches only when
+     removing their authors, after a warning that those edits will be lost.
    - An unknown field or version pauses first. If the newest app still cannot read it,
      offer the same repair after an explicit warning that newer data will be dropped.
 5. Push by exact pin compare-and-swap. On timeout resend identical bytes. Clear only
@@ -234,8 +242,9 @@ with a zero prior pin. Increment by one and require the exact previous pin at ea
    the latest snapshot. At a fully known cut require byte-identical rows. For action 5
    from 1 to 0 instead require exactly the null fields and one revision step on affected
    rows. For 0 to 1 only the flag changes. After rejected content the expected rows are
-   the last valid state. A signed snapshot that differs is rejected content of its
-   signer. Across pruned data clients trust the authorized checkpoint signer for contents.
+   the last valid state. If a valid snapshot differs, pause and show
+   the difference. The user either accepts it, with the lost edits kept as conflicts, or
+   removes its signer. This also resolves two honest devices that saw different content. Across pruned data clients trust the authorized checkpoint signer for contents.
    Review pending work normally.
 7. Offer independent pin export and comparison. For unequal heights verify ancestry.
    Conflicting accepted paths require manual comparison and import into a new vault.
@@ -303,6 +312,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   ID and blob digest. Store only public headers, opaque blobs, token hashes and
   temporary auth/pair state. Per account allow 32 MiB journal blobs, 128 MiB signed
   history, 16 MiB snapshot and reserve another 16 MiB plus one M for rotation.
+  Keep the last 64 KiB of signed history for actions 2 and 4, so a full history never
+  blocks removing a device or recovery.
   At history capacity migrate verified rows to a new account. Bound total accounts
   by CLI (default 8). Reserve WAL space and fail closed on disk errors.
 - Per rolling minute limit challenge and login separately to 20 each per IP and
