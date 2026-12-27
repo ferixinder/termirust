@@ -6,7 +6,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{MAX_VALUE, content, json};
-use crate::{Decoder, Error, Id, Result, wire::valid_origin};
+use crate::{Decoder, Error, Hash, Id, Result, hash, wire::valid_origin};
 
 /// Written like in the vault: lowercase with hyphens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -286,6 +286,11 @@ impl Value {
         each!(self, record => record.id.0)
     }
 
+    /// Equal for equal values, however they were written.
+    pub fn fingerprint(&self) -> Result<Hash> {
+        Ok(hash(&self.encode()?))
+    }
+
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         let bytes = each!(self, record => write(record)).map_err(|_| Error::Framing)?;
         // Lists can have more parts than others would read.
@@ -350,7 +355,7 @@ impl Value {
     }
 
     /// The records this one needs, with the kind each must have.
-    pub(super) fn references(&self) -> Vec<(Kind, Id)> {
+    pub fn references(&self) -> Vec<(Kind, Id)> {
         let mut found = Vec::new();
         let mut add = |kind, id: Option<Reference>| found.extend(id.map(|id| (kind, id.0)));
         let settings = |settings: &Settings, add: &mut dyn FnMut(Kind, Option<Reference>)| {

@@ -8770,6 +8770,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "termirust-sync-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "termirust-sync-protocol",
+ "termirust-vault",
+ "thiserror 2.0.24",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "termirust-sync-protocol"
 version = "0.1.0"
 dependencies = [

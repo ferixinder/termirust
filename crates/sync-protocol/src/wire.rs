@@ -127,6 +127,9 @@ impl<'a> Decoder<'a> {
 pub struct Id([u8; 16]);
 
 impl Id {
+    /// For where any id will do.
+    pub const MAX: Self = Self([0xff; 16]);
+
     pub fn new(bytes: [u8; 16]) -> Result<Self> {
         if bytes == [0; 16] {
             return Err(Error::Framing);
