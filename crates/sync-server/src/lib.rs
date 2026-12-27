@@ -264,8 +264,8 @@ impl Relay {
     }
 
     /// Writes a consistent copy while others keep using the database. Nobody is logged in
-    /// or halfway through anything there.
-    pub fn backup(&self, to: impl AsRef<Path>) -> Result<()> {
+    /// or halfway through anything there. Returns whether the copy has passwords.
+    pub fn backup(&self, to: impl AsRef<Path>) -> Result<bool> {
         let to = to.as_ref();
         let name = to.to_str().ok_or(Error::Invalid)?;
         self.db.execute("VACUUM INTO ?", [name])?;
@@ -275,7 +275,7 @@ impl Relay {
              DELETE FROM challenges; DELETE FROM sessions; DELETE FROM slots;
              DELETE FROM enrollments; COMMIT;",
         )?;
-        Ok(())
+        signin::exist(&copy)
     }
 
     pub fn disable(&mut self, account: Id) -> Result<()> {
