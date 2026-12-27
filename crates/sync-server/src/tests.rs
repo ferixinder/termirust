@@ -317,7 +317,7 @@ fn two_connections_race_one_head() -> Test {
 }
 
 #[test]
-fn every_challenge_commits_but_only_listed_challenges_are_stored() -> Test {
+fn unlisted_devices_cost_the_same_writes_but_store_nothing() -> Test {
     let (dir, mut db) = database();
     let c = Client::new(&mut db)?;
     let observer = Connection::open(dir.path().join("sync.db"))?;
@@ -329,11 +329,20 @@ fn every_challenge_commits_but_only_listed_challenges_are_stored() -> Test {
         (Id::generate()?, d),
     ] {
         let before = version()?;
-        db.challenge(account, &device, 1)?;
-        assert_ne!(version()?, before);
+        let challenge = db.challenge(account, &device, 1)?;
+        let after = version()?;
+        assert_ne!(after, before);
+        let stored = "SELECT count(*) FROM challenges";
+        let rows: u32 = observer.query_row(stored, [], |r| r.get(0))?;
+        assert_eq!(rows, u32::from((account, device) == (c.a, d)));
+
+        let login = [device.as_slice(), &challenge, &[7; 64]].concat();
+        assert_eq!(
+            db.session(account, &login, 1).err(),
+            Some(Error::Unauthorized)
+        );
+        assert_ne!(version()?, after);
     }
-    let rows: u32 = observer.query_row("SELECT count(*) FROM challenges", [], |r| r.get(0))?;
-    assert_eq!(rows, 1);
     assert_eq!(db.accounts()?.len(), 1);
     Ok(())
 }

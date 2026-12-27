@@ -39,6 +39,14 @@ pub(crate) fn authorize(db: &Connection, account: Id, bearer: &[u8], now: i64) -
     })
 }
 
+/// Takes as long as a real write, so that the time does not show which accounts exist.
+fn write_nothing(db: &Connection) -> Result<()> {
+    match db.execute("UPDATE config SET challenge_bit=1-challenge_bit", [])? {
+        1 => Ok(()),
+        _ => Err(Error::Unavailable),
+    }
+}
+
 impl Relay {
     pub fn create_enrollment(&mut self, now: i64) -> Result<SetupCode> {
         let tx = self.write()?;
@@ -71,7 +79,6 @@ impl Relay {
                 |r| r.get(0),
             )
             .optional()?;
-        // Force a durable commit on both paths without storing unlisted principals.
         if let Some(bytes) = pin {
             tx.execute(
                 "INSERT INTO challenges VALUES(?,?,?,?,?)",
@@ -83,8 +90,8 @@ impl Relay {
                     now.saturating_add(60)
                 ],
             )?;
-        } else if tx.execute("UPDATE config SET challenge_bit=1-challenge_bit", [])? != 1 {
-            return Err(Error::Unavailable);
+        } else {
+            write_nothing(&tx)?;
         }
         tx.commit()?;
         Ok(challenge)
@@ -122,22 +129,24 @@ impl Relay {
             vault: stored(Id::new(vault))?,
         };
         let manifest = stored(Pin::decode(&pin))?.manifest;
-        let valid: bool = tx
+        let valid: Option<bool> = tx
             .query_row(
                 "DELETE FROM challenges WHERE challenge=?
              RETURNING account=? AND device=? AND manifest=? AND expires>?",
                 params![login.challenge(), account.bytes(), device, manifest, now],
                 |r| r.get(0),
             )
-            .optional()?
-            .unwrap_or(false);
+            .optional()?;
+        if valid.is_none() {
+            write_nothing(&tx)?;
+        }
         let verified = login.verify(
             ctx,
             &cfg.endpoint,
             stored(Bundle::decode(&bundle))?,
             login.challenge(),
         );
-        if verified.is_err() || !listed || !valid || body.len() != padded.len() {
+        if verified.is_err() || !listed || valid != Some(true) || body.len() != padded.len() {
             tx.commit()?;
             return Err(Error::Unauthorized);
         }
