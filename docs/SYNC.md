@@ -316,8 +316,8 @@ guessing the password offline, one run of Argon2id per guess.
 in the app. On the first computer it follows the setup code.
 
 1. Sync. Require a free place in the roster and room for two epochs, or stop and keep what is
-   there. Save as pending under local encryption: the secrets of S, the entry's D_S from before
-   (zero when there is none), the name and the exact signed request. Then add S with action 1.
+   there. Save as pending under local encryption: the secrets of S and the entry's D_S from
+   before, when there is one. Then add S with action 1.
 2. Register with OPAQUE over the pinned, logged in connection. Upload the name, the D_S from
    before, the new D_S, the record and the locker in one request. In one transaction the relay
    requires the new D_S in the current roster, the entry to be the one from before and the name
@@ -328,10 +328,11 @@ in the app. On the first computer it follows the setup code.
    success and erase the pending state. Until then say that the old password may still work.
 
 The password itself is never saved. After a restart, an error or a lost answer look at the
-verified history and at the entry first. S not listed: send the same request if its pin is
-still the head, or else drop S and begin again. S listed, but not the entry: ask for the
-password again and go on at 2, or remove S. S is the entry: go on at 4. Another S is the entry:
-somebody else was faster, so remove only our own and say so. Never add an S again that has left.
+verified history and at the entry first. S is the entry: go on at 4, without asking. Otherwise
+say that it is unfinished, and ask for the password again or turn it off. The next try uses
+the same S, listed or not, so a lost request that arrives late adds nothing unknown. It takes a
+new S when this one is the entry by then, because that belongs to the password typed before, or
+when it has left. Never add an S again that has left.
 
 Changing the password always means a new S. That protects what is written after the change is
 complete. Whoever has the old password and an old copy of the relay's data can read
@@ -341,9 +342,13 @@ after turning it off. Turning it off is action 2 for S and nothing else.
 **Removing a computer.** The same dialog asks for a new password, chosen by default. First sign
 the action 2, then set the password as above. Once that is complete, the pin of the only locker
 comes after the removal, so the relay cannot hide it from a new computer. Whoever declines is
-told that a dishonest relay could. The signed history shows which device added S. When that one
-is removed, remove S in the same action 2: a stolen computer may have set a password of its
-own.
+told that a dishonest relay could. A stolen computer may have set a password of its own. So the
+same action 2 removes every S that the removing computer did not make itself: the entry, and
+all devices that never had a name record, because computers send theirs as soon as they are in.
+Decide that right after pulling, when the names of new computers have arrived.
+
+For the same reason never remove a device with a name because the relay calls it the S from
+before: it could name any computer.
 
 **Signing in.**
 
@@ -360,7 +365,7 @@ own.
 4. As S, log in and verify the history from the genesis hash through the pin of the locker. When
    this vault has a newer pin of the same account, require that too. Show the warning about an
    old vault from recovery, because the relay could hide what came after the pin. Save the
-   keys of the new computer and the exact request, then sign action 1 for it at the head. On
+   keys of the new computer, then sign action 1 for it at the head. On
    409 verify again and repeat with the same keys. After a lost answer look for them in the
    verified history first. If S was removed, stop.
 5. Log in as the new computer, verify its own add and open its envelope and the snapshot. Only

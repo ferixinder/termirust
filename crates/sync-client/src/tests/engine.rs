@@ -1,4 +1,6 @@
 //! Whole devices against the real relay over loopback.
+mod signin;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +11,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use termirust_sync_protocol::relay::{self, Upload};
+use termirust_sync_protocol::signin::Setup;
 use termirust_sync_protocol::{Action, Endpoint, Id, Pin, Proposal, records};
 use termirust_sync_server::{Relay, http};
 
@@ -48,6 +51,7 @@ impl Server {
         let clock = AtomicU64::new(1_000_000);
         let options = http::Options {
             clock: Arc::new(move || Duration::from_secs(clock.fetch_add(1, Ordering::Relaxed))),
+            signin: Some(Arc::new(Setup::generate().expect("setup"))),
             ..http::Options::default()
         };
         runtime.spawn(http::serve(listener, path.clone(), 8, options));
@@ -124,15 +128,28 @@ struct Wire {
     trouble: Arc<Mutex<Trouble>>,
 }
 
+/// `end` can begin with a space, for what a device writes.
+fn is_at(ask: &Ask<'_>, end: &str) -> bool {
+    match end.strip_prefix(' ') {
+        Some(end) => ask.post && ask.token.is_some() && ask.path.ends_with(end),
+        None => ask.path.ends_with(end),
+    }
+}
+
 impl Transport for Wire {
     fn connect(&mut self, to: &Endpoint) -> Result<()> {
         assert_eq!(*to, endpoint());
         Ok(())
     }
 
+    fn meet(&mut self, origin: &str) -> Result<()> {
+        assert_eq!(origin, endpoint().origin());
+        Ok(())
+    }
+
     fn send(&mut self, ask: Ask<'_>) -> Result<Answer> {
         let mut trouble = self.trouble.lock().expect("lock");
-        if trouble.block.is_some_and(|end| ask.path.ends_with(end)) {
+        if trouble.block.is_some_and(|end| is_at(&ask, end)) {
             trouble.block = None;
             return Err(Error::Offline("blocked".into()));
         }
@@ -195,7 +212,7 @@ impl Transport for Wire {
         stream.write_all(ask.body).expect("sent");
         let mut answer = Vec::new();
         stream.read_to_end(&mut answer).expect("answered");
-        if trouble.lose.is_some_and(|end| ask.path.ends_with(end)) {
+        if trouble.lose.is_some_and(|end| is_at(&ask, end)) {
             trouble.lose = None;
             return Err(Error::Offline("lost".into()));
         }

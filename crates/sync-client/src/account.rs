@@ -287,6 +287,9 @@ impl Outbox {
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Wishes {
     pub remove: BTreeSet<Uuid>,
+    /// Together with them, the sign-in devices that they may have made.
+    #[serde(default)]
+    pub with_signins: bool,
     pub without_secrets: bool,
 }
 
@@ -305,6 +308,7 @@ impl Wishes {
         let devices = account.chain.roster().map_or(&[][..], |r| &r.devices);
         let current: BTreeSet<Uuid> = devices.iter().filter_map(Bundle::id).map(outer).collect();
         wishes.remove.retain(|id| current.contains(id));
+        wishes.with_signins &= !wishes.remove.is_empty();
         wishes.without_secrets &= account.state.secrets();
         wishes.save(writer)
     }

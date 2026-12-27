@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{Change, Engine, Report, Run};
 use crate::account::{Account, SignInDraft, SignIns, StoredKeys, Wishes};
 use crate::join::NewDeviceKeys;
-use crate::merge::{inner, outer};
+use crate::merge::outer;
 use crate::remote::Transport;
 use crate::signin::{prove, strong};
 use crate::{Error, Result};
@@ -60,7 +60,7 @@ impl<T: Transport> Engine<T> {
         self.run(|run| {
             run.pull_all()?;
             let current = run.ask_signin()?;
-            let ids = run.write(|w| {
+            run.write(|w| {
                 let mut wishes = Wishes::load(w)?;
                 let signins = SignIns::load(w)?;
                 let nameless: BTreeSet<Uuid> = nameless(&run.account).collect();
@@ -77,11 +77,9 @@ impl<T: Transport> Engine<T> {
                     wishes.remove.extend(draft.replaces);
                 }
                 wishes.save(w)?;
-                SignIns::default().save(w)?;
-                let ids = wishes.remove.iter().map(|id| inner(*id));
-                ids.collect::<Result<Vec<_>>>()
+                SignIns::default().save(w)
             })?;
-            run.enforce(&Change::Remove(ids))
+            run.clean()
         })
     }
 }
@@ -126,7 +124,7 @@ impl Run<'_> {
             let mut wishes = Wishes::load(w)?;
             let old = draft.replaces.into_iter().filter(|old| *old != id);
             wishes.remove.extend(old);
-            Wishes::save(&wishes, w)?;
+            wishes.save(w)?;
             signins.mine = Some(id);
             signins.save(w)
         })

@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn only_passwords_that_are_hard_to_guess_are_good() {
-        let check = |password| check_password("ferit", "https://sync.example.org", password);
+        let check = |password: &str| check_password("ferit", "https://sync.example.org", password);
         for _ in 0..20 {
             let password = generate_password().expect("random");
             assert_eq!(password.split(' ').count(), 7);

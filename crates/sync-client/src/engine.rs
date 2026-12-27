@@ -246,19 +246,17 @@ impl<T: Transport> Engine<T> {
     /// Until it has happened, also after a failure, nothing else is sent. A password that
     /// one of them may have set goes with them.
     pub fn remove(&mut self, devices: Vec<Id>) -> Result<Report> {
-        let devices = self.vault.try_write(|w| {
+        self.vault.try_write(|w| {
             let account = Account::load(w)?.ok_or(Error::Off)?;
             if devices.contains(&account.device) {
                 return Err(termirust_sync_protocol::Error::Forbidden.into());
             }
             let mut wishes = Wishes::load(w)?;
             wishes.remove.extend(devices.iter().copied().map(outer));
-            wishes.remove.extend(signin::doubtful(w, &account)?);
-            wishes.save(w)?;
-            let ids = wishes.remove.iter().map(|id| inner(*id));
-            ids.collect::<Result<Vec<_>>>()
+            wishes.with_signins = true;
+            wishes.save(w)
         })?;
-        self.change(Change::Remove(devices))
+        self.run(|run| run.clean())
     }
 
     /// Whether passwords and private keys are synced too. Until they are off, also after a
@@ -392,14 +390,38 @@ impl Run<'_> {
         Err(Error::Busy { wait: 1 })
     }
 
+    /// Who has to go. Only right after a pull: a new computer may not have a name before.
+    fn unwanted(&self) -> Result<Vec<Id>> {
+        self.write(|w| {
+            let wishes = Wishes::load(w)?;
+            let mut ids = wishes.remove;
+            if wishes.with_signins {
+                ids.extend(signin::doubtful(w, &self.account)?);
+            }
+            ids.into_iter().map(inner).collect()
+        })
+    }
+
+    /// Removes who has to go before anything else is sent.
+    fn clean(&mut self) -> Result<Report> {
+        for _ in 0..3 {
+            self.pull_all()?;
+            let ids = self.unwanted()?;
+            if self.change(&Change::Remove(ids))? {
+                self.sync()?;
+                return Ok(self.report());
+            }
+        }
+        Err(Error::Busy { wait: 5 })
+    }
+
     /// Returns `false` when something else came first.
     fn fulfil_wishes(&mut self) -> Result<bool> {
         let wishes = self.write(Wishes::load)?;
         if wishes.remove.is_empty() && !wishes.without_secrets {
             return Ok(true);
         }
-        let ids = wishes.remove.iter().map(|id| inner(*id));
-        let ids = ids.collect::<Result<Vec<_>>>()?;
+        let ids = self.unwanted()?;
         let is_done = self.change(&Change::Remove(ids))?
             && (!wishes.without_secrets || self.change(&Change::Secrets(false))?);
         if is_done {

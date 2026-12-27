@@ -1,0 +1,242 @@
+//! A password in place of another computer.
+use super::*;
+use crate::{SignIn, check_password, generate_password};
+
+const FIRST: &str = "violet kettle ocean drum";
+const SECOND: &str = "marble pigeon harvest lamp";
+
+impl Synced {
+    fn set(&mut self, password: &str) -> Result<Report> {
+        self.engine.set_password("Ferit", password)
+    }
+
+    fn open(&mut self, password: &str) -> Result<SignIn> {
+        let vault = &self.vault.vault;
+        SignIn::open(vault, &mut self.wire, "sync.example", "ferit", password)
+    }
+
+    fn sign_in(&mut self, password: &str) -> Result<()> {
+        let opened = self.open(password)?;
+        assert!(!opened.is_elsewhere());
+        opened.finish(&self.vault.vault, &mut self.wire)
+    }
+
+    /// What the user sees as a computer.
+    fn computers(&self) -> usize {
+        let status = self.status();
+        let signin = status.signin.map(|signin| signin.device);
+        let real = status.devices.iter().filter(|d| Some(d.id) != signin);
+        real.count()
+    }
+
+    fn block(&self, path: &'static str) {
+        self.trouble.lock().expect("lock").block = Some(path);
+    }
+
+    /// Whether the relay lists nothing but these computers and one sign-in device.
+    fn is_tidy(&mut self, computers: usize) -> bool {
+        self.sync();
+        self.engine.ask_signin().expect("asked");
+        let status = self.status();
+        let is_done = !status.is_signin_unfinished && !status.is_removing;
+        is_done && status.devices.len() == computers + 1 && self.computers() == computers
+    }
+}
+
+fn is_wrong<T>(result: Result<T>) -> bool {
+    matches!(result, Err(Error::WrongPassword))
+}
+
+#[test]
+fn a_password_brings_everything_to_a_new_computer() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("from a"));
+    a.vault.put(&identity("secret"));
+    let weak = a.set("password1234");
+    assert!(matches!(weak, Err(Error::WeakPassword)));
+    a.set(FIRST).expect("set");
+    let signin = a.status().signin.expect("set");
+    assert_eq!(signin.name, "ferit");
+    assert!(a.is_tidy(1));
+
+    let mut b = server.device();
+    b.vault.put(&host("from b"));
+    assert!(is_wrong(b.sign_in(SECOND)));
+    b.sign_in(FIRST).expect("signed in");
+    assert_eq!(b.labels(), ["from a", "from b"]);
+    assert_eq!(password(&b.vault).as_deref(), Some("secret"));
+    b.sync();
+    a.sync();
+    assert_eq!(a.labels(), ["from a", "from b"]);
+    assert_eq!(a.computers(), 2);
+    let added = b.account().device;
+    let news = |news: &News| matches!(news, News::Added(name) if name.contains(&crate::remote::short_id(added)));
+    assert!(a.status().news.iter().any(news));
+
+    // The new one can change it too, and then only the new password is right.
+    b.set(SECOND).expect("changed");
+    let mut c = server.device();
+    assert!(is_wrong(c.sign_in(FIRST)));
+    c.sign_in(SECOND).expect("signed in");
+    c.sync();
+    assert!(b.is_tidy(3));
+
+    // Turned off, it opens nothing any more. The computers stay.
+    a.sync();
+    a.engine.turn_off_password().expect("turned off");
+    assert!(a.status().signin.is_none());
+    assert_eq!(a.status().devices.len(), 3);
+    let mut d = server.device();
+    assert!(is_wrong(d.sign_in(SECOND)));
+    b.sync();
+    c.sync();
+}
+
+#[test]
+fn an_interrupted_change_of_the_password_can_go_on() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.set(FIRST).expect("set");
+    // Every request of the change can get lost on the way there or back.
+    let steps = [
+        "/epochs",
+        "/signin/start",
+        "/signin",
+        " /signin",
+        "/v1/signin",
+        "/head",
+    ];
+    for (number, step) in steps.into_iter().enumerate() {
+        for is_lost in [false, true] {
+            let new = generate_password().expect("random");
+            match is_lost {
+                false => a.block(step),
+                true => a.lose(step),
+            }
+            let first = a.set(&new);
+            assert!(
+                matches!(first, Err(Error::Offline(_))),
+                "{number} {is_lost}"
+            );
+            a.set(&new).expect("repeated");
+            assert!(a.is_tidy(1), "{number} {is_lost}");
+            a.open(&new).map(|_| ()).expect("the new one works");
+            assert!(is_wrong(a.open(FIRST)));
+        }
+    }
+}
+
+#[test]
+fn a_stored_password_is_completed_without_typing_it_again() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.set(FIRST).expect("set");
+    // The server has the new one, but this computer never heard of it.
+    a.block("/v1/signin");
+    assert!(matches!(a.set(SECOND), Err(Error::Offline(_))));
+    assert!(a.status().is_signin_unfinished);
+    a.sync();
+    assert!(a.is_tidy(1));
+    assert!(is_wrong(a.open(FIRST)));
+    a.open(SECOND).map(|_| ()).expect("the new one works");
+    // One that was given up leaves nothing behind.
+    a.block("/signin/start");
+    a.set(FIRST).expect_err("blocked");
+    a.engine.turn_off_password().expect("turned off");
+    assert_eq!(a.status().devices.len(), 1);
+    assert!(!a.status().is_signin_unfinished);
+}
+
+#[test]
+fn a_new_computer_is_added_only_once() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    a.vault.put(&host("from a"));
+    a.set(FIRST).expect("set");
+    let mut b = server.device();
+    let opened = b.open(FIRST).expect("opened");
+    for is_lost in [false, true] {
+        match is_lost {
+            false => b.block("/epochs"),
+            true => b.lose("/epochs"),
+        }
+        let result = opened.finish(&b.vault.vault, &mut b.wire);
+        assert!(matches!(result, Err(Error::Offline(_))));
+        assert!(Status::read(&b.vault.vault).expect("read").is_none());
+    }
+    // As after a restart, with everything typed again.
+    b.sign_in(FIRST).expect("signed in");
+    assert_eq!(b.labels(), ["from a"]);
+    b.sync();
+    a.sync();
+    assert!(a.is_tidy(2));
+
+    // Whoever was removed can come back, but not as the same device.
+    let old = b.account().device;
+    a.engine.remove(vec![old]).expect("removed");
+    assert!(a.is_tidy(1));
+    assert!(matches!(b.engine.sync(), Err(Error::Left)));
+    b.sign_in(FIRST).expect("signed in");
+    assert_ne!(b.account().device, old);
+}
+
+#[test]
+fn a_removed_computer_takes_its_password_along() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let mut b = add_device(&server, &mut a);
+    b.set(FIRST).expect("set");
+    a.sync();
+    let lost = b.account().device;
+    // Also when it does not say that there is a password, and after a failure.
+    a.block("/epochs");
+    a.engine.remove(vec![lost]).expect_err("blocked");
+    assert!(a.status().is_removing);
+    a.sync();
+    assert_eq!(a.status().devices.len(), 1);
+    assert!(is_wrong(server.device().sign_in(FIRST)));
+
+    // Its own stays, and so does a computer that has not said its name yet.
+    a.set(SECOND).expect("set");
+    let mut c = add_device(&server, &mut a);
+    let mut d = server.device();
+    d.sign_in(SECOND).expect("signed in");
+    d.sync();
+    a.engine.remove(vec![c.account().device]).expect("removed");
+    assert!(matches!(c.engine.sync(), Err(Error::Left)));
+    assert!(a.is_tidy(2));
+}
+
+#[test]
+fn a_user_name_belongs_to_one_account() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let (mut other, _) = server.first_device(true);
+    a.set(FIRST).expect("set");
+    assert!(matches!(other.set(SECOND), Err(Error::NameTaken)));
+    let origin = endpoint().origin().to_owned();
+    check_password("other", &origin, SECOND).expect("strong");
+    other.engine.set_password("other", SECOND).expect("set");
+    assert!(other.is_tidy(1));
+    assert!(a.is_tidy(1));
+}
+
+#[test]
+fn the_server_cannot_hide_what_the_locker_or_the_vault_knows() {
+    let server = Server::start();
+    let (mut a, _) = server.first_device(true);
+    let before = a.account().newest;
+    a.set(FIRST).expect("set");
+    let mut b = server.device();
+    b.trouble.lock().expect("lock").head = Some(before);
+    assert!(matches!(b.sign_in(FIRST), Err(Error::Rollback)));
+    b.trouble.lock().expect("lock").head = None;
+    b.sign_in(FIRST).expect("signed in");
+    // This vault has seen more than the locker by now.
+    let old = b.account().newest;
+    b.vault.put(&host("new"));
+    b.sync();
+    b.trouble.lock().expect("lock").head = Some(old);
+    assert!(matches!(b.sign_in(FIRST), Err(Error::Rollback)));
+}
