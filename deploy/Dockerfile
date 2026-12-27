@@ -24,9 +24,14 @@ RUN set -eu; \
     cp "target/$target/release/termirust-sync" /termirust-sync; \
     mkdir -m 700 /data
 
+# Only the program, to run without Docker.
+FROM scratch AS program
+COPY --from=build /termirust-sync /
+
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=build /termirust-sync /termirust-sync
-COPY --from=build /src/LICENSE /src/THIRD-PARTY-NOTICES.md /
+# The list of licenses is only there in releases.
+COPY --from=build /src/LICENSE /src/THIRD-PARTY-*.md /
 COPY --from=build --chown=65532:65532 /data /data
 VOLUME /data
 ENV TERMIRUST_SYNC_DATA=/data TERMIRUST_SYNC_LISTEN=0.0.0.0:8443

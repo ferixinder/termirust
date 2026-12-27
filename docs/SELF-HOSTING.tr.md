@@ -39,19 +39,39 @@ docker compose up -d
 docker compose exec sync /termirust-sync enroll
 ```
 
+0.1.0'dan sonraki sürümlerde hazır bir imaj da var: `ghcr.io/ferixinder/termirust-sync`. Kendin
+derlemek yerine bunu kullanmak için
+`docker pull ghcr.io/ferixinder/termirust-sync && docker tag ghcr.io/ferixinder/termirust-sync termirust-sync`
+çalıştır ve `docker compose up -d --no-build` ile başlat.
+
 Windows ve macOS'taki Docker Desktop, rootless Docker ve IPv6 çoğu zaman istemci adreslerini
 gizler. Bu durumda tüm istemciler aynı sınırları paylaşır ve bir yabancı bu sınırları
 doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan çalıştır.
 
 ## Docker olmadan
 
-Programı `cargo build --release --package termirust-sync-server` ile derle. Derlenen program
-`target/release/termirust-sync` konumundadır. systemd kullanan bir Linux'ta:
+0.1.0'dan sonraki sürümlerde Windows, macOS ve Linux için, ayar dosyasını da içeren bir
+`termirust-sync` paketi bulunur. Programı kendin derlemek için
+`cargo build --release --package termirust-sync-server` çalıştır. Program `target/release`
+klasöründe, diğer dosyalar `deploy` klasöründedir.
+
+systemd kullanan bir Linux'ta tek komut en yeni sürümü kurar, başlatır ve bir kurulum kodu
+verir. Makinenin kendi adresini kullanır. Güncellemek için yeniden çalıştır; ayarlar ve veriler
+kalır, önce verinin bir kopyası alınır:
 
 ```sh
-sudo install target/release/termirust-sync /usr/local/bin/
-sudo install -m 644 deploy/termirust-sync.toml /etc/
-sudo install -m 644 deploy/termirust-sync.service /etc/systemd/system/
+curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh
+```
+
+Alan adı veya VPN adresi gibi başka bir adres için onu sona ekle:
+`... | sudo sh -s -- https://sync.example.org:8443`.
+
+Aynısını elle yapmak için, açılmış paketin klasöründe:
+
+```sh
+sudo install termirust-sync /usr/local/bin/
+sudo install -m 644 termirust-sync.toml /etc/
+sudo install -m 644 termirust-sync.service /etc/systemd/system/
 sudo useradd --system --shell /usr/sbin/nologin termirust-sync
 sudoedit /etc/termirust-sync.toml   # en azından origin
 sudo systemctl enable --now termirust-sync

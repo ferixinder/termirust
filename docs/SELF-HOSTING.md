@@ -39,19 +39,39 @@ docker compose up -d
 docker compose exec sync /termirust-sync enroll
 ```
 
+Releases after 0.1.0 also have a finished image, `ghcr.io/ferixinder/termirust-sync`. To use it
+instead of building one, run
+`docker pull ghcr.io/ferixinder/termirust-sync && docker tag ghcr.io/ferixinder/termirust-sync termirust-sync`
+and start with `docker compose up -d --no-build`.
+
 Docker Desktop on Windows and macOS, rootless Docker and IPv6 often hide the addresses of the
 clients. They then share one set of limits, and a stranger can use it up. On such a machine,
 stay inside a VPN or run the program without Docker.
 
 ## Without Docker
 
-Build the program with `cargo build --release --package termirust-sync-server`. It is then at
-`target/release/termirust-sync`. On Linux with systemd:
+Releases after 0.1.0 have a `termirust-sync` package for Windows, macOS and Linux, with a
+settings file in it. To build the program yourself, run
+`cargo build --release --package termirust-sync-server`. It is then in `target/release`, and the
+other files are in `deploy`.
+
+On Linux with systemd, one command installs the newest version, starts it and prints a setup
+code. It takes the address of the machine. Run it again to update; settings and data stay, and a
+copy of the data is made first:
 
 ```sh
-sudo install target/release/termirust-sync /usr/local/bin/
-sudo install -m 644 deploy/termirust-sync.toml /etc/
-sudo install -m 644 deploy/termirust-sync.service /etc/systemd/system/
+curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh
+```
+
+For another address, such as a name or the one in a VPN, put it at the end:
+`... | sudo sh -s -- https://sync.example.org:8443`.
+
+The same by hand, in the folder of the unpacked package:
+
+```sh
+sudo install termirust-sync /usr/local/bin/
+sudo install -m 644 termirust-sync.toml /etc/
+sudo install -m 644 termirust-sync.service /etc/systemd/system/
 sudo useradd --system --shell /usr/sbin/nologin termirust-sync
 sudoedit /etc/termirust-sync.toml   # at least the origin
 sudo systemctl enable --now termirust-sync

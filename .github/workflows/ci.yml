@@ -59,6 +59,57 @@ jobs:
           if curl -sk --tls-max 1.2 https://127.0.0.1:8443/v1/none; then exit 1; fi
           docker compose stop
           docker compose logs --no-log-prefix sync | tail -n 1 | grep -x Stopped
+      # From a release that looks like a real one, on a real systemd.
+      - name: Install without Docker
+        run: |
+          shellcheck --severity=warning install.sh
+          name=termirust-sync-v9.9.9-x86_64-unknown-linux-gnu
+          files="$RUNNER_TEMP/releases/download/v9.9.9"
+          mkdir -p "$files/$name"
+          docker compose cp sync:/termirust-sync "$files/$name/"
+          cp termirust-sync.toml termirust-sync.service "$files/$name/"
+          tar -C "$files" -czf "$files/$name.tar.gz" "$name"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory "$RUNNER_TEMP/releases" &
+          web=$!
+          install() {
+            curl -s --retry 5 --retry-all-errors -o /dev/null http://127.0.0.1:8000/
+            sudo TERMIRUST_SYNC_RELEASES=http://127.0.0.1:8000 TERMIRUST_SYNC_VERSION=v9.9.9 sh -s -- "$@" < install.sh
+          }
+          sync() { sudo -u termirust-sync termirust-sync --config /etc/termirust-sync.toml "$@"; }
+          if install https://127.0.0.1:443; then exit 1; fi
+          if install "$(printf 'https://127.0.0.1:9443\nx')"; then exit 1; fi
+          test ! -e /etc/termirust-sync.toml
+          # Something else at the port must not look like success.
+          python3 -m http.server 9443 --bind 127.0.0.1 &
+          other=$!
+          if install https://127.0.0.1:9443; then exit 1; fi
+          kill "$other"
+          install https://127.0.0.1:9443
+          test "$(curl -sk --tlsv1.3 -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/v1/none)" = 404
+          # An update keeps everything and leaves a copy.
+          sync endpoint > installed
+          install
+          sync endpoint | diff installed -
+          sudo test -f /var/lib/termirust-sync/backup/tls-key.der
+          # A version that does not start is taken back.
+          cp "$files/$name.tar.gz" "$RUNNER_TEMP/good.tar.gz"
+          printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$files/$name/termirust-sync"
+          tar -C "$files" -czf "$files/$name.tar.gz" "$name"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
+          if install 2> error; then exit 1; fi
+          grep "the old version is running" error
+          sync endpoint | diff installed -
+          sync health
+          # A damaged download changes nothing.
+          mv "$RUNNER_TEMP/good.tar.gz" "$files/$name.tar.gz"
+          (cd "$files" && sha256sum -- *.tar.gz > SHA256SUMS)
+          echo x >> "$files/$name.tar.gz"
+          if install 2> error; then exit 1; fi
+          grep "download is damaged" error
+          sync health
+          sudo systemctl disable --now termirust-sync
+          kill "$web"
       # The same commands as in docs/SELF-HOSTING.md.
       - name: Back up and restore
         run: |
@@ -76,10 +127,13 @@ jobs:
       - name: Move to a domain
         run: |
           docker compose down
-          printf 'COMPOSE_FILE=compose.domain.yaml\nDOMAIN=localhost\n' > .env
+          # The runner has a program of its own at port 443 of 127.0.0.2, so not all addresses.
+          printf 'services:\n  caddy:\n    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]\n' > compose.ci.yaml
+          printf 'COMPOSE_FILE=compose.domain.yaml:compose.ci.yaml\nDOMAIN=localhost\n' > .env
           docker compose run --rm sync endpoint --apply > after
           if diff before after; then exit 1; fi
-          docker compose up -d --wait
+          # Shows who has the port when it is taken.
+          docker compose up -d --wait || { sudo ss -tanp '( sport = :80 or sport = :443 )'; exit 1; }
           ask() { curl -sk --retry 10 --retry-all-errors -w '%{http_code}' "$@" https://localhost/v1/none; }
           test "$(ask --tlsv1.3 -o /dev/null)" = 404
           if curl -sk --tls-max 1.2 https://localhost/v1/none; then exit 1; fi
