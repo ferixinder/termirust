@@ -153,6 +153,8 @@ pub struct Updates {
     /// The status the user got a notice about.
     told: Status,
     source: Source,
+    /// Of the program when it was started.
+    stamp: install::Stamp,
     work: Option<Task<()>>,
     _daily: Task<()>,
 }
@@ -166,10 +168,12 @@ pub fn init(source: Source, cx: &mut App) {
         cx.background_spawn(async move { install::clean(&program) })
             .detach();
     }
+    let stamp = source.program.as_deref().and_then(install::stamp);
     let updates = cx.new(|cx| Updates {
         status: Status::Unknown,
         told: Status::Unknown,
         source,
+        stamp,
         work: None,
         _daily: cx.spawn(async move |this, cx| {
             loop {
@@ -267,12 +271,13 @@ impl Updates {
         self.status = Status::Installing(version);
         cx.notify();
         let (fetch, key) = (self.source.fetch.clone(), self.source.key.clone());
+        let stamp = self.stamp;
         let done = on_thread(move || {
             let address = format!("{DOWNLOADS}{version}/{name}");
             let signature = fetch(&format!("{address}.minisig"), MAX_ANSWER)?;
             let package = fetch(&address, MAX_PACKAGE)?;
             let new = install::open(&package, std::str::from_utf8(&signature)?, &name, &key)?;
-            install::replace(&program, &new)
+            install::replace(&program, stamp, &new)
         });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = done.await;
@@ -318,16 +323,17 @@ fn on_thread<T: Send + 'static>(
 /// Tells about each new version once, and how its installation went. The settings show it too.
 pub fn announce(window: &mut Window, cx: &mut App) {
     let status = updates(cx).read(cx).status;
-    let told = updates(cx).update(cx, |this, _| std::mem::replace(&mut this.told, status));
-    if status == told {
-        return;
-    }
     let (version, text) = match status {
         Status::Available(version) => (version, Msg::UpdateAvailable),
         Status::Installed(version) => (version, Msg::UpdateReady),
         Status::InstallFailed(version) => (version, Msg::UpdateInstallFailed),
         _ => return,
     };
+    // Looking again for a new version, without success, comes back to the same status.
+    let told = updates(cx).update(cx, |this, _| std::mem::replace(&mut this.told, status));
+    if status == told {
+        return;
+    }
     let text = i18n(cx).text_with(text, "version", version.to_string());
     match status {
         Status::Installed(_) => return push(Notification::success(text), window, cx),
@@ -350,8 +356,14 @@ fn push(note: Notification, window: &mut Window, cx: &mut App) {
     let Some(next) = updates(cx).read(cx).next() else {
         return;
     };
+    // The notice before this one can still be on its way out.
+    let id = match next {
+        Msg::UpdateInstall => "notice-install",
+        Msg::UpdateRestart => "notice-restart",
+        _ => "notice-open",
+    };
     let note = note.action(move |_, _, cx| {
-        Button::new("update-notice")
+        Button::new(id)
             .primary()
             .label(t(next, cx))
             .on_click(cx.listener(move |note, _, window, cx| {

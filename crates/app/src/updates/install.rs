@@ -2,6 +2,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::Context as _;
 use flate2::read::GzDecoder;
@@ -68,21 +69,35 @@ pub fn open(package: &[u8], signature: &str, name: &str, key: &str) -> anyhow::R
     Ok(program)
 }
 
+/// Changes when the program is replaced.
+pub type Stamp = Option<(u64, SystemTime)>;
+
+pub fn stamp(program: &Path) -> Stamp {
+    let file = std::fs::metadata(program).ok()?;
+    Some((file.len(), file.modified().ok()?))
+}
+
 fn beside(program: &Path, end: &str) -> PathBuf {
     let mut path = program.as_os_str().to_owned();
     path.push(format!(".{}{end}", Uuid::now_v7().simple()));
     path.into()
 }
 
-/// Replaces the program at `path`. If anything fails, the old one is still there.
-pub fn replace(path: &Path, program: &[u8]) -> anyhow::Result<()> {
+/// Replaces the program at `path`. If anything fails, the old one is still there. Does nothing
+/// when it is not the one with the stamp `before` any more: another window has updated it, maybe
+/// to an even newer version.
+pub fn replace(path: &Path, before: Stamp, program: &[u8]) -> anyhow::Result<()> {
     let new = beside(path, ".new");
     let replaced = write(&new, path, program)
         .context("could not store the update")
-        .and_then(|()| swap(&new, path).context("could not replace the program"));
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
+        .and_then(|()| {
+            if stamp(path) != before {
+                return Ok(());
+            }
+            swap(&new, path).context("could not replace the program")
+        });
+    // Gone already if it is in place now.
+    let _ = std::fs::remove_file(&new);
     replaced
 }
 
@@ -109,11 +124,18 @@ fn swap(new: &Path, path: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn swap(new: &Path, path: &Path) -> std::io::Result<()> {
     let old = beside(path, OLD);
-    rename(path, &old)?;
+    // Waits for virus scanners now, and not while there is no program at `path`.
+    let ready = beside(path, ".new");
+    rename(new, &ready)?;
+    let new = &ready;
+    rename(path, &old).inspect_err(|_| {
+        let _ = std::fs::remove_file(new);
+    })?;
     rename(new, path).inspect_err(|_| {
         if let Err(err) = rename(&old, path) {
             eprintln!("the program is now at {}: {err}", old.display());
         }
+        let _ = std::fs::remove_file(new);
     })
 }
 
@@ -161,7 +183,7 @@ pub mod tests {
     use flate2::write::GzEncoder;
     use minisign::{KeyAlgorithm, KeyPair};
 
-    use super::{PublicKey, RELEASE_KEY, clean, open, replace};
+    use super::{PublicKey, RELEASE_KEY, clean, open, replace, stamp};
 
     pub struct Signer(KeyPair);
 
@@ -235,8 +257,11 @@ pub mod tests {
         let copy = dir.path().join("termirust.exe.mine.old");
         std::fs::write(&copy, "copy").expect("copy");
 
-        replace(&program, b"new").expect("replaced");
-        assert_eq!(std::fs::read(&program).expect("program"), b"new");
+        let before = stamp(&program);
+        replace(&program, before, b"newer").expect("replaced");
+        // Another window that still runs the old version comes too late.
+        replace(&program, before, b"new").expect("nothing to do");
+        assert_eq!(std::fs::read(&program).expect("program"), b"newer");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -248,7 +273,7 @@ pub mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).expect("folder").count(), 2);
 
         // Nothing is left behind when it does not work.
-        assert!(replace(&dir.path().join("missing"), b"new").is_err());
+        assert!(replace(&dir.path().join("missing"), None, b"new").is_err());
         assert_eq!(std::fs::read_dir(dir.path()).expect("folder").count(), 2);
     }
 }

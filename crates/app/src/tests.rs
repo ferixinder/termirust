@@ -1342,19 +1342,19 @@ fn release(version: &'static str, asked: &Arc<AtomicUsize>) -> updates::Source {
 }
 
 /// Clicks the button of a notice, which slides in.
-fn click_notice(window: &Window, cx: &mut TestAppContext) {
+fn click_notice(id: &'static str, window: &Window, cx: &mut TestAppContext) {
     let mut last = None;
     window.wait("notice at rest", cx, |cx| {
         std::thread::sleep(Duration::from_millis(50));
         cx.executor().advance_clock(Duration::from_millis(50));
         let mut place = None;
         window.act(cx, |window, _| {
-            let button = window.try_find("update-notice").filter(|e| e.visible());
+            let button = window.try_find(id).filter(|e| e.visible());
             place = button.map(|e| e.bounds());
         });
         place.is_some() && std::mem::replace(&mut last, place) == place
     });
-    window.click("update-notice", cx);
+    window.click(id, cx);
 }
 
 fn update_status(cx: &mut TestAppContext) -> updates::Status {
@@ -1393,7 +1393,7 @@ fn install(signed: &'static str, cx: &mut TestAppContext) -> (Window, String) {
         program: Some(program.clone()),
     };
     let window = open_in(dir, source, cx);
-    click_notice(&window, cx);
+    click_notice("notice-install", &window, cx);
     window.wait("end of the installation", cx, |cx| {
         !matches!(
             update_status(cx),
@@ -1412,7 +1412,7 @@ fn a_signed_version_replaces_the_program(cx: &mut TestAppContext) {
     // It is not offered again while the old version still runs.
     cx.update(|cx| updates::updates(cx).update(cx, |updates, cx| updates.check(cx)));
     assert!(matches!(update_status(cx), updates::Status::Installed(_)));
-    window.wait_for("update-notice", cx);
+    window.wait_for("notice-restart", cx);
 }
 
 #[gpui_kit::test]
@@ -1424,7 +1424,7 @@ fn a_version_signed_as_another_one_is_refused(cx: &mut TestAppContext) {
         updates::Status::InstallFailed(_)
     ));
     // The user can still get it from the page.
-    click_notice(&window, cx);
+    click_notice("notice-open", &window, cx);
     let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
     assert_eq!(cx.opened_url().as_deref(), Some(page));
 }
@@ -1435,12 +1435,12 @@ fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
     let asked = Arc::new(AtomicUsize::new(0));
     let dir = tempfile::tempdir().expect("temp dir");
     let window = open_in(dir, release("v999.0.1", &asked), cx);
-    click_notice(&window, cx);
+    click_notice("notice-open", &window, cx);
     let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
     assert_eq!(cx.opened_url().as_deref(), Some(page));
     window.wait("closed notice", cx, |cx| {
         cx.executor().advance_clock(Duration::from_secs(1));
-        !window.shows("update-notice", cx)
+        !window.shows("notice-open", cx)
     });
 
     // It is found again the next day.
@@ -1450,7 +1450,7 @@ fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
         let status = cx.read(|cx| updates::updates(cx).read(cx).status);
         asked.load(Ordering::SeqCst) == 2 && status != updates::Status::Checking
     });
-    assert!(!window.shows("update-notice", cx));
+    assert!(!window.shows("notice-open", cx));
 }
 
 #[gpui_kit::test]
@@ -1504,7 +1504,7 @@ fn nobody_is_asked_when_the_check_is_off(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
-    assert!(!window.shows("update-notice", cx));
+    assert!(!window.shows("notice-open", cx));
 }
 
 #[gpui_kit::test]
