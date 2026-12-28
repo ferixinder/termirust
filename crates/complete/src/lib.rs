@@ -8,6 +8,7 @@
 mod catalog;
 mod history;
 mod line;
+mod recipes;
 mod secret;
 mod shell;
 mod suggest;

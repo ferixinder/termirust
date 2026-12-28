@@ -1,4 +1,4 @@
-//! Handwritten, intentionally small groups. Omit destructive switches entirely.
+//! Handwritten, intentionally short groups. Omit destructive switches entirely.
 
 use crate::shell::Position;
 
@@ -9,8 +9,21 @@ pub(crate) fn matches<'a>(at: &'a Position<'_>) -> impl Iterator<Item = Item> + 
     items.iter().copied().filter(|(word, _, _)| {
         word.starts_with(at.prefix)
             && *word != at.prefix
-            && (word.starts_with('-') || at.words.len() <= 1 || at.words == ["docker", "compose"])
+            && (word.starts_with('-') || at.words.len() <= 1 || nested(&at.words))
     })
+}
+
+/// Commands whose second word has subcommands or kinds of its own.
+fn nested(words: &[&str]) -> bool {
+    matches!(
+        words,
+        [
+            "docker",
+            "compose" | "system" | "network" | "volume" | "image" | "container"
+        ] | ["git", "stash" | "remote"]
+            | ["kubectl", "get" | "describe" | "config" | "rollout"]
+            | ["ip", "address" | "link" | "route"]
+    )
 }
 
 fn group(words: &[&str]) -> &'static [Item] {
@@ -77,6 +90,149 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("mkdir", "Create directories", "Dizin oluştur"),
             ("head", "Read the start of a file", "Dosyanın başını oku"),
             ("wget", "Download files", "Dosya indir"),
+            ("sudo", "Run as administrator", "Yönetici olarak çalıştır"),
+            ("less", "Page through a file", "Dosyayı sayfa sayfa oku"),
+            ("nano", "Edit a file", "Dosya düzenle"),
+            ("vim", "Edit a file", "Dosya düzenle"),
+            ("touch", "Create an empty file", "Boş dosya oluştur"),
+            ("ln", "Create links", "Bağlantı oluştur"),
+            ("stat", "Show file details", "Dosya ayrıntılarını göster"),
+            ("file", "Tell the file type", "Dosya türünü söyle"),
+            ("sort", "Sort lines", "Satırları sırala"),
+            (
+                "uniq",
+                "Join repeated lines",
+                "Yinelenen satırları birleştir",
+            ),
+            ("wc", "Count lines and words", "Satır ve sözcük say"),
+            ("cut", "Pick columns", "Sütun seç"),
+            ("awk", "Work with columns", "Sütunlarla çalış"),
+            ("sed", "Change text", "Metin değiştir"),
+            (
+                "xargs",
+                "Pass input as arguments",
+                "Girdiyi parametre olarak ver",
+            ),
+            ("diff", "Compare files", "Dosyaları karşılaştır"),
+            (
+                "sha256sum",
+                "Checksum of a file",
+                "Dosyanın sağlama toplamı",
+            ),
+            ("free", "Show free memory", "Boş belleği göster"),
+            ("top", "Watch processes", "Süreçleri izle"),
+            ("htop", "Watch processes", "Süreçleri izle"),
+            (
+                "uptime",
+                "Running time and load",
+                "Açık kalma süresi ve yük",
+            ),
+            ("uname", "System details", "Sistem ayrıntıları"),
+            (
+                "hostnamectl",
+                "Computer name and system",
+                "Bilgisayar adı ve sistem",
+            ),
+            ("timedatectl", "Time and time zone", "Saat ve saat dilimi"),
+            ("lsblk", "List disks", "Diskleri listele"),
+            (
+                "mount",
+                "Show or add file systems",
+                "Dosya sistemlerini göster veya bağla",
+            ),
+            ("lsof", "List open files", "Açık dosyaları listele"),
+            ("dmesg", "Kernel messages", "Çekirdek iletileri"),
+            ("who", "Who is signed in", "Kimler oturum açmış"),
+            ("last", "Recent logins", "Son oturum açmalar"),
+            ("id", "User and groups", "Kullanıcı ve gruplar"),
+            ("passwd", "Change a password", "Parola değiştir"),
+            ("useradd", "Create a user", "Kullanıcı oluştur"),
+            ("usermod", "Change a user", "Kullanıcıyı değiştir"),
+            ("crontab", "Scheduled jobs", "Zamanlanmış işler"),
+            ("watch", "Repeat a command", "Komutu yinele"),
+            ("history", "Earlier commands", "Önceki komutlar"),
+            ("which", "Where a program is", "Programın yeri"),
+            ("man", "Read the manual", "Kılavuzu oku"),
+            ("ping", "Test reachability", "Erişimi sına"),
+            ("traceroute", "Show the network path", "Ağ yolunu göster"),
+            ("dig", "Ask DNS", "DNS'e sor"),
+            ("nslookup", "Ask DNS", "DNS'e sor"),
+            ("nc", "Test connections", "Bağlantı sına"),
+            ("tcpdump", "Watch network traffic", "Ağ trafiğini izle"),
+            ("iptables", "Firewall rules", "Güvenlik duvarı kuralları"),
+            ("firewall-cmd", "Manage firewalld", "firewalld'yi yönet"),
+            (
+                "fail2ban-client",
+                "Blocked addresses",
+                "Engellenen adresler",
+            ),
+            (
+                "ssh-keygen",
+                "Create and inspect keys",
+                "Anahtar oluştur ve incele",
+            ),
+            (
+                "ssh-copy-id",
+                "Add a key to a server",
+                "Sunucuya anahtar ekle",
+            ),
+            ("sftp", "Move files over SSH", "SSH ile dosya taşı"),
+            ("unzip", "Extract a zip archive", "Zip arşivini aç"),
+            ("zip", "Create a zip archive", "Zip arşivi oluştur"),
+            ("gzip", "Compress a file", "Dosya sıkıştır"),
+            ("nginx", "Web server", "Web sunucusu"),
+            ("certbot", "Free certificates", "Ücretsiz sertifikalar"),
+            (
+                "openssl",
+                "Certificates and keys",
+                "Sertifikalar ve anahtarlar",
+            ),
+            ("mysql", "MySQL client", "MySQL istemcisi"),
+            ("psql", "PostgreSQL client", "PostgreSQL istemcisi"),
+            ("pg_dump", "Back up PostgreSQL", "PostgreSQL yedeği al"),
+            ("redis-cli", "Redis client", "Redis istemcisi"),
+            ("sqlite3", "SQLite client", "SQLite istemcisi"),
+            ("node", "Run JavaScript", "JavaScript çalıştır"),
+            ("pnpm", "Manage Node packages", "Node paketlerini yönet"),
+            ("yarn", "Manage Node packages", "Node paketlerini yönet"),
+            ("pip", "Manage Python packages", "Python paketlerini yönet"),
+            (
+                "pm2",
+                "Keep Node programs running",
+                "Node programlarını açık tut",
+            ),
+            ("php", "Run PHP", "PHP çalıştır"),
+            ("composer", "Manage PHP packages", "PHP paketlerini yönet"),
+            ("go", "Build Go projects", "Go projelerini derle"),
+            ("make", "Run build steps", "Derleme adımlarını çalıştır"),
+            ("jq", "Work with JSON", "JSON ile çalış"),
+            ("screen", "Keep sessions open", "Oturumları açık tut"),
+            ("podman", "Manage containers", "Konteynerleri yönet"),
+            (
+                "helm",
+                "Manage Kubernetes apps",
+                "Kubernetes uygulamalarını yönet",
+            ),
+            ("terraform", "Manage infrastructure", "Altyapıyı yönet"),
+            (
+                "ansible-playbook",
+                "Set up many servers",
+                "Birçok sunucuyu kur",
+            ),
+            ("snap", "Manage snap packages", "Snap paketlerini yönet"),
+            ("apk", "Manage Alpine packages", "Alpine paketlerini yönet"),
+            ("yum", "Manage RPM packages", "RPM paketlerini yönet"),
+            ("zypper", "Manage SUSE packages", "SUSE paketlerini yönet"),
+            ("Get-Process", "Show processes", "Süreçleri göster"),
+            ("Get-Service", "Show services", "Hizmetleri göster"),
+            ("Get-ChildItem", "List files", "Dosyaları listele"),
+            ("Get-Content", "Read a file", "Dosya oku"),
+            ("Test-NetConnection", "Test a connection", "Bağlantı sına"),
+            (
+                "Restart-Service",
+                "Restart a service",
+                "Hizmeti yeniden başlat",
+            ),
         ],
         ["git", "log", ..] => &[
             ("--oneline", "One line per commit", "Her kayıt tek satırda"),
@@ -148,6 +304,29 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("--version", "Show version", "Sürümü göster"),
             ("--help", "Show help", "Yardımı göster"),
         ],
+        ["git", "stash"] => &[
+            ("push", "Set changes aside", "Değişiklikleri sakla"),
+            ("pop", "Bring changes back", "Değişiklikleri geri getir"),
+            ("list", "Show stashes", "Saklananları göster"),
+            ("show", "Inspect a stash", "Saklananı incele"),
+            ("apply", "Bring back and keep", "Geri getir ve sakla"),
+        ],
+        ["git", "remote"] => &[
+            ("add", "Add a remote", "Uzak depo ekle"),
+            ("get-url", "Show the address", "Adresi göster"),
+            ("set-url", "Change the address", "Adresi değiştir"),
+            ("show", "Inspect a remote", "Uzak depoyu incele"),
+            ("-v", "Show addresses", "Adresleri göster"),
+        ],
+        ["docker", "system"] => &[
+            ("df", "Space Docker takes", "Docker'ın kapladığı yer"),
+            ("info", "Docker details", "Docker ayrıntıları"),
+            ("events", "Watch events", "Olayları izle"),
+        ],
+        ["docker", "network" | "volume" | "image" | "container"] => &[
+            ("ls", "List them", "Listele"),
+            ("inspect", "Show details", "Ayrıntıları göster"),
+        ],
         ["docker", "compose", "up", ..] => &[
             ("-d", "Run in background", "Arka planda çalıştır"),
             ("--detach", "Run in background", "Arka planda çalıştır"),
@@ -163,6 +342,10 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("logs", "Read service logs", "Hizmet günlüklerini oku"),
             ("config", "Resolve configuration", "Yapılandırmayı çözümle"),
             ("build", "Build services", "Hizmetleri derle"),
+            ("restart", "Restart services", "Hizmetleri yeniden başlat"),
+            ("stop", "Stop services", "Hizmetleri durdur"),
+            ("start", "Start stopped services", "Duran hizmetleri başlat"),
+            ("top", "Show processes", "Süreçleri göster"),
             ("exec", "Run in a service", "Hizmette çalıştır"),
             ("pull", "Fetch service images", "Hizmet imajlarını al"),
             (
@@ -210,8 +393,68 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("build", "Build an image", "İmaj derle"),
             ("pull", "Fetch an image", "İmaj al"),
             ("--context", "Select context", "Bağlam seç"),
+            ("stats", "Watch container load", "Konteyner yükünü izle"),
+            (
+                "restart",
+                "Restart a container",
+                "Konteyneri yeniden başlat",
+            ),
+            (
+                "start",
+                "Start a stopped container",
+                "Duran konteyneri başlat",
+            ),
+            ("stop", "Stop a container", "Konteyneri durdur"),
+            ("top", "Processes in a container", "Konteynerdeki süreçler"),
+            (
+                "cp",
+                "Copy files in or out",
+                "İçeri veya dışarı dosya kopyala",
+            ),
+            ("port", "Show published ports", "Açılan portları göster"),
+            ("tag", "Name an image", "İmaja ad ver"),
+            ("push", "Publish an image", "İmajı gönder"),
+            ("login", "Sign in to a registry", "Kayıt deposuna gir"),
+            ("network", "Manage networks", "Ağları yönet"),
+            ("volume", "Manage volumes", "Birimleri yönet"),
+            ("system", "Docker itself", "Docker'ın kendisi"),
+        ],
+        ["kubectl", "get" | "describe"] => &[
+            ("pods", "Pods", "Podlar"),
+            ("deployments", "Deployments", "Dağıtımlar"),
+            ("services", "Services", "Hizmetler"),
+            ("nodes", "Nodes", "Düğümler"),
+            ("ingress", "Ingress rules", "Giriş kuralları"),
+            ("configmaps", "Configuration", "Yapılandırmalar"),
+            ("namespaces", "Namespaces", "Ad alanları"),
+            ("events", "Events", "Olaylar"),
+            ("statefulsets", "Stateful sets", "Durumlu kümeler"),
+            ("jobs", "Jobs", "İşler"),
+            ("cronjobs", "Scheduled jobs", "Zamanlanmış işler"),
+            ("-n", "Select namespace", "Ad alanı seç"),
+            ("-A", "All namespaces", "Tüm ad alanları"),
+            ("-o", "Set output format", "Çıktı biçimini ayarla"),
+            ("-w", "Watch changes", "Değişiklikleri izle"),
+        ],
+        ["kubectl", "config"] => &[
+            ("get-contexts", "Known clusters", "Tanımlı kümeler"),
+            ("current-context", "The cluster in use", "Kullanılan küme"),
+            ("use-context", "Switch cluster", "Küme değiştir"),
+        ],
+        ["kubectl", "rollout"] => &[
+            ("status", "Follow a rollout", "Dağıtımı izle"),
+            ("restart", "Restart a deployment", "Dağıtımı yeniden başlat"),
+            ("history", "Earlier versions", "Önceki sürümler"),
+            ("undo", "Go back a version", "Önceki sürüme dön"),
         ],
         ["kubectl", ..] => &[
+            ("rollout", "Manage rollouts", "Dağıtımları yönet"),
+            (
+                "scale",
+                "Change the number of copies",
+                "Kopya sayısını değiştir",
+            ),
+            ("top", "Show load", "Yükü göster"),
             ("get", "List resources", "Kaynakları listele"),
             ("describe", "Inspect a resource", "Kaynağı incele"),
             ("logs", "Read pod logs", "Pod günlüklerini oku"),
@@ -235,7 +478,23 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("start", "Start a unit", "Birimi başlat"),
             ("stop", "Stop a unit", "Birimi durdur"),
             ("restart", "Restart a unit", "Birimi yeniden başlat"),
+            (
+                "reload",
+                "Reload configuration",
+                "Yapılandırmayı yeniden yükle",
+            ),
             ("enable", "Enable at boot", "Açılışta etkinleştir"),
+            ("disable", "Do not start at boot", "Açılışta başlatma"),
+            ("is-enabled", "Check start at boot", "Açılışta başlıyor mu"),
+            ("cat", "Show the unit file", "Birim dosyasını göster"),
+            ("edit", "Change the unit", "Birimi değiştir"),
+            (
+                "daemon-reload",
+                "Read changed unit files",
+                "Değişen birim dosyalarını oku",
+            ),
+            ("list-timers", "Scheduled timers", "Zamanlanmış görevler"),
+            ("list-unit-files", "All unit files", "Tüm birim dosyaları"),
             (
                 "--user",
                 "Use user services",
@@ -252,7 +511,7 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("--until", "Set end time", "Bitiş zamanı belirt"),
             ("--no-pager", "Print directly", "Doğrudan yazdır"),
         ],
-        ["apt" | "dnf", ..] => &[
+        ["apt" | "dnf" | "yum" | "zypper" | "apk", ..] => &[
             ("list", "List packages", "Paketleri listele"),
             ("search", "Find packages", "Paket ara"),
             ("install", "Install packages", "Paket kur"),
@@ -371,6 +630,7 @@ fn group(words: &[&str]) -> &'static [Item] {
             ("--follow", "Follow new lines", "Yeni satırları izle"),
             ("-n", "Set line count", "Satır sayısı belirt"),
         ],
+        ["ip", "address" | "link" | "route"] => &[("show", "Show them", "Göster")],
         ["ip", ..] => &[
             ("address", "Show addresses", "Adresleri göster"),
             ("link", "Show interfaces", "Arayüzleri göster"),
@@ -397,6 +657,13 @@ fn group(words: &[&str]) -> &'static [Item] {
                 "Güvenlik duvarı durumunu göster",
             ),
             ("show", "Inspect rules", "Kuralları incele"),
+            ("allow", "Allow a port", "Porta izin ver"),
+            ("deny", "Block a port", "Portu engelle"),
+            (
+                "limit",
+                "Slow down repeated tries",
+                "Yinelenen denemeleri sınırla",
+            ),
             (
                 "app",
                 "List application profiles",
@@ -445,6 +712,140 @@ fn group(words: &[&str]) -> &'static [Item] {
         ["mkdir", ..] => &[("-p", "Create parent directories", "Üst dizinleri oluştur")],
         ["head", ..] => &[("-n", "Set line count", "Satır sayısı belirt")],
         ["wget", ..] => &[("-O", "Choose output file", "Çıktı dosyası seç")],
+        ["pnpm" | "yarn", ..] => &[
+            ("install", "Install dependencies", "Bağımlılıkları kur"),
+            ("run", "Run a script", "Betik çalıştır"),
+            ("add", "Add a dependency", "Bağımlılık ekle"),
+            ("test", "Run tests", "Testleri çalıştır"),
+            ("build", "Build the project", "Projeyi derle"),
+        ],
+        ["pip", ..] => &[
+            ("install", "Install packages", "Paket kur"),
+            ("list", "List packages", "Paketleri listele"),
+            ("show", "Inspect a package", "Paketi incele"),
+            ("freeze", "List exact versions", "Tam sürümleri listele"),
+            ("-r", "Read a requirements file", "Gereksinim dosyası oku"),
+        ],
+        ["pm2", ..] => &[
+            ("list", "List programs", "Programları listele"),
+            ("logs", "Read logs", "Günlükleri oku"),
+            ("restart", "Restart a program", "Programı yeniden başlat"),
+            ("start", "Start a program", "Program başlat"),
+            ("stop", "Stop a program", "Programı durdur"),
+            ("monit", "Watch the load", "Yükü izle"),
+            ("save", "Remember the list", "Listeyi kaydet"),
+        ],
+        ["certbot", ..] => &[
+            ("certificates", "Show certificates", "Sertifikaları göster"),
+            ("renew", "Renew certificates", "Sertifikaları yenile"),
+            ("--nginx", "Set up nginx too", "nginx'i de ayarla"),
+            ("--dry-run", "Only try", "Yalnız dene"),
+        ],
+        ["nginx", ..] => &[
+            ("-t", "Check the configuration", "Yapılandırmayı denetle"),
+            (
+                "-T",
+                "Show the whole configuration",
+                "Tüm yapılandırmayı göster",
+            ),
+            ("-s", "Send a signal", "Sinyal gönder"),
+            ("-V", "Version and modules", "Sürüm ve modüller"),
+        ],
+        ["crontab", ..] => &[
+            ("-l", "Show scheduled jobs", "Zamanlanmış işleri göster"),
+            ("-e", "Edit scheduled jobs", "Zamanlanmış işleri düzenle"),
+            ("-u", "Choose user", "Kullanıcı seç"),
+        ],
+        ["free", ..] => &[
+            ("-h", "Readable sizes", "Okunabilir boyutlar"),
+            (
+                "-s",
+                "Repeat every few seconds",
+                "Birkaç saniyede bir yinele",
+            ),
+        ],
+        ["ping", ..] => &[
+            ("-c", "Number of tries", "Deneme sayısı"),
+            ("-4", "Use IPv4", "IPv4 kullan"),
+            ("-6", "Use IPv6", "IPv6 kullan"),
+        ],
+        ["dig", ..] => &[
+            ("+short", "Only the answer", "Yalnız yanıt"),
+            ("-x", "Name of an address", "Adresin adı"),
+        ],
+        ["lsof", ..] => &[
+            ("-i", "Network connections", "Ağ bağlantıları"),
+            ("-p", "Choose process", "Süreç seç"),
+            ("-u", "Choose user", "Kullanıcı seç"),
+        ],
+        ["ssh-keygen", ..] => &[
+            ("-t", "Key type", "Anahtar türü"),
+            ("-C", "Comment", "Açıklama"),
+            ("-f", "Choose file", "Dosya seç"),
+            ("-l", "Show the fingerprint", "Parmak izini göster"),
+            ("-p", "Change the passphrase", "Parolasını değiştir"),
+        ],
+        ["sed", ..] => &[
+            ("-n", "Print only what is asked", "Yalnız isteneni yazdır"),
+            ("-E", "Extended expressions", "Genişletilmiş ifadeler"),
+        ],
+        ["sort", ..] => &[
+            ("-h", "By readable sizes", "Okunabilir boyuta göre"),
+            ("-n", "By number", "Sayıya göre"),
+            ("-r", "Largest first", "Büyükten küçüğe"),
+            ("-u", "Without repeats", "Yinelenenler olmadan"),
+            ("-k", "By column", "Sütuna göre"),
+        ],
+        ["wc", ..] => &[
+            ("-l", "Count lines", "Satır say"),
+            ("-w", "Count words", "Sözcük say"),
+            ("-c", "Count bytes", "Bayt say"),
+        ],
+        ["watch", ..] => &[
+            ("-n", "Seconds between runs", "Çalıştırmalar arası saniye"),
+            ("-d", "Mark changes", "Değişenleri işaretle"),
+        ],
+        ["terraform", ..] => &[
+            ("init", "Prepare the folder", "Klasörü hazırla"),
+            ("plan", "Preview changes", "Değişiklikleri önizle"),
+            ("apply", "Make the changes", "Değişiklikleri uygula"),
+            ("fmt", "Format files", "Dosyaları biçimlendir"),
+            ("validate", "Check files", "Dosyaları denetle"),
+            ("output", "Show outputs", "Çıktıları göster"),
+        ],
+        ["helm", ..] => &[
+            ("list", "List releases", "Sürümleri listele"),
+            ("status", "Inspect a release", "Sürümü incele"),
+            ("upgrade", "Upgrade a release", "Sürümü yükselt"),
+            ("install", "Install a chart", "Chart kur"),
+            ("repo", "Manage repositories", "Depoları yönet"),
+            ("history", "Earlier versions", "Önceki sürümler"),
+        ],
+        ["fail2ban-client", ..] => &[
+            (
+                "status",
+                "Jails and blocked addresses",
+                "Kurallar ve engellenen adresler",
+            ),
+            ("set", "Change a jail", "Kuralı değiştir"),
+            (
+                "reload",
+                "Reload configuration",
+                "Yapılandırmayı yeniden yükle",
+            ),
+        ],
+        ["firewall-cmd", ..] => &[
+            ("--list-all", "Show the rules", "Kuralları göster"),
+            ("--state", "Is it running", "Çalışıyor mu"),
+            ("--add-port", "Open a port", "Port aç"),
+            ("--add-service", "Allow a service", "Hizmete izin ver"),
+            (
+                "--permanent",
+                "Keep after a restart",
+                "Yeniden başlayınca da geçerli",
+            ),
+            ("--reload", "Apply saved rules", "Kayıtlı kuralları uygula"),
+        ],
         _ => &[],
     }
 }

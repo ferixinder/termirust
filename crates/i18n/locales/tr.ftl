@@ -381,7 +381,6 @@ clear-history = Komut geçmişini temizle
 history-cleared = Geçmiş temizlendi.
 from-history = Geçmiş
 from-snippet = Komut parçası
-from-builtin = Yerleşik
 
 nav-templates = Şablonlar
 templates-empty-title = Henüz çalışma alanı şablonu yok

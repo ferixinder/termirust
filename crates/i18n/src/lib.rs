@@ -83,7 +83,6 @@ messages! {
     HistoryCleared => "history-cleared",
     FromHistory => "from-history",
     FromSnippet => "from-snippet",
-    FromBuiltin => "from-builtin",
     Mosh => "mosh",
     MoshHint => "mosh-hint",
     MoshRoute => "mosh-route",

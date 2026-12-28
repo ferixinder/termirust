@@ -417,7 +417,6 @@ clear-history = Clear command history
 history-cleared = History cleared.
 from-history = History
 from-snippet = Snippet
-from-builtin = Built-in
 
 nav-templates = Templates
 templates-empty-title = No workspace templates yet
