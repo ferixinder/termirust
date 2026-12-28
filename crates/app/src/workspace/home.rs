@@ -1,9 +1,15 @@
 use super::*;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::ContextMenuExt as _;
+use gpui::component::{VirtualListScrollHandle, v_virtual_list};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use termirust_vault::{GroupId, group_chain};
+
+const CARD_HEIGHT: Pixels = px(64.);
+const HEADING_HEIGHT: Pixels = px(34.);
+const GAP: Pixels = px(8.);
 
 pub(super) struct Home {
     pub(super) search: Entity<InputState>,
@@ -12,9 +18,11 @@ pub(super) struct Home {
     paths: HashMap<GroupId, SharedString>,
     cards: Vec<Card>,
     rows: Vec<Range<usize>>,
+    /// The first row of a section is higher, for its heading.
+    sizes: Rc<Vec<Size<Pixels>>>,
     columns: usize,
     selected: Option<usize>,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
 }
 
 struct Card {
@@ -34,9 +42,10 @@ impl Home {
             paths: HashMap::new(),
             cards: vec![],
             rows: vec![],
+            sizes: Rc::default(),
             columns: 1,
             selected: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
         };
         home.rebuild(cx);
         home
@@ -102,17 +111,21 @@ impl Home {
                     item: Item::Group(group.id),
                     section: None,
                     title: group.label.clone().into(),
-                    subtitle: counts
-                        .get(&group.id)
-                        .copied()
-                        .unwrap_or_default()
-                        .to_string()
+                    subtitle: crate::i18n::i18n(cx)
+                        .text_with(
+                            Msg::HostCount,
+                            "count",
+                            counts.get(&group.id).copied().unwrap_or_default(),
+                        )
                         .into(),
                     tags: vec![],
                 });
             }
         }
-        for id in std::iter::once(None).chain(data.groups.iter().map(|g| Some(g.id))) {
+        // The same order as in the side panel.
+        let mut groups: Vec<_> = data.groups.iter().collect();
+        groups.sort_by_cached_key(|g| data.group_path(Some(g.id)).to_lowercase());
+        for id in std::iter::once(None).chain(groups.iter().map(|g| Some(g.id))) {
             if let Some(cards) = sections.remove(&id) {
                 self.cards.extend(cards)
             }
@@ -123,16 +136,20 @@ impl Home {
 
     fn layout(&mut self) {
         self.rows.clear();
+        let mut sizes = vec![];
         let mut start = 0;
         for section in self.cards.chunk_by(|a, b| {
             a.section == b.section
                 && matches!(a.item, Item::Host(_)) == matches!(b.item, Item::Host(_))
         }) {
-            for row in section.chunks(self.columns) {
+            for (i, row) in section.chunks(self.columns).enumerate() {
+                let heading = if i == 0 { HEADING_HEIGHT } else { px(0.) };
+                sizes.push(size(px(0.), heading + CARD_HEIGHT + GAP));
                 self.rows.push(start..start + row.len());
                 start += row.len();
             }
         }
+        self.sizes = Rc::new(sizes);
     }
 }
 
@@ -229,9 +246,9 @@ impl Workspace {
             .test_support()
             .flex_1()
             .min_w_0()
-            .h(px(96.))
+            .h(CARD_HEIGHT)
             .p_3()
-            .gap_2()
+            .justify_center()
             .rounded_md()
             .border_1()
             .border_color(if selected {
@@ -261,7 +278,35 @@ impl Workspace {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_sm().child(card.title.clone()))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .child(card.title.clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .max_w(relative(0.5))
+                                            .gap_1()
+                                            .overflow_hidden()
+                                            .children(card.tags.iter().take(2).map(|tag| {
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .px_1()
+                                                    .rounded_sm()
+                                                    .bg(theme.muted)
+                                                    .text_color(theme.muted_foreground)
+                                                    .text_xs()
+                                                    .child(tag.clone())
+                                            })),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .truncate()
@@ -281,19 +326,6 @@ impl Workspace {
                         )
                     }),
             )
-            .child(h_flex().w_full().gap_1().overflow_hidden().children(
-                card.tags.iter().take(4).map(|tag| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(theme.muted)
-                        .text_color(theme.muted_foreground)
-                        .text_xs()
-                        .child(tag.clone())
-                }),
-            ))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.home.focus.focus(window, cx);
                 this.home.selected = Some(i);
@@ -346,15 +378,17 @@ impl Workspace {
                 };
                 v_flex()
                     .w_full()
-                    .h(px(126.))
-                    .child(
-                        div()
-                            .h(px(26.))
-                            .truncate()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .when(show, |d| d.child(heading)),
-                    )
+                    .when(show, |row| {
+                        row.child(
+                            div()
+                                .h(HEADING_HEIGHT)
+                                .pt_2()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(heading),
+                        )
+                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -362,7 +396,8 @@ impl Workspace {
                             .children(indices.clone().map(|i| self.card(i, &connected, cx)))
                             .children(
                                 (indices.len()..self.home.columns)
-                                    .map(|_| div().flex_1().min_w_0()),
+                                    // As wide as a card, whose padding counts too.
+                                    .map(|_| div().flex_1().min_w_0().p_3().border_1()),
                             ),
                     )
                     .into_any_element()
@@ -371,7 +406,6 @@ impl Workspace {
     }
 
     pub(super) fn render_home(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = cx.processor(|this, range, _, cx| this.home_rows(range, cx));
         let this = cx.weak_entity();
         let columns = self.home.columns;
         v_flex()
@@ -491,9 +525,14 @@ impl Workspace {
                     .track_focus(&self.home.focus)
                     .on_key_down(cx.listener(Self::home_key))
                     .child(
-                        uniform_list("home-rows", self.home.rows.len(), rows)
-                            .track_scroll(&self.home.scroll)
-                            .size_full(),
+                        v_virtual_list(
+                            cx.entity(),
+                            "home-rows",
+                            self.home.sizes.clone(),
+                            |this, range, _, cx| this.home_rows(range, cx),
+                        )
+                        .track_scroll(&self.home.scroll)
+                        .size_full(),
                     ),
             )
             .into_any_element()

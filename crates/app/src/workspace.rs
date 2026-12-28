@@ -221,7 +221,6 @@ impl Workspace {
         }
         if open {
             self.unlock = None;
-            self.active = None;
             if settings(cx).setup_pending {
                 self.show_setup(window, cx);
             } else {
