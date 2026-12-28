@@ -243,7 +243,8 @@ pub enum State {
 }
 
 pub struct Store {
-    pub probed: std::collections::HashSet<HostId>,
+    /// None while or after probing. A banner takes precedence over a pending probe.
+    pub detected: std::collections::HashMap<HostId, Option<termirust_vault::OperatingSystem>>,
     pub state: State,
     pub data: Data,
     /// Counts how often the records were read again. The command history does not count.
@@ -280,7 +281,7 @@ pub fn init(keys: Arc<dyn DeviceKeys>, cx: &mut App) {
         })
         .detach();
         Store {
-            probed: Default::default(),
+            detected: Default::default(),
             pending: None,
             state: State::Opening,
             data: Data::default(),

@@ -10,12 +10,16 @@ pub enum Detection {
 
 pub fn detect(host: HostId, detection: Detection, cx: &mut App) {
     store(cx).update(cx, |store, cx| {
-        let known = store.data.systems.get(&host).copied();
-        let first = store.probed.insert(host);
         match detection {
-            Detection::Identified(os) if known == Some(os) => return,
-            Detection::Probe(_) if known.is_some() || !first => return,
-            _ => {}
+            Detection::Identified(os) => {
+                store.detected.insert(host, Some(os));
+            }
+            Detection::Probe(_) => {
+                if store.detected.contains_key(&host) {
+                    return;
+                }
+                store.detected.insert(host, None);
+            }
         }
         cx.spawn(async move |this, cx| {
             let probe = matches!(detection, Detection::Probe(_));
@@ -32,7 +36,11 @@ pub fn detect(host: HostId, detection: Detection, cx: &mut App) {
                 }
             };
             let _ = this.update(cx, |store, cx| {
-                if store.data.host(host).is_none() {
+                let expected = (!probe).then_some(system);
+                if store.detected.get(&host) != Some(&expected)
+                    || store.data.host(host).is_none()
+                    || store.data.systems.get(&host) == Some(&system)
+                {
                     return;
                 }
                 store
@@ -45,7 +53,7 @@ pub fn detect(host: HostId, detection: Detection, cx: &mut App) {
                             return Ok(());
                         }
                         let old = w.list::<HostSystem>()?.into_iter().find(|r| r.host == host);
-                        if old.is_some() && probe {
+                        if old.as_ref().is_some_and(|record| record.system == system) {
                             return Ok(());
                         }
                         let id = old.map_or_else(SystemId::new, |r| r.id);
@@ -103,7 +111,9 @@ fn release(bytes: &[u8]) -> Option<Os> {
     {
         return None;
     }
-    let text = std::str::from_utf8(bytes).ok()?.trim_end();
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
     match text {
         "Linux" => return Some(Os::Linux),
         "Darwin" => return Some(Os::MacOs),
@@ -120,7 +130,17 @@ fn release(bytes: &[u8]) -> Option<Os> {
         b'\'' => value[1..].strip_suffix('\'')?,
         _ => value,
     };
-    named(id)
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+    {
+        return None;
+    }
+    if id.starts_with("opensuse-") && id.len() > "opensuse-".len() {
+        return Some(Os::OpenSuse);
+    }
+    Some(named(id).unwrap_or(Os::Linux))
 }
 
 #[cfg(test)]
@@ -145,11 +165,19 @@ mod tests {
         assert_eq!(release(b"NAME=Example\nID=\"ubuntu\"\n"), Some(Os::Ubuntu));
         assert_eq!(release(b"ID='rocky'"), Some(Os::Rocky));
         assert_eq!(release(b"Darwin\n"), Some(Os::MacOs));
+        for id in ["kali", "linuxmint", "nixos", "ol", "sles", "test.os-1_2"] {
+            assert_eq!(release(format!("ID={id}").as_bytes()), Some(Os::Linux));
+        }
+        assert_eq!(release(b"ID=opensuse-slowroll"), Some(Os::OpenSuse));
         for bad in [
             "ID='ubuntu",
             "ID=ubuntu;echo",
             "ID=ubuntu\nID=debian",
-            "ID=unknown",
+            "ID=",
+            "ID=bad id",
+            "ID=ubuntu ",
+            "ID=Linux",
+            "ID='bad$'",
             "garbage",
             "ID=ubuntu\0",
         ] {
