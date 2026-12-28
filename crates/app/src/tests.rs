@@ -209,6 +209,26 @@ impl Window {
 }
 
 #[gpui_kit::test]
+fn generate_key_from_credentials(cx: &mut TestAppContext) {
+    let window = open(cx);
+    window.act(cx, |w, cx| {
+        window.workspace.update(cx, |this, cx| {
+            this.create(crate::explorer::New::Generate, w, cx)
+        })
+    });
+    window.input("work key", cx);
+    window.click("generate-key", cx);
+    cx.read(|cx| {
+        let key = &data(cx).keys[0];
+        assert_eq!(key.label, "work key");
+        assert!(key.public.starts_with("ssh-ed25519 "));
+        assert!(key.public.ends_with(" work key"));
+        assert!(key.passphrase.is_none());
+    });
+    assert!(window.shows("copy-public", cx));
+}
+
+#[gpui_kit::test]
 fn new_hosts_are_saved_and_listed(cx: &mut TestAppContext) {
     let window = open(cx);
     window.click("start-host", cx);

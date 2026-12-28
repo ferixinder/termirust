@@ -1,6 +1,6 @@
 //! Forms for logins, keys, snippets and known hosts.
 
-use gpui::component::button::Button;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputState, TextareaState};
 use gpui::*;
 use termirust_i18n::Msg;
@@ -120,7 +120,15 @@ impl Render for IdentityEditor {
     }
 }
 
+use crate::store::store;
+use termirust_ssh::key_tools::{self, Kind};
+
 pub struct KeyEditor {
+    pub generate: bool,
+    kind: Entity<Choices<Kind>>,
+    confirm: Entity<InputState>,
+    working: Option<Task<()>>,
+    public: Option<(String, String)>,
     key: SshKey,
     is_new: bool,
     seen: Option<u64>,
@@ -155,7 +163,30 @@ impl KeyEditor {
             label.update(cx, |input, cx| input.focus(window, cx));
         }
         let seen = (!is_new).then(|| data(cx).print(Item::Key(key.id)));
+        cx.observe(&store(cx), |this, store, cx| {
+            if !store.read(cx).is_open() {
+                this.working = None;
+            }
+        })
+        .detach();
+        if !is_new {
+            Self::derive(key.clone(), cx);
+        }
         Self {
+            generate: false,
+            working: None,
+            public: None,
+            kind: crate::form::options(
+                [
+                    (Kind::Ed25519, t(Msg::KeyEd, cx).to_string()),
+                    (Kind::Rsa, t(Msg::KeyRsa, cx).to_string()),
+                    (Kind::P256, t(Msg::KeyEc, cx).to_string()),
+                ],
+                &Kind::Ed25519,
+                window,
+                cx,
+            ),
+            confirm: password("", window, cx),
             seen,
             label,
             private: area("", window, cx),
@@ -166,6 +197,76 @@ impl KeyEditor {
             error: None,
             revealed: is_new,
         }
+    }
+
+    fn derive(key: SshKey, cx: &mut Context<Self>) {
+        let source = key.clone();
+        let task = cx.background_spawn(async move {
+            key_tools::public(
+                source.private.expose(),
+                source.passphrase.as_ref().map(Secret::expose),
+                &source.label,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let public = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.key.private == key.private
+                    && this.key.label == key.label
+                    && this.key.passphrase == key.passphrase
+                {
+                    this.public = public;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn generate_key(&mut self, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            return;
+        }
+        let label = value(&self.label, cx);
+        if label.is_empty() {
+            return reject(self, Msg::ErrorName, cx);
+        }
+        let pass = Secret::new(self.passphrase.read(cx).value());
+        if self.confirm.read(cx).value() != pass.expose() {
+            return reject(self, Msg::KeyMismatch, cx);
+        }
+        let kind = crate::form::picked(&self.kind, cx).unwrap_or(Kind::Ed25519);
+        let task = cx.background_spawn(async move {
+            let pem = key_tools::generate(kind, pass.expose())?;
+            let public = key_tools::public(&pem, None, &label)?;
+            Some((Secret::new(pem.to_string()), pass, label, public))
+        });
+        self.error = None;
+        self.working = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.working = None;
+                if !store(cx).read(cx).is_open() {
+                    return;
+                }
+                let Some((private, pass, label, public)) = result else {
+                    return reject(this, Msg::KeyFailed, cx);
+                };
+                this.key.private = private;
+                this.key.passphrase = (!pass.is_empty()).then_some(pass);
+                this.key.label = label;
+                this.key.public = public.0.clone();
+                this.public = Some(public);
+                this.is_new = false;
+                this.generate = false;
+                this.revealed = false;
+                let key = this.key.clone();
+                commit(this, cx, EditorEvent::Saved(Item::Key(key.id)), move |w| {
+                    w.put(&key)
+                });
+            });
+        }));
+        cx.notify();
     }
 
     fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,6 +351,8 @@ impl KeyEditor {
         };
         self.is_new = false;
         self.revealed = false;
+        self.public = None;
+        Self::derive(self.key.clone(), cx);
         let key = self.key.clone();
         commit(self, cx, EditorEvent::Saved(Item::Key(key.id)), move |w| {
             w.put(&key)
@@ -269,6 +372,37 @@ impl KeyEditor {
 
 impl Render for KeyEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.generate {
+            let mut actions = Vec::new();
+            let mut content = vec![
+                input(Msg::Name, &self.label, cx),
+                select(Msg::KeyType, &self.kind, cx),
+                row([
+                    password_input(Msg::KeyPassphrase, &self.passphrase, cx),
+                    password_input(Msg::KeyConfirm, &self.confirm, cx),
+                ]),
+            ];
+            if self.working.is_some() {
+                content = vec![div().child(t(Msg::KeyWorking, cx))];
+            } else {
+                actions.push(
+                    Button::new("generate-key")
+                        .primary()
+                        .label(t(Msg::KeyGenerate, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.generate_key(cx)))
+                        .into_any_element(),
+                );
+            }
+            return page(
+                "generate-form",
+                t(Msg::KeyGenerate, cx),
+                None,
+                actions,
+                self.error.clone(),
+                content.into_iter().map(Div::into_any_element),
+                cx,
+            );
+        }
         let load = Button::new("load-key")
             .outline()
             .label(t(Msg::KeyLoadFile, cx))
@@ -288,11 +422,40 @@ impl Render for KeyEditor {
             div().flex().child(load),
             password_input(Msg::KeyPassphrase, &self.passphrase, cx),
         ];
-        if !self.key.public.is_empty() {
+        if let Some((line, fp)) = &self.public {
+            let copy = line.clone();
             let public = div()
                 .text_xs()
-                .font_family("monospace")
-                .child(self.key.public.clone());
+                .font_family(crate::variables::terminal_family(cx))
+                .whitespace_nowrap()
+                .child(line.clone());
+            content.push(field(
+                Msg::HostKeyFingerprint,
+                div()
+                    .text_xs()
+                    .font_family(crate::variables::terminal_family(cx))
+                    .child(fp.clone()),
+                cx,
+            ));
+            let public = div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("key-line")
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .child(public),
+                )
+                .child(
+                    Button::new("copy-public")
+                        .outline()
+                        .label(t(Msg::ShortcutCopy, cx))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        }),
+                );
             content.push(field(Msg::KeyPublic, public, cx));
         }
         content.push(textarea(Msg::KeyCertificate, &self.certificate, 76., cx));

@@ -93,6 +93,24 @@ used-by-count = { $count ->
    *[other] Used by { $count } hosts and groups
 }
 
+key-generate = Generate key
+key-type = Key type
+key-confirm = Repeat passphrase
+key-mismatch = Passphrases do not match.
+key-working = Generating key?
+key-failed = Could not generate the key.
+key-install = Add to a server?
+key-send = Add public key
+key-sending = Adding public key?
+key-present = This key is already there.
+key-works = Key added. Sign-in with this key works.
+key-refused = Key added, but the server refused sign-in with it.
+key-use = Use this key with a new login
+key-shell = Could not install the key. Check POSIX shell support and file permissions.
+key-verify = Key added. Checking sign-in?
+key-rsa = RSA 4096 (older servers)
+key-ed = Ed25519
+key-ec = ECDSA P-256
 key-new = New key
 key-load-file = Load from file…
 key-show = Show private key
