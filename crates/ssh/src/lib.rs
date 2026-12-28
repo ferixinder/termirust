@@ -37,7 +37,7 @@ impl Secret {
         Self(Zeroizing::new(text))
     }
 
-    fn expose(&self) -> &str {
+    pub fn expose(&self) -> &str {
         self.0.as_str()
     }
 }

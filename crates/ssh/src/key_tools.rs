@@ -1,6 +1,6 @@
 //! Local key generation and public key presentation.
+use crate::Secret;
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, ssh_key::LineEnding};
-use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -9,7 +9,7 @@ pub enum Kind {
     P256,
 }
 
-pub fn generate(kind: Kind, pass: &str) -> Option<Zeroizing<String>> {
+pub fn generate(kind: Kind, pass: &str) -> Option<Secret> {
     let algorithm = match kind {
         Kind::Ed25519 => Algorithm::Ed25519,
         Kind::Rsa => Algorithm::Rsa { hash: None },
@@ -24,7 +24,7 @@ pub fn generate(kind: Kind, pass: &str) -> Option<Zeroizing<String>> {
     } else {
         key.encrypt(&mut rng, pass).ok()?
     };
-    key.to_openssh(LineEnding::LF).ok()
+    key.to_openssh(LineEnding::LF).ok().map(Secret)
 }
 
 pub fn public(private: &str, pass: Option<&str>, name: &str) -> Option<(String, String)> {
@@ -82,6 +82,7 @@ pub(crate) fn command() -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     #[cfg(unix)]
     #[test]
@@ -127,9 +128,12 @@ mod tests {
         for kind in [Kind::Ed25519, Kind::P256, Kind::Rsa] {
             for pass in ["", "test secret"] {
                 let pem = generate(kind, pass).unwrap();
-                let key = russh::keys::decode_secret_key(&pem, (!pass.is_empty()).then_some(pass))
-                    .unwrap();
-                let (line, fp) = public(&pem, None, "my key\n$(evil)'").unwrap();
+                let key = russh::keys::decode_secret_key(
+                    pem.expose(),
+                    (!pass.is_empty()).then_some(pass),
+                )
+                .unwrap();
+                let (line, fp) = public(pem.expose(), None, "my key\n$(evil)'").unwrap();
                 assert!(validated(&line).is_some());
                 assert!(validated(&format!("{line}\ncommand")).is_none());
                 assert!(validated(&format!("{line};evil")).is_none());
@@ -138,10 +142,7 @@ mod tests {
                     fp,
                     key.public_key().fingerprint(HashAlg::Sha256).to_string()
                 );
-                assert_eq!(
-                    format!("{:?}", crate::Secret::new(pem.to_string())),
-                    "Secret([redacted])"
-                );
+                assert_eq!(format!("{:?}", pem), "Secret([redacted])");
             }
         }
     }
