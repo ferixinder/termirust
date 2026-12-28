@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.
+
 - Nine new themes for the app and terminal.
 - The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It

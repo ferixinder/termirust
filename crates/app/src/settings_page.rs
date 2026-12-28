@@ -24,6 +24,7 @@ pub enum SettingsEvent {
 }
 
 pub struct SettingsPage {
+    fonts: Entity<crate::form::Choices<Option<String>>>,
     backups: Entity<Backups>,
     sync: Entity<SyncPage>,
     current: Entity<InputState>,
@@ -42,7 +43,26 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut names = cx.text_system().all_font_names();
+        names.sort();
+        names.dedup();
+        let fonts = crate::form::choices(
+            names.into_iter().map(|n| (n.clone(), n)),
+            t(Msg::FontDefault, cx),
+            crate::settings::settings(cx).terminal_font.clone(),
+            window,
+            cx,
+        );
+        cx.observe(&fonts, |_, fonts, cx| {
+            let name = crate::form::chosen(&fonts, cx);
+            if name != crate::settings::settings(cx).terminal_font {
+                crate::settings::update(cx, |s| s.terminal_font = name);
+                cx.refresh_windows();
+            }
+        })
+        .detach();
         Self {
+            fonts,
             backups: cx.new(|_| Backups::default()),
             sync: cx.new(|cx| SyncPage::new(window, cx)),
             current: password("", window, cx),
@@ -281,6 +301,34 @@ impl Render for SettingsPage {
         );
         content.push(self.render_updates(cx).into_any_element());
         if matches!(store(cx).read(cx).state, State::Open(_)) {
+            content
+                .push(crate::form::select(Msg::TerminalFont, &self.fonts, cx).into_any_element());
+            content.push(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("smaller")
+                            .label("−")
+                            .on_click(|_, _, cx| crate::settings::zoom(-1, cx)),
+                    )
+                    .child(
+                        crate::settings::settings(cx)
+                            .terminal_size
+                            .unwrap_or(14)
+                            .to_string(),
+                    )
+                    .child(
+                        Button::new("larger")
+                            .label("+")
+                            .on_click(|_, _, cx| crate::settings::zoom(1, cx)),
+                    )
+                    .child(
+                        Button::new("reset-size")
+                            .label(t(Msg::FontReset, cx))
+                            .on_click(|_, _, cx| crate::settings::zoom(0, cx)),
+                    )
+                    .into_any_element(),
+            );
             content.push(self.render_completion(cx).into_any_element());
             content.push(self.render_security(cx).into_any_element());
             content.push(self.sync.clone().into_any_element());

@@ -25,6 +25,9 @@ actions!(
     terminal,
     [
         Copy,
+        FontLarger,
+        FontSmaller,
+        FontReset,
         Paste,
         FocusSuggestions,
         SendTab,
@@ -35,8 +38,6 @@ actions!(
 );
 
 pub(crate) const CONTEXT: &str = "Terminal";
-const FONT_SIZE: Pixels = px(14.);
-const LINE_HEIGHT: Pixels = px(19.);
 /// Around the grid.
 const PADDING: Pixels = px(8.);
 /// Between two steps while the pointer selects beyond the edge.
@@ -63,6 +64,7 @@ pub enum Typed {
 /// Where the grid was last drawn, for turning mouse positions into cells.
 #[derive(Clone, Copy, Default)]
 struct Layout {
+    line_height: Pixels,
     origin: Point<Pixels>,
     size: Size<Pixels>,
     cell_width: Pixels,
@@ -293,7 +295,13 @@ impl TerminalView {
     }
 
     fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let lines = self.scroll_rest + event.delta.pixel_delta(LINE_HEIGHT).y / LINE_HEIGHT;
+        let delta = event.delta.pixel_delta(self.layout.line_height).y;
+        if event.modifiers.control && !self.session.reports_mouse() && delta != px(0.) {
+            crate::settings::zoom(if delta > px(0.) { 1 } else { -1 }, cx);
+            return;
+        }
+        let lines = self.scroll_rest
+            + event.delta.pixel_delta(self.layout.line_height).y / self.layout.line_height;
         self.scroll_rest = lines.fract();
         if lines.trunc() != 0. {
             self.scroll(Scroll::Lines(lines as i32), cx);
@@ -373,7 +381,7 @@ impl TerminalView {
             return (0, 0, false);
         }
         let column = ((position.x - self.layout.origin.x) / self.layout.cell_width).max(0.);
-        let line = ((position.y - self.layout.origin.y) / LINE_HEIGHT).max(0.);
+        let line = ((position.y - self.layout.origin.y) / self.layout.line_height).max(0.);
         (line as usize, column as usize, column.fract() >= 0.5)
     }
 
@@ -418,7 +426,7 @@ impl TerminalView {
         } else {
             return 0;
         };
-        let lines = (distance / LINE_HEIGHT / 2.).clamp(-8., 8.);
+        let lines = (distance / self.layout.line_height / 2.).clamp(-8., 8.);
         lines as i32 + if lines > 0. { 1 } else { -1 }
     }
 
@@ -464,22 +472,32 @@ impl TerminalView {
             self.palette = palette;
         }
 
-        let base = font(cx.theme().mono_font_family.clone());
+        let prefs = settings(cx);
+        let font_size = px(prefs.terminal_size.unwrap_or(14) as f32);
+        let line_height = font_size + px(5.);
+        let base = font(
+            prefs
+                .terminal_font
+                .clone()
+                .map(SharedString::from)
+                .unwrap_or_else(|| cx.theme().mono_font_family.clone()),
+        );
         let text_system = window.text_system().clone();
         let font_id = text_system.resolve_font(&base);
         let cell_width = text_system
-            .ch_advance(font_id, FONT_SIZE)
-            .unwrap_or(FONT_SIZE * 0.6);
+            .ch_advance(font_id, font_size)
+            .unwrap_or(font_size * 0.6);
         self.layout = Layout {
+            line_height,
             origin: bounds.origin,
             size: bounds.size,
             cell_width,
         };
         self.session.resize(TermSize {
             columns: (bounds.size.width / cell_width) as u16,
-            lines: (bounds.size.height / LINE_HEIGHT) as u16,
+            lines: (bounds.size.height / line_height) as u16,
             cell_width: f32::from(cell_width).round() as u16,
-            cell_height: f32::from(LINE_HEIGHT) as u16,
+            cell_height: f32::from(line_height) as u16,
         });
 
         let frame = self.session.frame();
@@ -489,7 +507,7 @@ impl TerminalView {
         let runs = frame
             .runs
             .into_iter()
-            .map(|run| prepare_run(run, &base, cell_width, &text_system))
+            .map(|run| prepare_run(font_size, run, &base, cell_width, &text_system))
             .collect();
         let composing = (!self.composing.is_empty()).then(|| {
             let text = SharedString::from(self.composing.clone());
@@ -504,9 +522,10 @@ impl TerminalView {
                 }),
                 strikethrough: None,
             };
-            text_system.shape_line(text, FONT_SIZE, &[run], None)
+            text_system.shape_line(text, font_size, &[run], None)
         });
         Prepared {
+            line_height,
             cell_width,
             background: color(frame.background),
             runs,
@@ -525,6 +544,7 @@ struct PreparedRun {
 }
 
 struct Prepared {
+    line_height: Pixels,
     cell_width: Pixels,
     background: Hsla,
     runs: Vec<PreparedRun>,
@@ -537,6 +557,7 @@ fn color(c: Rgb) -> Hsla {
 }
 
 fn prepare_run(
+    font_size: Pixels,
     run: Run,
     base: &Font,
     cell_width: Pixels,
@@ -573,7 +594,7 @@ fn prepare_run(
         column: run.column,
         cells: run.cells,
         background: run.style.background.map(color),
-        text: text_system.shape_line(text, FONT_SIZE, &[style], force_width),
+        text: text_system.shape_line(text, font_size, &[style], force_width),
     }
 }
 
@@ -581,8 +602,11 @@ impl Prepared {
     fn paint(self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut App) {
         let cell = |line: usize, column: usize, cells: usize| Bounds {
             origin: bounds.origin
-                + point(self.cell_width * column as f32, LINE_HEIGHT * line as f32),
-            size: size(self.cell_width * cells as f32, LINE_HEIGHT),
+                + point(
+                    self.cell_width * column as f32,
+                    self.line_height * line as f32,
+                ),
+            size: size(self.cell_width * cells as f32, self.line_height),
         };
 
         window.paint_quad(fill(bounds, self.background));
@@ -600,12 +624,13 @@ impl Prepared {
                 _ if !focused => outline(area, color, BorderStyle::Solid),
                 // Translucent, so the character below stays readable.
                 CursorStyle::Block => fill(area, color.opacity(0.55)),
-                CursorStyle::Beam => {
-                    fill(Bounds::new(area.origin, size(px(2.), LINE_HEIGHT)), color)
-                }
+                CursorStyle::Beam => fill(
+                    Bounds::new(area.origin, size(px(2.), self.line_height)),
+                    color,
+                ),
                 CursorStyle::Underline => fill(
                     Bounds::new(
-                        area.origin + point(px(0.), LINE_HEIGHT - px(2.)),
+                        area.origin + point(px(0.), self.line_height - px(2.)),
                         size(area.size.width, px(2.)),
                     ),
                     color,
@@ -619,12 +644,19 @@ impl Prepared {
             let origin = cell(run.line, run.column, run.cells).origin;
             let _ = run
                 .text
-                .paint(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
+                .paint(origin, self.line_height, TextAlign::Left, None, window, cx);
         }
         if let (Some(text), Some((area, ..))) = (&self.composing, cursor) {
-            let covered = Bounds::new(area.origin, size(text.width(), LINE_HEIGHT));
+            let covered = Bounds::new(area.origin, size(text.width(), self.line_height));
             window.paint_quad(fill(covered, self.background));
-            let _ = text.paint(area.origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
+            let _ = text.paint(
+                area.origin,
+                self.line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
     }
 }
@@ -699,11 +731,11 @@ impl EntityInputHandler for TerminalView {
         let cursor = self.session.frame().cursor?;
         let offset = point(
             self.layout.cell_width * cursor.column as f32,
-            LINE_HEIGHT * cursor.line as f32,
+            self.layout.line_height * cursor.line as f32,
         );
         Some(Bounds::new(
             element.origin + offset,
-            size(self.layout.cell_width, LINE_HEIGHT),
+            size(self.layout.cell_width, self.layout.line_height),
         ))
     }
 
@@ -772,6 +804,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
                 this.copy_selection(cx);
             }))
+            .on_action(cx.listener(|_, _: &FontLarger, _, cx| crate::settings::zoom(1, cx)))
+            .on_action(cx.listener(|_, _: &FontSmaller, _, cx| crate::settings::zoom(-1, cx)))
+            .on_action(cx.listener(|_, _: &FontReset, _, cx| crate::settings::zoom(0, cx)))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                 if !this.menu_key("tab", cx) {

@@ -74,6 +74,8 @@ do not need it to use termirust.
 
 ## What works today
 
+- Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.
+
 ### Hosts and credentials
 
 - The host list shows the operating system detected after SSH login.
@@ -325,6 +327,7 @@ shortcuts to their defaults.
 
 | Action | Windows / Linux | macOS |
 |---|---|---|
+| Larger / smaller / reset | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Command palette | Ctrl+Shift+P | Cmd+K |
 | New local terminal | Ctrl+Shift+T | Cmd+T |
 | Close terminal | Ctrl+Shift+W | Cmd+W |

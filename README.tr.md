@@ -74,6 +74,8 @@ termirust'ı kullanmak için gerekmez.
 
 ## Şu an çalışanlar
 
+- Ayarlardan terminal yazı tipini ve boyutunu seçebilir veya Ctrl+tekerlek ile yakınlaştırabilirsin.
+
 ### Sunucular ve giriş bilgileri
 
 - Sunucu listesinde SSH bağlantısından sonra algılanan işletim sisteminin simgesi görünür.
@@ -333,6 +335,7 @@ kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
 
 | İşlem | Windows / Linux | macOS |
 |---|---|---|
+| Büyüt / küçült / sıfırla | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Komut paleti | Ctrl+Shift+P | Cmd+K |
 | Yeni yerel terminal | Ctrl+Shift+T | Cmd+T |
 | Terminali kapat | Ctrl+Shift+W | Cmd+W |

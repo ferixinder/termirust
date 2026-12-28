@@ -378,6 +378,9 @@ impl Session {
         }
     }
 
+    pub fn reports_mouse(&self) -> bool {
+        self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
+    }
     /// Whether a full-screen program such as an editor is open.
     pub fn is_alternate(&self) -> bool {
         self.term.lock().mode().contains(TermMode::ALT_SCREEN)

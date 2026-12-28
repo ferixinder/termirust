@@ -29,6 +29,9 @@ pub enum ShortcutAction {
     TogglePanel,
     OpenSettings,
     Copy,
+    FontLarger,
+    FontSmaller,
+    FontReset,
     Paste,
     FocusSuggestions,
     PageUp,
@@ -36,7 +39,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::OpenPalette,
         Self::NewTerminal,
         Self::CloseTab,
@@ -47,6 +50,9 @@ impl ShortcutAction {
         Self::TogglePanel,
         Self::OpenSettings,
         Self::Copy,
+        Self::FontLarger,
+        Self::FontSmaller,
+        Self::FontReset,
         Self::Paste,
         Self::FocusSuggestions,
         Self::PageUp,
@@ -65,6 +71,9 @@ impl ShortcutAction {
             Self::TogglePanel => "toggle_panel",
             Self::OpenSettings => "open_settings",
             Self::Copy => "copy",
+            Self::FontLarger => "font-larger",
+            Self::FontSmaller => "font-smaller",
+            Self::FontReset => "font-reset",
             Self::Paste => "paste",
             Self::FocusSuggestions => "focus_suggestions",
             Self::PageUp => "page_up",
@@ -87,9 +96,14 @@ impl ShortcutAction {
             | Self::ToggleBroadcast
             | Self::TogglePanel
             | Self::OpenSettings => ShortcutGroup::Workspace,
-            Self::Copy | Self::Paste | Self::FocusSuggestions | Self::PageUp | Self::PageDown => {
-                ShortcutGroup::Terminal
-            }
+            Self::FontLarger
+            | Self::FontSmaller
+            | Self::FontReset
+            | Self::Copy
+            | Self::Paste
+            | Self::FocusSuggestions
+            | Self::PageUp
+            | Self::PageDown => ShortcutGroup::Terminal,
         }
     }
 
@@ -105,6 +119,9 @@ impl ShortcutAction {
             Self::TogglePanel => Msg::ShortcutTogglePanel,
             Self::OpenSettings => Msg::NavSettings,
             Self::Copy => Msg::ShortcutCopy,
+            Self::FontLarger => Msg::FontLarger,
+            Self::FontSmaller => Msg::FontSmaller,
+            Self::FontReset => Msg::FontReset,
             Self::Paste => Msg::ShortcutPaste,
             Self::FocusSuggestions => Msg::ShortcutFocusSuggestions,
             Self::PageUp => Msg::ShortcutPageUp,
@@ -186,6 +203,27 @@ impl ShortcutAction {
                     "ctrl-shift-c"
                 }
             }
+            Self::FontLarger => {
+                if mac {
+                    "cmd-+"
+                } else {
+                    "ctrl-+"
+                }
+            }
+            Self::FontSmaller => {
+                if mac {
+                    "cmd--"
+                } else {
+                    "ctrl--"
+                }
+            }
+            Self::FontReset => {
+                if mac {
+                    "cmd-0"
+                } else {
+                    "ctrl-0"
+                }
+            }
             Self::Paste => {
                 if mac {
                     "cmd-v"
@@ -218,6 +256,9 @@ impl ShortcutAction {
             Self::TogglePanel => Box::new(workspace::TogglePanel),
             Self::OpenSettings => Box::new(workspace::OpenSettings),
             Self::Copy => Box::new(terminal_view::Copy),
+            Self::FontLarger => Box::new(terminal_view::FontLarger),
+            Self::FontSmaller => Box::new(terminal_view::FontSmaller),
+            Self::FontReset => Box::new(terminal_view::FontReset),
             Self::Paste => Box::new(terminal_view::Paste),
             Self::FocusSuggestions => Box::new(terminal_view::FocusSuggestions),
             Self::PageUp => Box::new(terminal_view::PageUp),

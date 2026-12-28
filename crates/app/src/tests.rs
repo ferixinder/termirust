@@ -708,6 +708,39 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn terminal_font_zoom(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    for (key, expected) in [("+", Some(15)), ("-", Some(14)), ("0", None)] {
+        window.press(
+            &format!(
+                "{}-{key}",
+                if cfg!(target_os = "macos") {
+                    "cmd"
+                } else {
+                    "ctrl"
+                }
+            ),
+            cx,
+        );
+        cx.read(|cx| assert_eq!(settings::settings(cx).terminal_size, expected));
+    }
+    window.act(cx, |_, cx| {
+        shortcuts::set(
+            shortcuts::ShortcutAction::FontSmaller,
+            &gpui_kit::Keystroke::parse("ctrl-shift-m").expect("key"),
+            false,
+            cx,
+        )
+        .expect("reassign")
+    });
+    window.press("ctrl--", cx);
+    window.wait("Ctrl+Minus", cx, |_| server.typed().contains('\x1f'));
+}
+#[gpui_kit::test]
 fn theme_changes_an_open_terminal(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme as _;
     use theme::ThemeChoice::*;
