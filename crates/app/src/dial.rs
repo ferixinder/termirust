@@ -297,6 +297,7 @@ impl Dial {
                 }
             }
         });
+        let detected = asker.clone();
         let connecting = cx.background_spawn(async move {
             complete(&mut target, &asker).await?;
             termirust_ssh::connect(target, trusted, asker, Some(report)).await
@@ -306,6 +307,13 @@ impl Dial {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(connection) => {
                     this.keep_answers(window, cx);
+                    if let Some(system) = detected.system.get().copied().flatten() {
+                        crate::system::detect(
+                            this.host,
+                            crate::system::Detection::Identified(system),
+                            cx,
+                        );
+                    }
                     cx.emit(DialEvent::Connected(connection));
                 }
                 Err(err) => {

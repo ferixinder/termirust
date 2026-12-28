@@ -74,6 +74,8 @@ do not need it to use termirust.
 
 ## What works today
 
+The host list shows the operating system detected after SSH login.
+
 ### Hosts and credentials
 
 - Hosts in nested groups. A host inherits the login, port, proxy and other settings of its

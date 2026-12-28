@@ -165,6 +165,8 @@ pub type PromptFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Called from the SSH runtime. A UI can enqueue each prompt and return a
 /// future reading a reply channel. Returning None cancels a credential prompt.
 pub trait Prompter: Send + Sync + 'static {
+    /// The destination's untrusted SSH identification, before authentication.
+    fn identification(&self, _id: &[u8]) {}
     fn verify_host_key(&self, prompt: HostKeyPrompt) -> PromptFuture<'_, bool>;
     fn password(&self, peer: Peer) -> PromptFuture<'_, Option<Secret>>;
     fn key_passphrase(&self, peer: Peer) -> PromptFuture<'_, Option<Secret>>;

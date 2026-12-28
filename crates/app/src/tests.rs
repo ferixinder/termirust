@@ -708,6 +708,38 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn connected_host_gets_system_icon(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.wait("Ubuntu icon", cx, |cx| {
+        cx.read(|cx| data(cx).systems.contains_key(&host))
+    });
+    window.act(cx, |window, _| {
+        let _ = window.find(("os/ubuntu.svg", 0usize));
+    });
+}
+
+#[gpui_kit::test]
+fn unknown_banner_uses_a_separate_channel_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::with_id(0, server::Echo::On, "SSH-2.0-OpenSSH_9.6p1");
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    window.wait("Debian icon", cx, |cx| {
+        cx.read(|cx| data(cx).systems.get(&host) == Some(&termirust_vault::OperatingSystem::Debian))
+    });
+    window.connect(host, cx);
+    window.wait_for_shells(2, cx);
+    assert_eq!(server.typed().matches("/etc/os-release").count(), 1);
+}
+
+#[gpui_kit::test]
 fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();

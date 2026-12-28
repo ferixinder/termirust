@@ -273,6 +273,7 @@ pub enum Question {
 
 /// Passes questions of a connection on to the UI.
 pub struct Asker {
+    pub system: std::sync::OnceLock<Option<termirust_vault::OperatingSystem>>,
     questions: Sender<Question>,
     trusted: Arc<Trusted>,
     passwords: Mutex<Vec<Option<Secret>>>,
@@ -287,6 +288,7 @@ impl Asker {
         Self {
             questions,
             trusted,
+            system: Default::default(),
             passwords: Mutex::new(passwords),
         }
     }
@@ -339,6 +341,11 @@ impl Asker {
 }
 
 impl Prompter for Asker {
+    fn identification(&self, id: &[u8]) {
+        self.system
+            .get_or_init(|| crate::system::identification(id));
+    }
+
     fn verify_host_key(&self, prompt: HostKeyPrompt) -> PromptFuture<'_, bool> {
         Box::pin(async move {
             let endpoint = prompt.peer.endpoint.clone();

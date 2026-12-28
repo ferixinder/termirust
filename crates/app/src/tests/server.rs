@@ -26,11 +26,16 @@ impl Server {
     }
 
     pub fn configured(mosh_port: u16, echo: Echo) -> Self {
+        Self::with_id(mosh_port, echo, "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13")
+    }
+
+    pub fn with_id(mosh_port: u16, echo: Echo, id: &'static str) -> Self {
         let runtime = Runtime::new().expect("runtime");
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let public = key.public_key().to_openssh().expect("public key");
         let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
         let mut config = server::Config::default();
+        config.server_id = russh::SshId::Standard(id.into());
         // Never ask the developer's SSH agent for identities.
         config.methods = russh::MethodSet::from(&[russh::MethodKind::Password][..]);
         config.keys = vec![key];
@@ -148,7 +153,10 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
         self.typed.lock().expect("lock").extend(command);
-        if command.ends_with(b"LC_ALL=C.UTF-8") && self.mosh_port != 0 {
+        if command == b"cat /etc/os-release 2>/dev/null || uname -s" {
+            session.data(id, b"ID=debian\n".to_vec())?;
+            session.exit_status_request(id, 0)?;
+        } else if command.ends_with(b"LC_ALL=C.UTF-8") && self.mosh_port != 0 {
             let reply = format!("MOSH CONNECT {} AAAAAAAAAAAAAAAAAAAAAA\n", self.mosh_port);
             session.data(id, reply.into_bytes())?;
             session.exit_status_request(id, 0)?;

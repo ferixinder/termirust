@@ -35,6 +35,7 @@ mod sign_in;
 mod store;
 mod sync;
 mod sync_page;
+mod system;
 mod templates;
 mod terminal_view;
 #[cfg(test)]

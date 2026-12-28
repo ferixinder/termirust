@@ -19,6 +19,7 @@ use crate::settings;
 #[derive(Default)]
 pub struct Data {
     pub hosts: Vec<Host>,
+    pub systems: std::collections::HashMap<HostId, termirust_vault::OperatingSystem>,
     pub groups: Vec<Group>,
     pub identities: Vec<Identity>,
     pub keys: Vec<SshKey>,
@@ -47,6 +48,11 @@ impl Data {
     fn load(vault: &Vault) -> Result<Self> {
         let mut data = Self {
             hosts: vault.list()?,
+            systems: vault
+                .list::<termirust_vault::HostSystem>()?
+                .into_iter()
+                .map(|r| (r.host, r.system))
+                .collect(),
             groups: vault.list()?,
             identities: vault.list()?,
             keys: vault.list()?,
@@ -237,6 +243,7 @@ pub enum State {
 }
 
 pub struct Store {
+    pub probed: std::collections::HashSet<HostId>,
     pub state: State,
     pub data: Data,
     /// Counts how often the records were read again. The command history does not count.
@@ -273,6 +280,7 @@ pub fn init(keys: Arc<dyn DeviceKeys>, cx: &mut App) {
         })
         .detach();
         Store {
+            probed: Default::default(),
             pending: None,
             state: State::Opening,
             data: Data::default(),

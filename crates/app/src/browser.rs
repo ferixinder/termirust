@@ -362,8 +362,9 @@ impl Browser {
 
     fn start_sftp(&mut self, connection: Connection, window: &mut Window, cx: &mut Context<Self>) {
         self.set_state(State::Opening, window, cx);
+        let session = connection.clone();
         let opened = cx.background_spawn(async move {
-            let stream = connection.open_sftp_stream().await;
+            let stream = session.open_sftp_stream().await;
             let stream = stream.map_err(|err| error_text(&err))?;
             Place::remote(stream).await.map_err(|err| match err {
                 // This is all that is seen of a server whose SFTP program does not start.
@@ -376,6 +377,13 @@ impl Browser {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(place) => {
                     this.set_state(State::Ready(place), window, cx);
+                    if let Some(Source::Host(host)) = this.source {
+                        crate::system::detect(
+                            host,
+                            crate::system::Detection::Probe(connection),
+                            cx,
+                        );
+                    }
                     this.go_back(window, cx);
                 }
                 Err(msg) => this.set_state(State::Failed(t(msg, cx)), window, cx),

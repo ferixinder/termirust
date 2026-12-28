@@ -535,6 +535,13 @@ impl Writer<'_> {
 
     /// Keeps an empty row, so that syncing can tell other devices about the deletion.
     pub fn delete<T: Record>(&self, id: Uuid) -> Result<()> {
+        if T::KIND == crate::Host::KIND {
+            for record in self.list::<crate::HostSystem>()? {
+                if record.host.uuid() == id {
+                    self.delete::<crate::HostSystem>(record.id.uuid())?;
+                }
+            }
+        }
         let revision = self.next_revision(id, T::KIND)?;
         self.store(id, T::KIND, revision, now_millis(), None)
     }
@@ -924,6 +931,38 @@ mod tests {
     use super::*;
     use crate::{Host, Identity, IdentityId};
     use zeroize::Zeroizing;
+
+    #[test]
+    fn local_system_follows_host() {
+        let f = Fixture::new();
+        let h = host("a");
+        let vault = f.unlocked();
+        vault.put(&h).expect("stored host");
+        let id = crate::SystemId::new();
+        vault
+            .put(&crate::HostSystem {
+                id,
+                host: h.id,
+                system: crate::OperatingSystem::Ubuntu,
+            })
+            .expect("stored system");
+        drop(vault);
+        let vault = f.unlocked();
+        assert_eq!(
+            vault
+                .get::<crate::HostSystem>(id.uuid())
+                .expect("read system")
+                .system,
+            crate::OperatingSystem::Ubuntu
+        );
+        vault.delete::<Host>(h.id.uuid()).expect("deleted host");
+        assert!(
+            vault
+                .list::<crate::HostSystem>()
+                .expect("listed systems")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn records_survive_reopening() {

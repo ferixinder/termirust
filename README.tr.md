@@ -74,6 +74,8 @@ termirust'ı kullanmak için gerekmez.
 
 ## Şu an çalışanlar
 
+Sunucu listesinde SSH bağlantısından sonra algılanan işletim sisteminin simgesi görünür.
+
 ### Sunucular ve giriş bilgileri
 
 - İç içe gruplar. Sunucu; giriş bilgisi, port, vekil sunucu gibi ayarları grubundan alır,

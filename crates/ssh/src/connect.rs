@@ -44,6 +44,20 @@ pub(crate) struct Link {
 }
 
 impl Connection {
+    pub async fn os_release(&self) -> Option<crate::ExecOutput> {
+        let connection = self.clone();
+        run(async move {
+            deadline(
+                Duration::from_secs(2),
+                connection.exec("cat /etc/os-release 2>/dev/null || uname -s", 4096),
+            )
+            .await
+        })
+        .await
+        .ok()
+        .filter(|out| out.exit_status == Some(0))
+    }
+
     /// The TCP peer for a direct connection, never a proxy or jump host.
     pub fn direct_peer(&self) -> Option<std::net::SocketAddr> {
         self.0.direct_peer
@@ -436,6 +450,19 @@ impl Handler {
 
 impl client::Handler for Handler {
     type Error = Error;
+
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Error> {
+        let id = session.remote_sshid();
+        if self.peer.is_destination {
+            self.prompter.identification(id);
+        }
+        Ok(())
+    }
 
     async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<(), Error> {
         let text = display_text(banner, self.banner_budget, true);

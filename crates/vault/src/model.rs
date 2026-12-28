@@ -81,6 +81,35 @@ ids! {
     LogId for SessionLog = 9,
     HistoryId for CommandHistory = 10,
     TemplateId for WorkspaceTemplate = 11,
+    SystemId for HostSystem = 12,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct HostSystem {
+    pub id: SystemId,
+    pub host: HostId,
+    pub system: OperatingSystem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperatingSystem {
+    Ubuntu,
+    Debian,
+    Fedora,
+    RedHat,
+    CentOs,
+    Rocky,
+    AlmaLinux,
+    Arch,
+    Alpine,
+    OpenSuse,
+    RaspberryPi,
+    Amazon,
+    Linux,
+    FreeBsd,
+    MacOs,
+    Windows,
 }
 
 #[derive(Serialize, Deserialize)]
