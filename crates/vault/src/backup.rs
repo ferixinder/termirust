@@ -161,7 +161,12 @@ fn split(mut records: &[u8]) -> Option<Vec<(u8, Uuid, &[u8])>> {
         let (len, rest) = rest.split_first_chunk::<4>()?;
         let (data, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
         let id = Uuid::from_bytes(*id);
-        if crate::local_only(kind) || decode_id(kind, data)? != id {
+        // An older version can have put these in.
+        if crate::local_only(kind) {
+            records = rest;
+            continue;
+        }
+        if decode_id(kind, data)? != id {
             return None;
         }
         out.push((kind, id, data));
