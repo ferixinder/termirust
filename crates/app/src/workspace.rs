@@ -131,6 +131,8 @@ pub struct Workspace {
     home: Home,
     explorer: Entity<Explorer>,
     panel_visible: bool,
+    /// The same on the home page, which already shows the hosts.
+    home_panel: bool,
     detail: Option<Detail>,
     tabs: Vec<Tab>,
     /// The tab in front, or `None` for the detail page.
@@ -177,6 +179,7 @@ impl Workspace {
             home,
             explorer,
             panel_visible: true,
+            home_panel: false,
             detail: None,
             tabs: Vec::new(),
             active: None,
@@ -566,10 +569,31 @@ impl Workspace {
         }
     }
 
+    fn at_home(&self) -> bool {
+        self.active.is_none() && self.detail.is_none()
+    }
+
+    fn panel(&mut self) -> &mut bool {
+        if self.at_home() {
+            &mut self.home_panel
+        } else {
+            &mut self.panel_visible
+        }
+    }
+
+    pub(crate) fn panel_shown(&self) -> bool {
+        if self.at_home() {
+            self.home_panel
+        } else {
+            self.panel_visible
+        }
+    }
+
     fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         // A second click on the open section hides the panel.
         let current = self.explorer.read(cx).section() == section;
-        self.panel_visible = !(self.panel_visible && current);
+        let panel = self.panel();
+        *panel = !(*panel && current);
         if !current {
             self.explorer
                 .update(cx, |explorer, cx| explorer.show(section, window, cx));
@@ -1344,7 +1368,7 @@ impl Workspace {
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let current = self.panel_visible.then(|| self.explorer.read(cx).section());
+        let current = self.panel_shown().then(|| self.explorer.read(cx).section());
         let detail_kind = self
             .active
             .is_none()
@@ -1366,7 +1390,7 @@ impl Workspace {
                 Button::new("home")
                     .ghost()
                     .icon(IconName::House)
-                    .selected(self.active.is_none() && self.detail.is_none())
+                    .selected(self.at_home())
                     .tooltip(t(Msg::Home, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
             )
@@ -1455,7 +1479,8 @@ impl Workspace {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
-                this.panel_visible = !this.panel_visible;
+                let panel = this.panel();
+                *panel = !*panel;
                 cx.notify();
             }))
     }
@@ -1480,7 +1505,7 @@ impl Render for Workspace {
                                 resizable_panel()
                                     .size(px(270.))
                                     .size_range(px(200.)..px(480.))
-                                    .visible(self.panel_visible)
+                                    .visible(self.panel_shown())
                                     .child(self.explorer.clone()),
                             )
                             .child(resizable_panel().child(self.render_main(cx))),

@@ -329,6 +329,7 @@ fn click_with(window: &Window, row: usize, modifiers: Modifiers, cx: &mut TestAp
 #[gpui_kit::test]
 fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -376,6 +377,7 @@ fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let group = folder("group", None);
     let inside = place("inside", Some(group.id));
     change(cx, move |w| {
@@ -399,6 +401,7 @@ fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let group = folder("group", None);
     let mut leaves = place("leaves", Some(group.id));
     let stays = place("stays", Some(group.id));
@@ -2058,17 +2061,37 @@ fn home_lists_nested_hosts_and_searches_all_groups(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn home_opens_host_menu(cx: &mut TestAppContext) {
+fn home_opens_host_and_group_menus(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| {
+        w.put(&folder("group", None))?;
+        w.put(&place("server", None))
+    });
+    for card in 0..2usize {
+        window.act(cx, |w, cx| {
+            w.click_with_options(
+                ("home-card", card),
+                ClickOptions::new().with_button(MouseButton::Right),
+                cx,
+            )
+        });
+        window.wait_for("popup-menu", cx);
+        window.press("escape", cx);
+    }
+}
+
+#[gpui_kit::test]
+fn the_side_panel_opens_on_the_home_page_only_when_asked(cx: &mut TestAppContext) {
     let window = open(cx);
     change(cx, |w| w.put(&place("server", None)));
-    window.act(cx, |w, cx| {
-        w.click_with_options(
-            ("home-card", 0usize),
-            ClickOptions::new().with_button(MouseButton::Right),
-            cx,
-        )
-    });
-    window.wait_for("popup-menu", cx);
+    let shown = |cx: &TestAppContext| cx.read(|cx| window.workspace.read(cx).panel_shown());
+    assert!(!shown(cx));
+    window.click(("section", Section::Hosts as usize), cx);
+    assert!(shown(cx));
+    window.click("home", cx);
+    assert!(!shown(cx));
+    window.click("settings", cx);
+    assert!(shown(cx));
 }
 
 #[gpui_kit::test]

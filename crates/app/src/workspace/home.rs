@@ -156,6 +156,7 @@ impl Home {
 impl Workspace {
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail = None;
+        self.home_panel = false;
         self.activate(None, window, cx);
         self.home.focus.focus(window, cx);
     }
@@ -334,15 +335,12 @@ impl Workspace {
                     this.open_card(i, window, cx)
                 }
             }));
-        if host.is_some() {
-            body.context_menu(move |menu, _, cx| match explorer.upgrade() {
-                Some(e) => e.read(cx).menu(host, menu, &explorer, cx),
-                None => menu,
-            })
-            .into_any_element()
-        } else {
-            body.into_any_element()
-        }
+        let item = card.item;
+        body.context_menu(move |menu, _, cx| match explorer.upgrade() {
+            Some(e) => e.read(cx).menu(Some(item), menu, &explorer, cx),
+            None => menu,
+        })
+        .into_any_element()
     }
 
     fn home_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -507,10 +507,11 @@ impl Explorer {
         [here.copied().collect(), synced.copied().collect()]
     }
 
-    /// The menu for the selected entries, and for the section below that.
+    /// The menu for the selected entries, and for the section below that. The home page asks
+    /// for one of its own entries instead.
     pub fn menu(
         &self,
-        host: Option<HostId>,
+        item: Option<Item>,
         menu: PopupMenu,
         this: &WeakEntity<Self>,
         cx: &App,
@@ -533,15 +534,15 @@ impl Explorer {
                 .icon(IconName::Trash)
                 .on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(id) = host {
-                            this.delete_items(HashSet::from([Item::Host(id)]), false, window, cx)
+                        if let Some(item) = item {
+                            this.delete_items(HashSet::from([item]), with_content, window, cx)
                         } else {
                             this.delete(with_content, window, cx)
                         }
                     });
                 })
         };
-        let chosen = host.map_or_else(|| self.chosen(), |id| vec![Item::Host(id)]);
+        let chosen = item.map_or_else(|| self.chosen(), |item| vec![item]);
         let mut menu = menu;
         if let [item] = chosen[..] {
             menu = match item {
@@ -659,7 +660,7 @@ impl Explorer {
             }
             menu = menu.separator();
         }
-        for &new in host.map_or(self.section, |_| Section::Hosts).creates() {
+        for &new in item.map_or(self.section, |_| Section::Hosts).creates() {
             let this = this.clone();
             menu = menu.item(
                 PopupMenuItem::new(t(new.title(), cx))
