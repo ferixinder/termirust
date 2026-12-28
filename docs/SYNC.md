@@ -586,7 +586,8 @@ Use `Authorization: Bearer <base64url token>` for sessions. Keep secrets out of 
   Require [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446), no early data.
   1. Existing reverse proxy handles certificates including ACME. The relay cannot see
      its TLS, so shipped proxy examples and docs set TLS 1.3 only and early data off,
-     and the client itself refuses anything below 1.3. Allow plain HTTP
+     and the client itself refuses anything below 1.3. The exception is the shared proxy of
+     Coolify, which also offers TLS 1.2 to browsers. Allow plain HTTP
      only on its loopback or private socket hop. Trust only configured proxy headers.
   2. Serve supplied certificate chain and key with rustls. In both modes verify
      hostname and chain like the system does, including authorities that the user or a

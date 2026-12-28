@@ -7,8 +7,8 @@
 termirust; Windows, macOS ve Linux için Rust ve [GPUI](https://gpui.rs) ile yazılmış açık
 kaynaklı bir SSH istemcisi. Sunucularını, giriş bilgilerini ve anahtarlarını kendi
 bilgisayarındaki şifreli bir kasada saklar. Bulut hizmeti ve telemetri yoktur. Birkaç bilgisayarını
-aynı tutmak istersen kendi küçük eşitleme sunucunu çalıştırabilirsin. Açılışta ve günde bir kez GitHub'a yeni sürüm olup olmadığını sorar; bunu
-ayarlardan kapatabilirsin.
+aynı tutmak istersen kendi küçük eşitleme sunucunu çalıştırabilirsin. Açılışta ve günde bir kez
+GitHub'a yeni sürüm olup olmadığını sorar; bunu ayarlardan kapatabilirsin.
 
 Her gün birden çok sunucuda çalışan ve abonelikli SSH istemcilerine, tamamen kendi
 bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
@@ -24,6 +24,7 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 ## İçindekiler
 
 - [İlkeler](#ilkeler)
+- [Kurulum](#kurulum)
 - [Şu an çalışanlar](#şu-an-çalışanlar)
 - [Planlananlar](#planlananlar)
 - [Gizli bilgilerin nasıl korunuyor?](#gizli-bilgilerin-nasıl-korunuyor)
@@ -44,6 +45,30 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 - **Güvenlik.** Bir sunucu hakkında kaydettiğin her şey, adı ve adresi dahil şifrelenir.
   Sunucunun anahtarı tanınmıyorsa veya değişmişse sen karar verene kadar bağlantı kurulmaz.
 
+## Kurulum
+
+En yeni sürümü [sürümler sayfasından](https://github.com/ferixinder/termirust/releases/latest) indir,
+klasöre çıkar ve `termirust` programını başlat. Ayrıca bir şey kurman gerekmez.
+
+| Sistem | Dosya |
+|---|---|
+| Windows, 64 bit | `termirust-…-x86_64-pc-windows-msvc.zip` |
+| macOS, Apple işlemci | `termirust-…-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `termirust-…-x86_64-apple-darwin.tar.gz` |
+| Linux, 64 bit | `termirust-…-x86_64-unknown-linux-gnu.tar.gz` |
+
+- **Programlar henüz imzalı değil.** Bu yüzden Windows ve macOS ilk açılışta uyarabilir veya
+  engelleyebilir. Windows'ta **Ek bilgi → Yine de çalıştır**'ı seç. macOS'ta **Sistem Ayarları →
+  Gizlilik ve Güvenlik** bölümünden izin ver. Dosyaların sağlama toplamları sürüm sayfasındaki
+  `SHA256SUMS` dosyasında.
+- Linux programı Ubuntu 24.04 üzerinde derlenir. Daha eski bir sistemde açılmayabilir; orada
+  [kaynak koddan derle](#kaynak-koddan-derleme).
+- Güncellemek için programı yenisiyle değiştir. Verilerin [başka bir
+  klasörde](#kaynak-koddan-derleme) durur. Yeni sürüm çıkınca termirust haber verir.
+
+Adı `termirust-sync` ile başlayan dosyalar [eşitleme sunucusudur](#kendi-sunucunla-eşitleme).
+termirust'ı kullanmak için gerekmez.
+
 ## Şu an çalışanlar
 
 ### Sunucular ve giriş bilgileri
@@ -53,6 +78,10 @@ bilgisayarında kalan bir alternatif arayanlar için geliştiriliyor.
 - Etiketler, notlar ve ad, adres, grup ve etiketlerde arama.
 - Birden çok sunucuda kullanılabilen girişler ve anahtarlar, OpenSSH sertifikaları dahil.
 - Sunucuya bağlanmak, komut parçası çalıştırmak veya bir sayfayı açmak için komut paleti.
+- Yan panelde sağ tıklayarak bağlan, dosyaları aç, düzenle veya sil. Ctrl ya da Cmd ve Shift ile
+  birkaç kayıt seçip hepsini birden silebilirsin. Bir grup, içindeki her şeyle birlikte silinebilir.
+
+![Yan panelde web-2 sunucusunun menüsü](docs/images/menu.tr.png)
 
 ### SSH ve terminal
 
@@ -126,10 +155,22 @@ Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
 - Her şey bilgisayarından çıkmadan şifrelenir. Sunucu içeriği okuyamaz.
 - Kapatmadığın sürece parolalar ve özel anahtarlar da eşitlenir.
 - Yeni bilgisayar sunucunun adresi, bir kullanıcı adı ve parolayla giriş yapar ve her şeyi hemen
-  alır. Başka bir bilgisayardan alınan kodla da eklenebilir.
+  alır; bunu ilk açılışta da yapabilirsin. Başka bir bilgisayardan alınan kodla da eklenebilir.
+- Tüm sunucuları veya yalnızca seçtiklerini eşitle. Sağ tık menüsündeki **Yalnızca bu
+  bilgisayarda** bir sunucuyu veya grubu diğer bilgisayarlara göndermez.
 - Bir kayıt iki bilgisayarda birden değiştiyse hangisinin kalacağını sen seçersin.
-- Kaybolan bir bilgisayarı istediğin an çıkarabilirsin. Hiç bilgisayarın kalmazsa kurtarma kodu
-  her şeyi geri getirir.
+- Bir bilgisayarı istediğin an çıkarabilirsin. Artık yeni bir şey almaz ve termirust'ın kilidi
+  açıkken sunucuya ilk ulaştığında eşitlenen sunucuları, girişleri ve komut parçalarını siler. Bir
+  hırsız bunu engelleyebilir, bu yüzden çalınma durumunda parolalarını değiştir.
+- Hiç bilgisayarın kalmazsa kurtarma kodu her şeyi geri getirir.
+
+![Sunucu adresi, kullanıcı adı ve parolayla ilk açılış sayfası](docs/images/signin.tr.png)
+
+Eşitleme sunucusunun kendi sayfası da var. Adresini tarayıcıda aç, aynı kullanıcı adı ve parolayla
+girip bilgisayarlarını gör ve kilitle. Yönetici, hesapları da orada yönetir. Sayfada kimse kayıtlı
+sunucuları veya parolaları göremez.
+
+![İki bilgisayar ve bir hesapla eşitleme sunucusunun sayfası](docs/images/panel.tr.png)
 
 Kurulum için [Kendi eşitleme sunucunu çalıştır](docs/SELF-HOSTING.tr.md) rehberine bak.
 
@@ -151,7 +192,7 @@ Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılab
 
 ![Açık temada bağlı bir terminal](docs/images/light.tr.png)
 
-![Tema, dil, ana parola ve içe aktarma bölümleriyle ayarlar sayfası](docs/images/settings.tr.png)
+![Tema, dil, kısayol ve güncelleme bölümleriyle ayarlar sayfası](docs/images/settings.tr.png)
 
 <details>
 <summary>Aynı uygulamanın İngilizcesi</summary>

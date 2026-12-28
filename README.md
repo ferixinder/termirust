@@ -24,6 +24,7 @@ subscription SSH clients that stays entirely on their machine.
 ## Contents
 
 - [Principles](#principles)
+- [Install](#install)
 - [What works today](#what-works-today)
 - [What is planned](#what-is-planned)
 - [How your secrets are protected](#how-your-secrets-are-protected)
@@ -44,6 +45,29 @@ subscription SSH clients that stays entirely on their machine.
 - **Security.** Everything you save about a server is encrypted, including its name and
   address. An unknown or changed host key stops the connection until you decide.
 
+## Install
+
+Download the newest version from the [releases](https://github.com/ferixinder/termirust/releases/latest),
+unpack it and start `termirust`. There is nothing to install.
+
+| System | File |
+|---|---|
+| Windows, 64-bit | `termirust-…-x86_64-pc-windows-msvc.zip` |
+| macOS, Apple silicon | `termirust-…-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `termirust-…-x86_64-apple-darwin.tar.gz` |
+| Linux, 64-bit | `termirust-…-x86_64-unknown-linux-gnu.tar.gz` |
+
+- **The programs are not signed yet**, so Windows and macOS may warn or refuse at the first start.
+  On Windows choose **More info → Run anyway**. On macOS allow it under **System Settings →
+  Privacy & Security**. `SHA256SUMS` on the release page has the checksums of the files.
+- The Linux program is built on Ubuntu 24.04. On an older system it may not start;
+  [build it from source](#build-from-source) there.
+- To update, replace the program with the new one. Your data is in
+  [another folder](#build-from-source). termirust tells you when there is a new version.
+
+The files that start with `termirust-sync` are the [sync server](#sync-through-your-own-server). You
+do not need it to use termirust.
+
 ## What works today
 
 ### Hosts and credentials
@@ -53,6 +77,10 @@ subscription SSH clients that stays entirely on their machine.
 - Tags, notes and a search over names, addresses, groups and tags.
 - Logins and keys that several hosts can share, including OpenSSH certificates.
 - A command palette to connect to a host, run a snippet or open a page.
+- A right click in the side panel to connect, open files, edit or delete. Select several entries
+  with Ctrl or Cmd and Shift to delete them together. A group can be deleted with everything in it.
+
+![The menu of the host web-2 in the side panel](docs/images/menu.png)
 
 ### SSH and terminals
 
@@ -124,9 +152,23 @@ until you set it up in the settings.
 - Everything is encrypted before it leaves your computer. The server cannot read it.
 - Passwords and private keys are synced too, unless you turn that off.
 - A new computer signs in with the address of your server, a user name and a password, and has
-  everything at once. It can also be added with a code from another computer.
+  everything at once, also at the first start. It can also be added with a code from another
+  computer.
+- Sync all hosts or only the ones you choose. A right click keeps a host or group **Only on this
+  computer**.
 - When a record was changed on two computers at once, you choose which version stays.
-- Remove a lost computer at any time. A recovery code brings everything back when none is left.
+- Remove a computer at any time. It gets nothing new and deletes the synced hosts, logins and
+  snippets when it next reaches the server while termirust is unlocked. A thief can prevent that,
+  so change your passwords after a theft.
+- A recovery code brings everything back when no computer is left.
+
+![The first start page with the server address, user name and password](docs/images/signin.png)
+
+The server has a page of its own. Open its address in a browser and sign in with the same user name
+and password to see your computers and lock them. The admin also manages the accounts there. Nobody
+can see hosts or passwords on it.
+
+![The page of the server with two computers and one account](docs/images/panel.png)
 
 The guide [Run your own sync server](docs/SELF-HOSTING.md) shows how to set it up.
 
@@ -147,7 +189,7 @@ Light, dark and system themes. The interface is available in English and Turkish
 
 ![The light theme with a connected terminal](docs/images/light.png)
 
-![The settings page with theme, language, master password and import](docs/images/settings.png)
+![The settings page with theme, language, shortcuts and updates](docs/images/settings.png)
 
 <details>
 <summary>The same app in Turkish</summary>

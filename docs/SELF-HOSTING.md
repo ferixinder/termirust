@@ -50,17 +50,34 @@ stay inside a VPN or run the program without Docker.
 
 ## With Coolify
 
-Create a resource of the type **Docker Compose Empty** and paste this, with your own address:
+Coolify already has a proxy that gets certificates, so the server goes behind it. Point the domain
+to the machine, create a resource of the type **Docker Compose Empty** and paste this, with your
+own domain in both places:
 
 ```yaml
 services:
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from http://:80 --to 127.0.0.1:8443
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.termirust.rule=Host(`sync.example.org`)
+      - traefik.http.routers.termirust.entryPoints=https
+      - traefik.http.routers.termirust.tls=true
+      - traefik.http.routers.termirust.tls.certresolver=letsencrypt
+      - traefik.http.routers.termirust.service=termirust
+      - traefik.http.services.termirust.loadbalancer.server.port=80
   sync:
     image: ghcr.io/ferixinder/termirust-sync:latest
     restart: unless-stopped
+    network_mode: "service:web"
+    depends_on: [web]
     environment:
-      TERMIRUST_SYNC_ORIGIN: https://sync.example.org:8443
-    ports:
-      - "8443:8443"
+      TERMIRUST_SYNC_ORIGIN: https://sync.example.org
+      TERMIRUST_SYNC_TLS: proxy
+      TERMIRUST_SYNC_TRUSTED_PROXIES: 127.0.0.1
+      TERMIRUST_SYNC_CLIENT_IP_HEADER: x-real-ip
     volumes:
       - data:/data
     read_only: true
@@ -71,14 +88,37 @@ volumes:
   data:
 ```
 
-- Leave **Domains** empty. The program encrypts the connection itself, and the port has to reach
-  it directly. The domain only has to point to the machine.
-- Another port outside is fine, such as `"3423:8443"`. Then the address has that port too. Open it
-  in the firewall.
+- Leave **Domains** empty for both services. The labels tell Coolify's proxy where to send the
+  domain. They are for Traefik, which Coolify uses unless you have chosen another proxy.
+- `web` is there because the server only accepts one known proxy. The two containers share
+  one network, and nothing else reaches the server directly.
+- No port has to be opened besides 80 and 443, which Coolify uses anyway.
 - The container has no shell. For a setup code open the terminal of the server, not of the
   container, and run
   `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - To update, press **Redeploy** with **Pull latest images**. The data stays in the volume.
+- The proxy of Cloudflare can be in front of it. Set **SSL/TLS** to **Full** there; “Flexible” ends
+  in endless redirects. All clients then share the limits of a few Cloudflare addresses.
+- Coolify's proxy also offers TLS 1.2 to browsers. termirust itself only uses TLS 1.3.
+
+**From a port to a domain.** Up to version 0.3.0 this guide opened a port such as 8443 instead. That
+still works for termirust, but browsers warn on the page of the server, and for some domains, such
+as all that end in `.dev`, they refuse to open it. To change over, paste the text above, keep the
+name of your volume and deploy. The server then stops with “the devices know another address or key”.
+In the terminal of the server, tell it the new address:
+
+```sh
+docker volume ls -q | grep _data   # find the volume of this resource
+docker run --rm -v VOLUME:/data \
+  -e TERMIRUST_SYNC_ORIGIN=https://sync.example.org \
+  -e TERMIRUST_SYNC_TLS=proxy \
+  -e TERMIRUST_SYNC_TRUSTED_PROXIES=127.0.0.1 \
+  -e TERMIRUST_SYNC_CLIENT_IP_HEADER=x-real-ip \
+  ghcr.io/ferixinder/termirust-sync:latest endpoint --apply
+```
+
+It starts by itself within a minute. Enter the printed code on every computer under **Change server
+address**, and keep it with the recovery code.
 
 ## Without Docker
 
@@ -166,8 +206,13 @@ takes that back. A server that already had accounts before this version has no a
 it; `termirust-sync accounts` shows the ID. Nobody can see hosts or passwords there.
 
 The password stays in the browser. But the page itself comes from the server: if somebody else
-controls it, do not enter your password there. Without a domain the browser warns, because it does
-not know the key of your server. An account without a password cannot use the page.
+controls it, do not enter your password there. An account without a password cannot use the page.
+
+Without a public certificate (`tls = "self-signed"`) the browser warns, because it does not know the
+key of your server. For domains with HSTS, among them all that end in `.dev` or `.app`, it does not
+open the page at all. termirust itself is not affected.
+
+![The page of the server with two computers and one account](images/panel.png)
 
 ## Look after it
 
