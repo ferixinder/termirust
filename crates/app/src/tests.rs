@@ -1588,6 +1588,9 @@ fn selecting_beyond_the_edge_scrolls(cx: &mut TestAppContext) {
     window.input(&text, cx);
     window.wait("echo", cx, |_| server.typed() == text);
     window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+    window.act(cx, |window, _| window.activate_window());
+    cx.run_until_parked();
+    window.act(cx, |window, _| assert!(window.is_window_active()));
     let mut area = None;
     window.act(cx, |window, cx| {
         let bounds = window.find("terminal").bounds();

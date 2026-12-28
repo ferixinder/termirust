@@ -168,27 +168,26 @@ impl TerminalView {
         if self.completion.matches.is_empty() {
             return false;
         }
+        if key == "escape" {
+            // Stays away until the line changes, so that Tab reaches the shell.
+            self.completion.matches.clear();
+            self.completion.selected = None;
+            cx.notify();
+            return true;
+        }
         let Some(index) = self.completion.selected else {
             // The other keys still belong to the shell, such as the arrows for its history.
-            return match key {
-                "tab" => self.accept(0, cx),
-                "escape" => {
-                    // Stays away until the line changes, so that Tab reaches the shell.
-                    self.completion.matches.clear();
-                    cx.notify();
-                    true
-                }
-                _ => false,
-            };
+            return key == "tab" && self.accept(0, cx);
         };
         let count = self.completion.matches.len();
         match key {
             "up" => self.completion.selected = Some((index + count - 1) % count),
             "down" => self.completion.selected = Some((index + 1) % count),
-            "enter" | "tab" => {
+            "tab" => return self.accept(index, cx),
+            // Must not run a command that was only meant to be completed.
+            "enter" => {
                 self.accept(index, cx);
             }
-            "escape" => self.completion.selected = None,
             _ => return false,
         }
         cx.notify();
@@ -225,6 +224,12 @@ impl TerminalView {
         let left = (self.layout.cell_width * start).min((area.width - WIDTH).max(px(0.)));
         let above = PADDING + LINE_HEIGHT * line as f32;
         let is_low = above > area.height / 2.;
+        let gap = px(4.);
+        let room = if is_low {
+            above - gap
+        } else {
+            area.height - above - LINE_HEIGHT - gap
+        };
         let first = menu.selected.is_none().then_some(0);
         let theme = cx.theme();
         let rows = menu.matches.iter().enumerate().map(|(i, item)| {
@@ -269,12 +274,14 @@ impl TerminalView {
                 .left(left)
                 .w(WIDTH)
                 .max_w_full()
-                .when(is_low, |menu| menu.bottom(area.height - above + px(4.)))
-                .when(!is_low, |menu| menu.top(above + LINE_HEIGHT + px(4.)))
+                .when(is_low, |menu| menu.bottom(area.height - above + gap))
+                .when(!is_low, |menu| menu.top(above + LINE_HEIGHT + gap))
                 .text_sm()
                 .rounded_md()
                 .shadow_md()
-                .overflow_hidden()
+                .max_h(room.max(px(0.)))
+                .overflow_x_hidden()
+                .overflow_y_scroll()
                 .bg(theme.popover)
                 .text_color(theme.popover_foreground)
                 .border_1()

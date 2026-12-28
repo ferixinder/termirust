@@ -717,7 +717,11 @@ impl Render for TerminalView {
         let view = cx.entity();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
-        let (live, selecting) = (self.live, self.selecting);
+        // The release of the button can have gone to another window.
+        if self.selecting && !window.is_window_active() {
+            self.stop_selecting();
+        }
+        let live = self.live;
         let this = cx.weak_entity();
         let grid = canvas(
             {
@@ -731,14 +735,12 @@ impl Render for TerminalView {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                 }
                 prepared.paint(bounds, focused, window, cx);
-                if !selecting {
-                    return;
-                }
                 // The element itself would not hear of the pointer beyond its edges.
                 window.on_mouse_event({
                     let this = this.clone();
                     move |event: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
+                            // Does nothing unless this terminal is selecting.
                             let _ = this.update(cx, |this, cx| this.on_mouse_move(event, cx));
                         }
                     }
