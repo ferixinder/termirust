@@ -539,6 +539,25 @@ async fn password_and_remaining_methods() {
 }
 
 #[tokio::test]
+async fn verification_does_not_fall_back_to_password() {
+    let accepted = key(Algorithm::Ed25519);
+    let state = ServerState {
+        auth_key: Some(accepted.public_key().clone()),
+        ..Default::default()
+    };
+    let server = TestServer::start(state, &[MethodKind::PublicKey, MethodKind::Password]).await;
+    login(&server, password()).await.expect("current login");
+    let other = key(Algorithm::Ed25519);
+    assert!(matches!(
+        login(&server, key_auth(&other, None, None)).await,
+        Err(Error::AuthFailed { .. })
+    ));
+    login(&server, key_auth(&accepted, None, None))
+        .await
+        .expect("verified");
+}
+
+#[tokio::test]
 async fn public_keys_with_ed25519_and_rsa_sha2() {
     let ed25519 = key(Algorithm::Ed25519);
     let rsa = key(Algorithm::Rsa { hash: None });

@@ -141,7 +141,7 @@ impl Connection {
         command: impl Into<String>,
         limit: usize,
     ) -> Result<ExecOutput, Error> {
-        self.capture(command.into(), limit, false, |_, _, _| {})
+        self.capture(command.into(), Vec::new(), limit, false, |_, _, _| {})
             .await
             .map(|(out, _)| out)
     }
@@ -153,11 +153,30 @@ impl Connection {
         limit: usize,
         progress: impl FnMut(&[u8], bool, bool) + Send + 'static,
     ) -> Result<(ExecOutput, bool), Error> {
-        self.capture(command, limit, true, progress).await
+        self.capture(command, Vec::new(), limit, true, progress)
+            .await
+    }
+    pub async fn install_key(&self, line: &str) -> Result<bool, Error> {
+        let input = crate::key_tools::validated(line).ok_or(Error::KeyUnreadable)?;
+        let (out, _) = self
+            .capture(
+                crate::key_tools::command(),
+                input,
+                1024,
+                false,
+                |_, _, _| {},
+            )
+            .await?;
+        match (out.exit_status, out.stdout.as_slice()) {
+            (Some(0), b"added\n") => Ok(true),
+            (Some(0), b"present\n") => Ok(false),
+            _ => Err(Error::Disconnected),
+        }
     }
     async fn capture(
         &self,
         command: String,
+        input: Vec<u8>,
         limit: usize,
         truncate: bool,
         mut progress: impl FnMut(&[u8], bool, bool) + Send + 'static,
@@ -171,6 +190,9 @@ impl Connection {
                 let channel = open.channel()?;
                 channel.exec(true, command).await?;
                 confirm(channel).await?;
+                if !input.is_empty() {
+                    channel.data(&input[..]).await?;
+                }
                 // A short-lived command may already have closed the channel.
                 let _ = channel.eof().await;
                 Ok(open)

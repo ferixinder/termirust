@@ -8,6 +8,7 @@ mod auth;
 mod channel;
 mod connect;
 mod forward;
+pub mod key_tools;
 mod known_hosts;
 mod proxy;
 mod runtime;
