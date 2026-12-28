@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
     connect::{Asker, Trusted, route},
-    form::text,
+    form::{Choices, options, picked},
     variables::Script,
 };
-use gpui::component::Disableable as _;
 use gpui::component::input::{Input, InputState};
+use gpui::component::{Disableable as _, checkbox::Checkbox, select::Select};
 use std::{
     collections::HashSet,
     sync::Arc,
@@ -18,7 +18,7 @@ struct Picker {
     snippet: Option<SnippetId>,
     hosts: HashSet<HostId>,
     search: Entity<InputState>,
-    timeout: Entity<InputState>,
+    timeout: Entity<Choices<u64>>,
 }
 fn members(item: Item, cx: &App) -> Vec<HostId> {
     let d = data(cx);
@@ -48,7 +48,7 @@ impl Workspace {
     pub(crate) fn batch(&self, items: &[Item], window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.weak_entity();
         let picker = cx.new(|cx: &mut Context<Picker>| {
-            let search = text("", window, cx);
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(Msg::Search, cx)));
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Picker {
                 workspace,
@@ -61,12 +61,19 @@ impl Workspace {
                 }),
                 hosts: items.iter().flat_map(|i| members(*i, cx)).collect(),
                 search,
-                timeout: text("60", window, cx),
+                timeout: options(
+                    [5, 15, 30, 60, 120, 300, 600, 3600, 86400].map(|s| (s, s.to_string())),
+                    &60,
+                    window,
+                    cx,
+                ),
             }
         });
+        let search = picker.read(cx).search.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.w(px(520.)).child(picker.clone())
         });
+        search.update(cx, |input, cx| input.focus(window, cx));
     }
 }
 fn review(
@@ -81,9 +88,15 @@ fn review(
         return;
     };
     let script = Script::parse(&s.script);
-    let title = format!("{} · {} {}", s.label, hosts.len(), t(Msg::NavHosts, cx));
+    let run = if hosts.len() == 1 {
+        t(Msg::BatchRunOne, cx)
+    } else {
+        i18n(cx)
+            .text_with(Msg::BatchRun, "count", hosts.len())
+            .into()
+    };
     script.prompt(
-        Some(title.into()),
+        Some((s.label.clone().into(), run)),
         window,
         cx,
         move |command, window, cx| {
@@ -137,25 +150,45 @@ impl Render for Picker {
                     let item = *item;
                     let ids = members(item, cx);
                     let selected = !ids.is_empty() && ids.iter().all(|id| this.hosts.contains(id));
-                    Button::new(("pick", i))
-                        .label(label.clone())
-                        .selected(selected)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Item::Snippet(id) = item {
+                    if let Item::Snippet(id) = item {
+                        return Button::new(("pick", i))
+                            .label(label.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.snippet = Some(id);
-                                this.search
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                            } else {
-                                for id in &ids {
-                                    if selected {
-                                        this.hosts.remove(id);
-                                    } else {
-                                        this.hosts.insert(*id);
+                                this.search.update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                    state.focus(window, cx)
+                                });
+                                cx.notify();
+                            }))
+                            .into_any_element();
+                    }
+                    let icon = match item {
+                        Item::Host(id) => data(cx).systems.get(&id).map_or_else(
+                            || Icon::new(IconName::Server),
+                            |os| Icon::default().path(crate::assets::system_icon(*os).1),
+                        ),
+                        _ => Icon::new(IconName::Folder),
+                    };
+                    h_flex()
+                        .h_8()
+                        .gap_2()
+                        .child(icon.small())
+                        .child(
+                            Checkbox::new(("pick", i))
+                                .label(label.clone())
+                                .checked(selected)
+                                .on_change(cx.listener(move |this, _: &bool, _, cx| {
+                                    for id in &ids {
+                                        if selected {
+                                            this.hosts.remove(id);
+                                        } else {
+                                            this.hosts.insert(*id);
+                                        }
                                     }
-                                }
-                            }
-                            cx.notify();
-                        }))
+                                    cx.notify();
+                                })),
+                        )
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()
@@ -167,7 +200,7 @@ impl Render for Picker {
             .child(uniform_list("targets", n, rows).h(px(240.)))
             .child(t(Msg::OnlySsh, cx))
             .child(t(Msg::BatchTime, cx))
-            .child(Input::new(&self.timeout))
+            .child(Select::new(&self.timeout).accessibility_label(t(Msg::BatchTime, cx)))
             .child(
                 Button::new("review")
                     .primary()
@@ -179,12 +212,7 @@ impl Render for Picker {
                     .disabled(self.hosts.is_empty() || self.snippet.is_none())
                     .on_click(cx.listener(|this, _, window, cx| {
                         let Some(id) = this.snippet else { return };
-                        let Ok(seconds @ 1..=86400) = this.timeout.read(cx).value().parse::<u64>()
-                        else {
-                            window.push_notification(
-                                Notification::info(format!("{} 1–86400", t(Msg::BatchTime, cx))),
-                                cx,
-                            );
+                        let Some(seconds) = picked(&this.timeout, cx) else {
                             return;
                         };
                         let hosts = data(cx)

@@ -1,12 +1,21 @@
 use crate::{form::text, i18n::t};
 use gpui::component::{
-    WindowExt as _,
+    ActiveTheme as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
 };
 use gpui::*;
 use termirust_i18n::Msg;
+
+pub(crate) fn terminal_family(cx: &App) -> SharedString {
+    crate::settings::settings(cx)
+        .terminal_font
+        .clone()
+        .map(SharedString::from)
+        .unwrap_or_else(|| cx.theme().mono_font_family.clone())
+}
 
 #[derive(Default)]
 pub struct Script {
@@ -103,7 +112,7 @@ impl Script {
     }
     pub fn prompt(
         self,
-        confirm: Option<SharedString>,
+        confirm: Option<(SharedString, SharedString)>,
         window: &mut Window,
         cx: &mut App,
         run: impl FnOnce(String, &mut Window, &mut App) + 'static,
@@ -148,7 +157,7 @@ type Run = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 struct Prompt {
     script: Script,
     fields: Vec<Entity<InputState>>,
-    confirm: Option<SharedString>,
+    confirm: Option<(SharedString, SharedString)>,
     run: Option<Run>,
 }
 impl Prompt {
@@ -174,7 +183,12 @@ impl Render for Prompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2()
-            .children(self.confirm.clone())
+            .child(
+                self.confirm
+                    .as_ref()
+                    .map(|c| c.0.clone())
+                    .unwrap_or_else(|| t(Msg::SnippetPreview, cx)),
+            )
             .child(
                 v_flex()
                     .id("variables")
@@ -190,17 +204,40 @@ impl Render for Prompt {
             )
             .child(t(Msg::RawValues, cx))
             .child(
-                div().id("preview").max_h(px(150.)).overflow_scroll().child(
-                    self.command(cx)
-                        .map(SharedString::from)
-                        .unwrap_or_else(|| t(Msg::InvalidValue, cx)),
-                ),
+                div()
+                    .font_family(terminal_family(cx))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .p_2()
+                    .id("preview")
+                    .max_h(px(150.))
+                    .overflow_scroll()
+                    .child(
+                        self.command(cx)
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| t(Msg::InvalidValue, cx)),
+                    ),
             )
             .child(
-                Button::new("run-script")
-                    .primary()
-                    .label(t(Msg::Run, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-script")
+                            .label(t(Msg::Cancel, cx))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("run-script")
+                            .primary()
+                            .label(
+                                self.confirm
+                                    .as_ref()
+                                    .map(|c| c.1.clone())
+                                    .unwrap_or_else(|| t(Msg::Run, cx)),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
             )
     }
 }
