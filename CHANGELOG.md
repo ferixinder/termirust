@@ -15,6 +15,13 @@ follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Launching termirust again brings the open window for that data folder to the front.
+- Suggestions open next to the cursor, and Tab inserts the first one. Escape closes them, and
+  then Tab goes to the shell.
+- Ctrl+C in a terminal copies the selection. Without one, the program gets it as before.
+
+### Fixed
+
+- Selecting text in a terminal scrolls when the pointer goes above or below it.
 
 ## [0.3.0] - 2026-12-28
 
