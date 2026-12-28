@@ -67,6 +67,47 @@ pub fn route(data: &Data, id: HostId) -> std::result::Result<Route, Msg> {
     })
 }
 
+/// Where a connection to a host goes and as whom, to notice that this changed meanwhile.
+#[derive(Clone)]
+pub struct Way {
+    path: String,
+    username: String,
+}
+
+impl Way {
+    pub fn new(data: &Data, id: HostId) -> Option<Self> {
+        let target = route(data, id).ok()?.target;
+        let mut path = match &target.proxy {
+            None => String::new(),
+            Some(Proxy::Socks5 { endpoint, .. }) => {
+                format!("socks {} {}", endpoint.host, endpoint.port)
+            }
+            Some(Proxy::HttpConnect { endpoint, .. }) => {
+                format!("http {} {}", endpoint.host, endpoint.port)
+            }
+            Some(Proxy::Command { program, args }) => format!("command {program:?} {args:?}"),
+        };
+        for hop in target.jumps.iter().chain([&target.destination]) {
+            path += &format!("\n{} {}", hop.endpoint.host, hop.endpoint.port);
+        }
+        Some(Self {
+            path,
+            username: target.destination.username,
+        })
+    }
+
+    /// Whether `now` is the same. A missing user name may have been filled in.
+    pub fn leads_to(&self, now: Option<&Self>) -> bool {
+        now.is_some_and(|now| {
+            self.path == now.path && (self.username == now.username || self.username.is_empty())
+        })
+    }
+
+    pub fn with_user(self, username: String) -> Self {
+        Self { username, ..self }
+    }
+}
+
 /// Adds the hosts on the way to `host`. A jump host can need others itself. When a group
 /// sends everything through one of its own hosts, that host is reached directly.
 fn add_hops<'a>(

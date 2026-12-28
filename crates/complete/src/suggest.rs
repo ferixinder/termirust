@@ -289,10 +289,10 @@ mod tests {
                 .iter()
                 .any(|s| s.insert == insert && s.delete == 0)
         };
-        assert!(found("du", " -sh * | sort -h", &ctx));
-        assert!(found("sudo du -s", "h * | sort -h", &ctx));
-        assert!(found("du -sh * |", " sort -h", &ctx));
-        assert!(!found("du -sh * | sort -h", "", &ctx));
+        assert!(found("du", " -sh ./* | sort -h", &ctx));
+        assert!(found("sudo du -s", "h ./* | sort -h", &ctx));
+        assert!(found("du -sh ./* |", " sort -h", &ctx));
+        assert!(!found("du -sh ./* | sort -h", "", &ctx));
         assert!(found("kubectl get po", "ds", &ctx));
         assert!(found("docker sys", "tem", &ctx));
         assert!(found("docker system d", "f", &ctx));

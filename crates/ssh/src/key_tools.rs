@@ -131,6 +131,7 @@ mod tests {
             ),
             ("# ssh-ed25519 AAAA test\n", "added\n"),
             ("ssh-ed25519 AAAAB test\n", "added\n"),
+            ("ssh-rsa AAAAB for ssh-ed25519 AAAA\n", "added\n"),
         ] {
             fs::write(&path, content).unwrap();
             assert_eq!(run(), expected.as_bytes(), "{content}");

@@ -1,12 +1,16 @@
 use super::*;
+use crate::connect::Way;
 use crate::dial::{Dial, DialEvent};
+use std::collections::HashMap;
 use termirust_vault::{HostId, Protocol};
 
 pub(super) struct Install {
     hosts: Entity<Choices<Option<HostId>>>,
+    /// Where the hosts were when they were offered.
+    ways: HashMap<HostId, Way>,
     dial: Option<(Entity<Dial>, Subscription)>,
     status: Option<Msg>,
-    verified: Option<(HostId, String, u64)>,
+    verified: Option<(HostId, String)>,
 }
 
 impl KeyEditor {
@@ -17,11 +21,16 @@ impl KeyEditor {
             .filter(|h| h.protocol == Protocol::Ssh)
             .map(|h| (h.id, format!("{} ({})", h.name(), h.address)))
             .collect::<Vec<_>>();
+        let ways = hosts
+            .iter()
+            .filter_map(|(id, _)| Some((*id, Way::new(data(cx), *id)?)))
+            .collect();
         let selected = (hosts.len() == 1).then(|| hosts[0].0);
         let hosts = choices(hosts, t(Msg::KeyPick, cx), selected, window, cx);
         cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
         self.install = Some(Install {
             hosts,
+            ways,
             dial: None,
             status: None,
             verified: None,
@@ -37,6 +46,15 @@ impl KeyEditor {
         cx.notify();
     }
 
+    /// Whether the vault still has this very key, and the host is still where it was. Both can
+    /// change at any time through sync.
+    fn is_current(&self, host: HostId, cx: &App) -> bool {
+        let data = data(cx);
+        let way = self.install.as_ref().and_then(|s| s.ways.get(&host));
+        data.key(self.key.id) == Some(&self.key)
+            && way.is_some_and(|way| way.leads_to(Way::new(data, host).as_ref()))
+    }
+
     fn connect_key(
         &mut self,
         host: HostId,
@@ -44,11 +62,17 @@ impl KeyEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_current(host, cx) {
+            if let Some(state) = self.install.as_mut() {
+                state.status = Some(Msg::KeyStale);
+            }
+            return cx.notify();
+        }
         let verify = user.is_some();
-        let before = data(cx).print(Item::Host(host));
         let dial =
             cx.new(|cx| Dial::for_key(host, user.map(|name| (name, self.key.clone())), window, cx));
         let events = cx.subscribe_in(&dial, window, move |this, dial, event, window, cx| {
+            let is_current = this.is_current(host, cx);
             let Some(state) = this.install.as_mut() else {
                 return;
             };
@@ -57,12 +81,11 @@ impl KeyEditor {
                 DialEvent::Closed => this.cancel_install(cx),
                 DialEvent::Connected(connection) => {
                     let username = dial.read(cx).username.clone();
-                    let version = data(cx).print(Item::Host(host));
-                    if version != before {
-                        state.status = Some(Msg::ErrorChanged);
+                    if !is_current {
+                        state.status = Some(Msg::KeyStale);
                     } else if verify {
                         state.status = Some(Msg::KeyWorks);
-                        state.verified = Some((host, username, version));
+                        state.verified = Some((host, username));
                     } else if let Some((line, _)) = this.public.clone() {
                         state.status = Some(Msg::KeySending);
                         let connection = connection.clone();
@@ -75,9 +98,6 @@ impl KeyEditor {
                                     return;
                                 };
                                 match result {
-                                    Ok(_) if data(cx).print(Item::Host(host)) != version => {
-                                        state.status = Some(Msg::ErrorChanged)
-                                    }
                                     Ok(added) => {
                                         state.status = Some(match added {
                                             true => Msg::KeyVerify,
@@ -102,20 +122,28 @@ impl KeyEditor {
     }
 
     fn use_key(&mut self, cx: &mut Context<Self>) {
-        let Some((id, username, version)) = self.install.as_mut().and_then(|s| s.verified.take())
-        else {
+        let Some((id, username)) = self.install.as_mut().and_then(|s| s.verified.take()) else {
             return;
         };
-        let key = self.key.id;
-        let seen = self.seen;
-        let label = self.key.label.clone();
+        let way = self.install.as_ref().and_then(|s| s.ways.get(&id)).cloned();
+        let Some(way) = way.map(|way| way.with_user(username.clone())) else {
+            return;
+        };
+        let verified = self.key.clone();
+        let key = verified.id;
+        let label = verified.label.clone();
         let change = store(cx).update(cx, |store, cx| {
             store.change(cx, move |w| {
                 let all = crate::store::Data::editable(w)?;
                 let Some(mut host) = all.host(id).cloned() else {
                     return Ok(false);
                 };
-                if all.print(Item::Host(id)) != version || Some(all.print(Item::Key(key))) != seen {
+                // Without a saved user name, the one that worked fills it in.
+                let now = Way::new(&all, id).map(|now| match all.login(&host).username {
+                    name if name.is_empty() => now.with_user(username.clone()),
+                    _ => now,
+                });
+                if !way.leads_to(now.as_ref()) || all.key(key) != Some(&verified) {
                     return Ok(false);
                 }
                 // Give a host-only login a name so it stays selectable after detaching it.
@@ -149,7 +177,7 @@ impl KeyEditor {
                 this.cancel_install(cx);
                 match result {
                     Ok(true) => cx.emit(EditorEvent::Saved(Item::Key(key))),
-                    Ok(false) => reject(this, Msg::ErrorChanged, cx),
+                    Ok(false) => reject(this, Msg::KeyStale, cx),
                     Err(err) => this.error = Some(crate::editor::vault_error(&err, cx)),
                 }
             });
@@ -183,7 +211,9 @@ impl KeyEditor {
         let mut content = vec![div().child(self.key.label.clone())];
         if let Some(status) = state.status {
             content.push(div().child(t(status, cx)));
-            if state.verified.is_some() {
+            // The host would sign in with the certificate, which was not tried.
+            if state.verified.is_some() && self.key.certificate.is_none() {
+                content.push(div().text_sm().child(t(Msg::KeyKept, cx)));
                 actions.push(
                     Button::new("use-key")
                         .primary()

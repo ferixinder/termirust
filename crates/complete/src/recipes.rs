@@ -21,9 +21,9 @@ pub(crate) const RECIPES: &[Recipe] = &[
     ),
     ("df -i", "Free inodes", "Boş inode sayısı"),
     (
-        "du -sh * | sort -h",
-        "Folder sizes, largest last",
-        "Klasör boyutları, en büyüğü sonda",
+        "du -sh ./* | sort -h",
+        "Sizes in this folder, largest last",
+        "Bu klasördekilerin boyutu, en büyüğü sonda",
     ),
     (
         "du -xh --max-depth=1 / | sort -h",

@@ -250,6 +250,41 @@ fn locking_discards_a_pending_key(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_key_is_not_sent_after_the_host_or_key_changed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shown = Server::configured(0, Echo::Install);
+    let other = Server::configured(0, Echo::Install);
+    let window = open(cx);
+    let host = known_host(&shown, cx, |_| {});
+    window.act(cx, |w, cx| {
+        window.workspace.update(cx, |this, cx| {
+            this.create(crate::explorer::New::Generate, w, cx)
+        })
+    });
+    window.input("work key", cx);
+    window.click("generate-key", cx);
+    window.click("install-key", cx);
+    // As if another computer had synced this.
+    let mut moved = cx.read(|cx| data(cx).host(host).expect("host").clone());
+    let before = moved.clone();
+    moved.settings.port = Some(other.port);
+    change(cx, move |w| w.put(&moved));
+    window.click("send-key", cx);
+    assert!(window.shows("cancel-install", cx));
+    assert!(!window.shows("send-key", cx));
+
+    window.click("cancel-install", cx);
+    change(cx, move |w| w.put(&before));
+    window.click("install-key", cx);
+    let mut key = cx.read(|cx| data(cx).keys[0].clone());
+    key.private = Secret::new("another key");
+    change(cx, move |w| w.put(&key));
+    window.click("send-key", cx);
+    assert!(!window.shows("send-key", cx));
+    assert!(shown.typed().is_empty() && other.typed().is_empty());
+}
+
+#[gpui_kit::test]
 fn generate_key_from_credentials(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::configured(0, Echo::Install);

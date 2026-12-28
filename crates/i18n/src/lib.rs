@@ -393,6 +393,8 @@ messages! {
     KeySending => "key-sending",
     KeyPresent => "key-present",
     KeyWorks => "key-works",
+    KeyKept => "key-kept",
+    KeyStale => "key-stale",
     KeyRefused => "key-refused",
     KeyUse => "key-use",
     KeyShell => "key-shell",
