@@ -299,7 +299,12 @@ impl Updates {
             return;
         };
         let started = Command::new(program)
-            .args(std::env::args_os().skip(1))
+            .args(
+                std::env::args_os()
+                    .skip(1)
+                    .filter(|arg| arg != crate::instance::RESTART),
+            )
+            .arg(crate::instance::RESTART)
             .spawn();
         match started {
             Ok(_) => cx.quit(),

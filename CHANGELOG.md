@@ -8,6 +8,7 @@ follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Nine new themes for the app and terminal.
+- The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It
   installs only versions that are signed with the key of termirust. This version still has to be
   installed by hand.
@@ -15,6 +16,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Launching termirust again brings the open window for that data folder to the front.
 - Suggestions open next to the cursor, and Tab inserts the first one. Escape closes them, and
   then Tab goes to the shell.
 - Ctrl+C in a terminal copies the selection. Without one, the program gets it as before.

@@ -37,3 +37,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+Operating system icons (except Windows and Amazon Linux) come from [Simple Icons](https://github.com/simple-icons/simple-icons) v16.42.0 (CC0-1.0). Trademarks belong to their respective owners.

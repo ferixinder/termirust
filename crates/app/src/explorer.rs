@@ -813,7 +813,32 @@ impl Explorer {
                                 .bg(primary),
                         )
                     })
-                    .child(Icon::new(icon).small().text_color(icon_color))
+                    .child(
+                        match item {
+                            Item::Host(id) => data(cx).systems.get(&id).copied(),
+                            _ => None,
+                        }
+                        .map_or_else(
+                            || {
+                                Icon::new(icon)
+                                    .small()
+                                    .text_color(icon_color)
+                                    .into_any_element()
+                            },
+                            |system| {
+                                let (name, path) = crate::assets::system_icon(system);
+                                div()
+                                    .id((path, index))
+                                    .test_support()
+                                    .flex_shrink_0()
+                                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                                    .child(
+                                        Icon::default().path(path).small().text_color(icon_color),
+                                    )
+                                    .into_any_element()
+                            },
+                        ),
+                    )
                     .child(
                         div()
                             .min_w_0()

@@ -248,7 +248,7 @@ impl Pane {
         let palette = terminal_palette(cx);
         let link = termirust_mosh::Link::default();
         let executor = cx.background_executor().clone();
-        let opened = cx.background_spawn(mosh::open(connection, link.clone()));
+        let opened = cx.background_spawn(mosh::open(connection.clone(), link.clone()));
         self._task = cx.spawn_in(window, async move |this, cx| {
             let started = async {
                 let (backend, exit) = opened
@@ -272,6 +272,9 @@ impl Pane {
             let exited = started.0.exit_notifier();
             let shown = this.update_in(cx, |this, window, cx| {
                 this.run(started, window, cx);
+                if let Source::Host(host) = this.source {
+                    crate::system::detect(host, crate::system::Detection::Probe(connection), cx);
+                }
                 this.wait_for_output(cx);
             });
             if shown.is_err() {
@@ -332,6 +335,13 @@ impl Pane {
             let exited = started.0.exit_notifier();
             let shown = this.update_in(cx, |this, window, cx| {
                 this.run(started, window, cx);
+                if let Source::Host(host) = this.source {
+                    crate::system::detect(
+                        host,
+                        crate::system::Detection::Probe(connection.clone()),
+                        cx,
+                    );
+                }
                 this.wait_for_output(cx);
             });
             if shown.is_err() {

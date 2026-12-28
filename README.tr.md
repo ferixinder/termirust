@@ -76,6 +76,7 @@ termirust'ı kullanmak için gerekmez.
 
 ### Sunucular ve giriş bilgileri
 
+- Sunucu listesinde SSH bağlantısından sonra algılanan işletim sisteminin simgesi görünür.
 - İç içe gruplar. Sunucu; giriş bilgisi, port, vekil sunucu gibi ayarları grubundan alır,
   istediğini kendisi için değiştirebilirsin.
 - Etiketler, notlar ve ad, adres, grup ve etiketlerde arama.
@@ -292,6 +293,7 @@ biraz uzun sürer.
 
 termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
 klasör ver.
+termirust'ı tekrar başlattığında o profilin açık penceresi öne gelir.
 
 ## Şifreli yedekler
 

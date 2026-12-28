@@ -75,6 +75,9 @@ impl Vault {
         let mut records = SecretBuffer::new();
         let mut too_large = false;
         let result = self.for_each_encoded(|kind, id, data| {
+            if kind == <crate::HostSystem as crate::Record>::KIND {
+                return Ok(());
+            }
             if records.len() + RECORD_HEADER + data.len() > limit {
                 too_large = true;
                 // Any error stops the loop.

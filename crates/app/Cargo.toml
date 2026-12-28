@@ -55,7 +55,8 @@ termirust-sync-server = { path = "../sync-server" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+raw-window-handle = "0.6"
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

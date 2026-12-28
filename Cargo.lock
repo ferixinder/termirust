@@ -8864,6 +8864,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "rand 0.10.5",
+ "raw-window-handle",
  "russh",
  "rustls",
  "serde",
