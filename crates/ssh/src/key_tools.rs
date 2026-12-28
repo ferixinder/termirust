@@ -129,6 +129,10 @@ mod tests {
                 "from=\"10.0.0.1\",no-pty ssh-ed25519 AAAA other\n",
                 "present\n",
             ),
+            (
+                "command=\"echo \\\"ssh-a b\\\" ssh-c d\" ssh-ed25519 AAAA x\n",
+                "present\n",
+            ),
             ("# ssh-ed25519 AAAA test\n", "added\n"),
             ("ssh-ed25519 AAAAB test\n", "added\n"),
             ("ssh-rsa AAAAB for ssh-ed25519 AAAA\n", "added\n"),

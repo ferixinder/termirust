@@ -270,6 +270,7 @@ batch-duration = Süre
 snippet-preview = Komut önizlemesi
 batch-review = Komutu incele
 batch-timeout = Süre doldu
+batch-stale = Sunucu değişti, yeniden seç
 run-no-terminal = Önce bir terminal aç.
 proxy = Vekil sunucu
 proxy-new = Yeni vekil sunucu

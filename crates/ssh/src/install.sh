@@ -13,7 +13,13 @@ if [ -e "$file" ] || [ -L "$file" ]; then
     # No backslashes here: the fish shell changes them inside quotes.
     found=$(awk -v alg="$1" -v blob="$2" '
         $1 !~ /^#/ {
-            # Options can come before the key, and a comment after it.
+            # Options can come before the key, and a comment after it. Quoted ones can hold
+            # anything, also what looks like a key.
+            line = $0
+            quote = sprintf("%c", 92) "\""
+            while ((at = index(line, quote)) > 0) line = substr(line, 1, at - 1) substr(line, at + 2)
+            gsub(/"[^"]*"/, "", line)
+            $0 = line
             for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) {
                 if ($i == alg && $(i + 1) == blob) { print "yes"; exit }
                 break

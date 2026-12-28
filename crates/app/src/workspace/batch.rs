@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    connect::{Asker, Trusted, route},
+    connect::{Asker, Trusted, Way, route},
     form::{Choices, options, picked},
+    store::Data,
     variables::Script,
 };
 use gpui::component::input::{Input, InputState};

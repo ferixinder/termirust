@@ -510,6 +510,7 @@ messages! {
     SnippetPreview => "snippet-preview",
     BatchReview => "batch-review",
     BatchTimeout => "batch-timeout",
+    BatchStale => "batch-stale",
     RunNoTerminal => "run-no-terminal",
     Proxy => "proxy",
     ProxyNew => "proxy-new",

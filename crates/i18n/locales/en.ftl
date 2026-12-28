@@ -297,6 +297,7 @@ batch-duration = Duration
 snippet-preview = Command preview
 batch-review = Review command
 batch-timeout = Timed out
+batch-stale = Host changed, choose it again
 run-no-terminal = Open a terminal first.
 proxy = Proxy
 proxy-new = New proxy

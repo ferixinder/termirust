@@ -2470,6 +2470,17 @@ fn snippet_batch_window(cx: &mut TestAppContext) {
     });
     assert!(!window.shows("cancel-batch", cx));
     assert!(window.shows("retry-batch", cx));
+    // A retry does not follow a host to another address. Everything else can run again.
+    let kept = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let mut moved = kept.clone();
+    moved.settings.port = Some(first.port);
+    change(cx, move |w| w.put(&moved));
+    window.click("retry-batch", cx);
+    assert!(!window.shows("run-script", cx));
+    change(cx, move |w| w.put(&kept));
+    window.click("retry-batch", cx);
+    assert!(window.shows("run-script", cx));
+    window.click("cancel-script", cx);
     window.click(("expand", 0usize), cx);
     cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
     window.act(cx, |window, _| {
