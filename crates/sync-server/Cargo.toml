@@ -15,7 +15,7 @@ path = "src/bin/termirust-sync/main.rs"
 [dependencies]
 anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

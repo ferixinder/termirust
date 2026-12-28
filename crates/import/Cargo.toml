@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 crypto_secretbox = "0.1"
 snap = "1"
 termirust-vault.workspace = true

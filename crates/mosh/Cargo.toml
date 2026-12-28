@@ -12,7 +12,7 @@ publish.workspace = true
 termirust-terminal.workspace = true
 aes = { version = "0.9", features = ["zeroize"] }
 async-channel.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 getrandom = "0.4"
 ocb3 = "0.2"
