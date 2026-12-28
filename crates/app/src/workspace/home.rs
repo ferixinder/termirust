@@ -2,6 +2,7 @@ use super::*;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::menu::ContextMenuExt as _;
 use gpui::component::{VirtualListScrollHandle, v_virtual_list};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -122,11 +123,20 @@ impl Home {
         // The same order as in the side panel.
         let mut groups: Vec<_> = data.groups.iter().collect();
         groups.sort_by_cached_key(|g| data.group_path(Some(g.id)).to_lowercase());
-        for id in std::iter::once(None).chain(groups.iter().map(|g| Some(g.id))) {
-            if let Some(cards) = sections.remove(&id) {
-                self.cards.extend(cards)
-            }
+        // Stable sorts retain the existing order for never-used hosts and sections.
+        let recent = |card: &Card| match card.item {
+            Item::Host(id) => data.uses.get(&id).map(|r| r.connected),
+            _ => None,
+        };
+        let mut ordered: Vec<_> = std::iter::once(None)
+            .chain(groups.iter().map(|g| Some(g.id)))
+            .filter_map(|id| sections.remove(&id))
+            .collect();
+        for cards in &mut ordered {
+            cards.sort_by_cached_key(|card| Reverse(recent(card)));
         }
+        ordered.sort_by_key(|cards| Reverse(recent(&cards[0])));
+        self.cards.extend(ordered.into_iter().flatten());
         self.selected = self.cards.iter().position(|c| Some(c.item) == selected);
         self.layout();
     }
@@ -151,6 +161,23 @@ impl Home {
 }
 
 impl Workspace {
+    #[cfg(test)]
+    pub fn home_selection(&self) -> Option<Item> {
+        self.home.selected.map(|i| self.home.cards[i].item)
+    }
+
+    #[cfg(test)]
+    pub fn home_hosts(&self) -> Vec<HostId> {
+        self.home
+            .cards
+            .iter()
+            .filter_map(|c| match c.item {
+                Item::Host(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail = None;
         self.home_panel = false;

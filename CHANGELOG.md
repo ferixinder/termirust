@@ -7,7 +7,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Home shows searchable host cards by group and keeps open sessions running.
+- Home shows searchable host cards by group and keeps open sessions running. The last host connected to comes first.
 - Nine new themes for the app and terminal.
 - The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It

@@ -79,6 +79,7 @@ termirust'ı kullanmak için gerekmez.
 - **Ana sayfa** tüm sunucuları gruplarına göre gösterir. Ad, adres, grup veya etikete göre
   arama yapabilirsin. Bağlanmak için karta çift tıkla veya Enter tuşuna bas. Sekmeleri
   kapatmadan sol menüden veya komut paletinden ana sayfaya dönebilirsin.
+  En son bağlandığın sunucu arama sonuçlarında da ilk sırada yer alır.
 - Sunucu listesinde SSH bağlantısından sonra algılanan işletim sisteminin simgesi görünür.
 - İç içe gruplar. Sunucu; giriş bilgisi, port, vekil sunucu gibi ayarları grubundan alır,
   istediğini kendisi için değiştirebilirsin.

@@ -678,6 +678,7 @@ fn changed_host_keys_need_consent(cx: &mut TestAppContext) {
     window.click("refuse", cx);
     window.wait_for("again", cx);
     cx.read(|cx| assert!(data(cx).known_hosts == [old]));
+    cx.read(|cx| assert!(data(cx).uses.is_empty()));
 }
 
 /// A host that connects without questions.
@@ -2029,6 +2030,66 @@ fn saving_leaves_out_what_the_protocol_does_not_use(cx: &mut TestAppContext) {
         assert_eq!(data(cx).host(id).expect("host").settings, expected);
         assert!(data(cx).identities.is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn home_orders_successful_connections_across_groups_and_unlock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let one = Server::start();
+    let two = Server::start();
+    let a = known_host(&one, cx, |_| {});
+    let b = known_host(&two, cx, |_| {});
+    let mut second = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let group = folder("work", None);
+    second.group = Some(group.id);
+    let unused = place("another server", Some(group.id));
+    let c = unused.id;
+    change(cx, move |w| {
+        w.put(&group)?;
+        w.put(&second)?;
+        w.put(&unused)
+    });
+    let order = |cx: &TestAppContext| cx.read(|cx| window.workspace.read(cx).home_hosts());
+    assert_eq!(order(cx), [a, c, b]);
+    window.connect(a, cx);
+    window.wait_for_shells(1, cx);
+    window.connect(b, cx);
+    window.wait_for_shells(2, cx);
+    window.click("home", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    window.click("home-search", cx);
+    window.input("server", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |store, cx| {
+                store.set_password(Some(Secret::new("p")), cx)
+            })
+            .detach()
+    });
+    cx.run_until_parked();
+    cx.update(|cx| store(cx).update(cx, |store, cx| store.lock(cx)).detach());
+    window.wait_for("unlock", cx);
+    window.input("p", cx);
+    window.click("unlock", cx);
+    window.wait_for("home-page", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    window.click(("home-card", 1usize), cx);
+    let written = cx.read(|cx| data(cx).uses[&a].written);
+    cx.update(|cx| store::connected(a, cx));
+    cx.run_until_parked();
+    assert_eq!(order(cx), [a, b, c]);
+    cx.read(|cx| {
+        assert_eq!(
+            window.workspace.read(cx).home_selection(),
+            Some(Item::Host(b))
+        );
+        assert_eq!(data(cx).uses[&a].written, written);
+    });
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    cx.read(|cx| assert!(data(cx).uses[&a].written > written));
 }
 
 #[gpui_kit::test]

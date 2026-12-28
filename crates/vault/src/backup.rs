@@ -75,9 +75,6 @@ impl Vault {
         let mut records = SecretBuffer::new();
         let mut too_large = false;
         let result = self.for_each_encoded(|kind, id, data| {
-            if kind == <crate::HostSystem as crate::Record>::KIND {
-                return Ok(());
-            }
             if records.len() + RECORD_HEADER + data.len() > limit {
                 too_large = true;
                 // Any error stops the loop.
@@ -164,7 +161,7 @@ fn split(mut records: &[u8]) -> Option<Vec<(u8, Uuid, &[u8])>> {
         let (len, rest) = rest.split_first_chunk::<4>()?;
         let (data, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
         let id = Uuid::from_bytes(*id);
-        if decode_id(kind, data)? != id {
+        if crate::local_only(kind) || decode_id(kind, data)? != id {
             return None;
         }
         out.push((kind, id, data));
@@ -419,6 +416,21 @@ mod tests {
         let backup = Backup::new();
         let vault = backup.from.unlocked();
         let all = vault.collect(usize::MAX).expect("records");
+        vault
+            .put(&crate::HostUse {
+                id: crate::UseId::new(),
+                host: backup.host.id,
+                written: 0,
+                connected: 42,
+            })
+            .expect("usage");
+        vault
+            .put(&crate::HostSystem {
+                id: crate::SystemId::new(),
+                host: backup.host.id,
+                system: crate::OperatingSystem::Ubuntu,
+            })
+            .expect("system");
         assert_eq!(vault.collect(all.len()).expect("fits"), all);
         let result = vault.collect(all.len() - 1);
         assert!(matches!(result, Err(BackupError::TooLarge)));

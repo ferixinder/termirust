@@ -1,15 +1,16 @@
 //! The vault as the UI sees it: a decrypted copy of all records, kept up to date.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use gpui::*;
 use serde::Serialize;
 use termirust_vault::{
-    CommandHistory, DeviceKeys, Error, Forward, Group, GroupId, HistoryId, Host, HostId, Identity,
-    IdentityId, KeyId, KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result, Secret,
-    SessionLog, Settings, Snippet, SnippetId, SshKey, TemplateId, Vault, WorkspaceTemplate, Writer,
-    group_chain,
+    CommandHistory, DeviceKeys, Error, Forward, Group, GroupId, HistoryId, Host, HostId, HostUse,
+    Identity, IdentityId, KeyId, KnownHost, LockedVault, Opened, Protocol, Proxy, ProxyId, Result,
+    Secret, SessionLog, Settings, Snippet, SnippetId, SshKey, TemplateId, UseId, Vault,
+    WorkspaceTemplate, Writer, group_chain,
 };
 use zeroize::Zeroizing;
 
@@ -19,6 +20,7 @@ use crate::settings;
 #[derive(Default)]
 pub struct Data {
     pub hosts: Vec<Host>,
+    pub uses: HashMap<HostId, HostUse>,
     pub systems: std::collections::HashMap<HostId, termirust_vault::OperatingSystem>,
     pub groups: Vec<Group>,
     pub identities: Vec<Identity>,
@@ -48,6 +50,11 @@ impl Data {
     fn load(vault: &Vault) -> Result<Self> {
         let mut data = Self {
             hosts: vault.list()?,
+            uses: vault
+                .list::<HostUse>()?
+                .into_iter()
+                .map(|r| (r.host, r))
+                .collect(),
             systems: vault
                 .list::<termirust_vault::HostSystem>()?
                 .into_iter()
@@ -249,6 +256,8 @@ pub struct Store {
     pub data: Data,
     /// Counts how often the records were read again. The command history does not count.
     pub revision: u64,
+    // Keep immediate ordering even when a second connection is too soon to write.
+    use_writes: HashMap<HostId, Option<Task<()>>>,
     pending: Option<async_channel::Receiver<()>>,
 }
 
@@ -282,6 +291,7 @@ pub fn init(keys: Arc<dyn DeviceKeys>, cx: &mut App) {
         .detach();
         Store {
             detected: Default::default(),
+            use_writes: HashMap::new(),
             pending: None,
             state: State::Opening,
             data: Data::default(),
@@ -299,7 +309,51 @@ pub fn data(cx: &App) -> &Data {
     &cx.global::<Current>().0.read(cx).data
 }
 
+/// Called only once the terminal or remote filesystem is ready.
+pub fn connected(host: HostId, cx: &mut App) {
+    store(cx).update(cx, |store, cx| {
+        if store.data.host(host).is_none() {
+            return;
+        }
+        let now = jiff::Timestamp::now().as_microsecond();
+        let usage = store.data.uses.entry(host).or_insert_with(|| HostUse {
+            id: UseId::new(),
+            host,
+            connected: 0,
+            written: 0,
+        });
+        usage.connected = now;
+        cx.notify();
+        let pending = store.use_writes.entry(host).or_default();
+        if pending.is_some() {
+            return;
+        }
+        let elapsed = now.saturating_sub(usage.written);
+        if (0..60_000_000).contains(&elapsed) {
+            // Coalesce reconnects into one write at the end of the minute.
+            let delay = std::time::Duration::from_micros((60_000_000 - elapsed) as u64);
+            *pending = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |store, cx| store.save_use(host, cx));
+            }));
+        } else {
+            store.save_use(host, cx);
+        }
+    });
+}
+
 impl Store {
+    fn save_use(&mut self, host: HostId, cx: &mut Context<Self>) {
+        let Some(usage) = self.data.uses.get_mut(&host) else {
+            return;
+        };
+        usage.written = jiff::Timestamp::now().as_microsecond();
+        let record = *usage;
+        self.use_writes.insert(host, None);
+        self.queued(cx, move |vault| vault.write(|w| w.record_use(&record)))
+            .detach();
+    }
+
     fn vault(&self) -> Result<Vault> {
         match &self.state {
             State::Open(vault) => Ok(vault.clone()),
@@ -371,10 +425,18 @@ impl Store {
             Ok::<_, E>((result, Data::load(vault)?))
         });
         cx.spawn(async move |this, cx| {
-            let ((result, data), _done) = work.await?;
+            let ((result, mut data), _done) = work.await?;
             let _ = this.update(cx, |this, cx| {
                 // The vault can have been locked in the meantime.
                 if matches!(this.state, State::Open(_)) {
+                    // A snapshot may predate a connection or a rate-limited reconnect.
+                    let hosts: HashSet<_> = data.hosts.iter().map(|h| h.id).collect();
+                    this.use_writes.retain(|id, _| hosts.contains(id));
+                    for id in this.use_writes.keys() {
+                        if let Some(usage) = this.data.uses.get(id) {
+                            data.uses.insert(*id, *usage);
+                        }
+                    }
                     this.data = data;
                     this.revision += 1;
                     cx.notify();
@@ -421,6 +483,7 @@ impl Store {
             if let Some(locked) = locked.await? {
                 let _ = this.update(cx, |this, cx| {
                     this.state = State::Locked(Arc::new(locked));
+                    this.use_writes.clear();
                     this.data = Data::default();
                     cx.notify();
                 });

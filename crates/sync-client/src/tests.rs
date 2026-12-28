@@ -267,9 +267,15 @@ fn records_arrive_with_their_references() {
 
 #[test]
 fn host_system_stays_local_and_follows_remote_deletion() {
-    use termirust_vault::{HostSystem, OperatingSystem, SystemId};
+    use termirust_vault::{HostSystem, HostUse, OperatingSystem, SystemId, UseId};
     let (mut account, mut a, mut b) = shared_host();
     let host = b.one::<Host>().id;
+    b.put(&HostUse {
+        id: UseId::new(),
+        host,
+        written: 0,
+        connected: 42,
+    });
     b.put(&HostSystem {
         id: SystemId::new(),
         host,
@@ -278,11 +284,13 @@ fn host_system_stays_local_and_follows_remote_deletion() {
     assert_eq!(b.push(&mut account), 0);
     // A snapshot starts with the secrets flag, row count and first record id.
     let mut incoming = account.state().encode().expect("snapshot");
-    incoming[1 + 4 + 16] = HostSystem::KIND;
-    assert!(matches!(
-        State::decode(&incoming),
-        Err(termirust_sync_protocol::Error::Newer)
-    ));
+    for kind in [HostSystem::KIND, HostUse::KIND] {
+        incoming[1 + 4 + 16] = kind;
+        assert!(matches!(
+            State::decode(&incoming),
+            Err(termirust_sync_protocol::Error::Newer)
+        ));
+    }
     a.vault
         .delete::<Host>(a.one::<Host>().id.uuid())
         .expect("deleted");
@@ -290,6 +298,7 @@ fn host_system_stays_local_and_follows_remote_deletion() {
     b.sync(&mut account);
     assert!(b.all::<Host>().is_empty());
     assert!(b.all::<HostSystem>().is_empty());
+    assert!(b.all::<HostUse>().is_empty());
 }
 
 #[test]
