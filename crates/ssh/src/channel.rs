@@ -141,23 +141,26 @@ impl Connection {
         command: impl Into<String>,
         limit: usize,
     ) -> Result<ExecOutput, Error> {
-        self.capture(command.into(), limit, false)
+        self.capture(command.into(), limit, false, |_, _, _| {})
             .await
             .map(|(out, _)| out)
     }
     /// Drain both streams through exit, keeping at most limit bytes in total.
+    /// Report retained bytes, whether they are stderr, and truncation for interrupted runs.
     pub async fn exec_capped(
         &self,
         command: String,
         limit: usize,
+        progress: impl FnMut(&[u8], bool, bool) + Send + 'static,
     ) -> Result<(ExecOutput, bool), Error> {
-        self.capture(command, limit, true).await
+        self.capture(command, limit, true, progress).await
     }
     async fn capture(
         &self,
         command: String,
         limit: usize,
         truncate: bool,
+        mut progress: impl FnMut(&[u8], bool, bool) + Send + 'static,
     ) -> Result<(ExecOutput, bool), Error> {
         let connection = self.clone();
         let mut cut = false;
@@ -198,6 +201,7 @@ impl Connection {
                     cut = true;
                 }
                 let bytes = &bytes[..bytes.len().min(remaining)];
+                progress(bytes, is_stderr, cut);
                 if is_stderr {
                     output.stderr.extend_from_slice(bytes);
                 } else {

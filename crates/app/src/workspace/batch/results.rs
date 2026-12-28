@@ -1,5 +1,14 @@
 use super::*;
+#[derive(Default)]
+struct PartialOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    cut: bool,
+}
 struct Row {
+    partial: Arc<std::sync::Mutex<PartialOutput>>,
+    lines: Vec<usize>,
+
     id: HostId,
     name: String,
     state: Msg,
@@ -10,6 +19,55 @@ struct Row {
     cut: bool,
 }
 impl Row {
+    fn finish_output(&mut self) {
+        let partial =
+            std::mem::take(&mut *self.partial.lock().expect("batch output lock poisoned"));
+        self.output = clean(&partial.stdout);
+        if !partial.stderr.is_empty() {
+            if !self.output.is_empty() {
+                self.output.push('\n');
+            }
+            self.output.push_str(&clean(&partial.stderr));
+        }
+        let end = self.output.floor_char_boundary(256 * 1024);
+        self.cut = partial.cut || end < self.output.len();
+        self.output.truncate(end);
+        // Bound shaping work even when a remote command never emits a newline.
+        let mut start = 0;
+        for mut line in self.output.split_inclusive('\n') {
+            while !line.is_empty() {
+                self.lines.push(start);
+                let len = line.floor_char_boundary(1024);
+                start += len;
+                line = &line[len..];
+            }
+        }
+    }
+    fn line(&self, index: usize) -> &str {
+        let end = self
+            .lines
+            .get(index + 1)
+            .copied()
+            .unwrap_or(self.output.len());
+        self.output[self.lines[index]..end].trim_end_matches('\n')
+    }
+    fn category(&self) -> Msg {
+        if self.active() {
+            Msg::BatchRunning
+        } else if self.failed() {
+            Msg::BatchFailed
+        } else if self.status == Some(0) {
+            Msg::BatchOk
+        } else {
+            Msg::BatchCancelled
+        }
+    }
+    fn active(&self) -> bool {
+        matches!(
+            self.state,
+            Msg::BatchWaiting | Msg::BatchConnecting | Msg::BatchRunning
+        )
+    }
     fn failed(&self) -> bool {
         matches!(
             self.state,
@@ -22,6 +80,7 @@ pub(crate) struct Results {
     snippet: SnippetId,
     seconds: u64,
     rows: Vec<Row>,
+    filter: Msg,
     expanded: Option<usize>,
     workers: Vec<Task<()>>,
 }
@@ -39,6 +98,8 @@ impl Results {
             .filter_map(|&id| {
                 let h = data(cx).host(id)?;
                 Some(Row {
+                    partial: Default::default(),
+                    lines: vec![],
                     id,
                     name: h.name().to_owned(),
                     state: Msg::BatchWaiting,
@@ -61,7 +122,7 @@ impl Results {
             let command = command.clone();
             workers.push(cx.spawn(async move |this, cx| {
                 while let Ok(i) = queue.recv().await {
-                    let Ok((route, trusted)) = this.update(cx, |this, cx| {
+                    let Ok((route, trusted, partial)) = this.update(cx, |this, cx| {
                         let row = &mut this.rows[i];
                         row.started = Some(Instant::now());
                         row.state = Msg::BatchConnecting;
@@ -72,7 +133,11 @@ impl Results {
                         } else {
                             Err(Msg::BatchFailed)
                         };
-                        (plan, Arc::new(Trusted::new(&d.known_hosts)))
+                        (
+                            plan,
+                            Arc::new(Trusted::new(&d.known_hosts)),
+                            row.partial.clone(),
+                        )
                     }) else {
                         break;
                     };
@@ -114,7 +179,15 @@ impl Results {
                         })
                         .map_err(|_| Msg::BatchCancelled)?;
                         connection
-                            .exec_capped(command.clone(), 256 * 1024)
+                            .exec_capped(command.clone(), 256 * 1024, move |bytes, stderr, cut| {
+                                let mut out = partial.lock().expect("batch output lock poisoned");
+                                out.cut = cut;
+                                if stderr {
+                                    out.stderr.extend_from_slice(bytes)
+                                } else {
+                                    out.stdout.extend_from_slice(bytes)
+                                }
+                            })
                             .await
                             .map_err(|_| Msg::BatchFailed)
                     };
@@ -127,26 +200,17 @@ impl Results {
                         .update(cx, |this, cx| {
                             let row = &mut this.rows[i];
                             row.elapsed = started.elapsed();
+                            row.finish_output();
                             match result {
                                 Err(msg) => row.state = msg,
-                                Ok((out, cut)) => {
+                                Ok((out, _)) => {
                                     row.status = out.exit_status;
-                                    row.cut = cut;
+
                                     row.state = if row.status.is_some() {
                                         Msg::BatchExit
                                     } else {
                                         Msg::BatchFailed
                                     };
-                                    row.output = clean(&out.stdout);
-                                    if !out.stderr.is_empty() {
-                                        if !row.output.is_empty() {
-                                            row.output.push('\n');
-                                        }
-                                        row.output.push_str(&clean(&out.stderr));
-                                    }
-                                    let end = row.output.floor_char_boundary(256 * 1024);
-                                    row.cut |= end < row.output.len();
-                                    row.output.truncate(end);
                                 }
                             }
                             cx.notify();
@@ -158,11 +222,31 @@ impl Results {
                 }
             }));
         }
+        workers.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                if !this
+                    .update(cx, |this, cx| {
+                        let active = this.rows.iter().any(Row::active);
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }));
         Self {
             workspace,
             snippet,
             seconds,
             rows,
+            filter: Msg::BatchAll,
             expanded: None,
             workers,
         }
@@ -175,10 +259,8 @@ impl Results {
     fn cancel(&mut self) {
         self.workers.clear();
         for row in &mut self.rows {
-            if matches!(
-                row.state,
-                Msg::BatchWaiting | Msg::BatchConnecting | Msg::BatchRunning
-            ) {
+            if row.active() {
+                row.finish_output();
                 if let Some(start) = row.started {
                     row.elapsed = start.elapsed();
                 }
@@ -190,7 +272,9 @@ impl Results {
 
 fn clean(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
-    let mut chars = s.chars();
+    let mut chars = s.chars().peekable();
+    let mut line = 0;
+    let mut column = 0;
     let mut out = String::new();
     while let Some(c) = chars.next() {
         let code = match c {
@@ -198,9 +282,31 @@ fn clean(bytes: &[u8]) -> String {
             '\u{9b}' => Some('['),
             '\u{9d}' => Some(']'),
             '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => Some('P'),
+            '\r' => {
+                if !matches!(chars.peek(), None | Some('\n')) {
+                    out.truncate(line);
+                    column = 0;
+                }
+                continue;
+            }
+            '\n' => {
+                out.push(c);
+                line = out.len();
+                column = 0;
+                continue;
+            }
+            '\t' => {
+                let spaces = 8 - column % 8;
+                out.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+                continue;
+            }
             _ => {
-                if c == '\n' || !c.is_control() {
-                    out.push(c)
+                if !c.is_control()
+                    && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{2028}'|'\u{2029}')
+                {
+                    out.push(c);
+                    column += 1;
                 }
                 continue;
             }
@@ -226,41 +332,142 @@ fn clean(bytes: &[u8]) -> String {
     }
     out
 }
+#[core::prelude::v1::test]
+fn snippet_clean_output() {
+    assert_eq!(
+        clean(b"a\tb\tc\r\nprogress\rfinal\r"),
+        "a       b       c\nfinal"
+    );
+    assert_eq!(clean(b"\x1b[31mred\x1b[0m\x1b]52;c;bad\x07\x00"), "red");
+    assert_eq!(clean("a\u{9b}2Jb\u{202e}c".as_bytes()), "abc");
+}
 impl Render for Results {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ok = self.rows.iter().filter(|r| r.status == Some(0)).count();
-        let failed = self.rows.iter().filter(|r| r.failed()).count();
-        let rows = cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+        let active = self.rows.iter().any(Row::active);
+        let failed = self.rows.iter().any(Row::failed);
+        let visible: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                (self.filter == Msg::BatchAll || r.category() == self.filter).then_some(i)
+            })
+            .collect();
+        let expanded = self
+            .expanded
+            .and_then(|i| visible.iter().position(|&id| id == i).map(|pos| (pos, i)));
+        let count = expanded.map_or(0, |(_, i)| {
+            self.rows[i].lines.len() + usize::from(self.rows[i].cut)
+        });
+        let len = visible.len() + count;
+        let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             range
-                .map(|i| {
+                .map(|mut pos| {
+                    if let Some((at, id)) = expanded
+                        && pos > at
+                    {
+                        if pos <= at + count {
+                            let row = &this.rows[id];
+                            if row.cut && pos == at + count {
+                                return div()
+                                    .h_8()
+                                    .text_color(cx.theme().danger)
+                                    .child(t(Msg::BatchCut, cx))
+                                    .into_any_element();
+                            }
+                            return div()
+                                .h_8()
+                                .id(("line", pos))
+                                .overflow_x_scroll()
+                                .whitespace_nowrap()
+                                .font_family(crate::variables::terminal_family(cx))
+                                .bg(cx.theme().muted)
+                                .child(row.line(pos - at - 1).to_owned())
+                                .into_any_element();
+                        }
+                        pos -= count;
+                    }
+                    let i = visible[pos];
                     let row = &this.rows[i];
+                    let state = if row.status.is_some() {
+                        row.category()
+                    } else {
+                        row.state
+                    };
+                    let color = if row.failed() {
+                        cx.theme().danger
+                    } else if row.status == Some(0) {
+                        cx.theme().success
+                    } else if row.active() {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    };
+                    let elapsed = if row.active() {
+                        row.started.map_or(Duration::ZERO, |start| start.elapsed())
+                    } else {
+                        row.elapsed
+                    };
                     h_flex()
+                        .h_8()
                         .gap_2()
                         .child(
-                            Button::new(("expand", i))
-                                .label(row.name.clone())
-                                .selected(this.expanded == Some(i))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.expanded = (this.expanded != Some(i)).then_some(i);
-                                    cx.notify();
-                                })),
+                            div().flex_1().min_w(px(100.)).overflow_hidden().child(
+                                Button::new(("expand", i))
+                                    .small()
+                                    .label(row.name.clone())
+                                    .selected(this.expanded == Some(i))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded = (this.expanded != Some(i)).then_some(i);
+                                        cx.notify();
+                                    })),
+                            ),
                         )
-                        .child(t(row.state, cx))
-                        .children(row.status.map(|s| s.to_string()))
-                        .child(format!("{:.2?}", row.elapsed))
-                        .children(row.cut.then(|| t(Msg::BatchCut, cx)))
+                        .child(div().w(px(155.)).text_color(color).child(t(state, cx)))
+                        .child(div().w(px(80.)).children(row.status.map(|s| s.to_string())))
+                        .child(div().w(px(100.)).child(format!("{elapsed:.2?}")))
                         .child(
-                            Button::new(("copy-result", i))
-                                .label(t(Msg::BatchCopy, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        this.rows[i].output.clone(),
-                                    ))
-                                })),
+                            div().w(px(145.)).child(
+                                Button::new(("copy-result", i))
+                                    .small()
+                                    .label(t(Msg::BatchCopy, cx))
+                                    .disabled(row.output.is_empty())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            this.rows[i].output.clone(),
+                                        ))
+                                    })),
+                            ),
                         )
+                        .into_any_element()
                 })
                 .collect::<Vec<_>>()
         });
+        let chips = [
+            Msg::BatchAll,
+            Msg::BatchRunning,
+            Msg::BatchOk,
+            Msg::BatchFailed,
+            Msg::BatchCancelled,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, msg)| {
+            let n = self
+                .rows
+                .iter()
+                .filter(|r| msg == Msg::BatchAll || r.category() == msg)
+                .count();
+            Button::new(("filter", i))
+                .small()
+                .selected(self.filter == msg)
+                .label(format!("{} ({n})", t(msg, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter = msg;
+                    cx.notify();
+                }))
+        })
+        .collect::<Vec<_>>();
         v_flex()
             .size_full()
             .p_4()
@@ -268,22 +475,18 @@ impl Render for Results {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(format!(
-                        "{ok} {}, {failed} {}",
-                        t(Msg::BatchOk, cx),
-                        t(Msg::BatchFailed, cx)
-                    ))
-                    .child(
+                    .flex_wrap()
+                    .children(chips)
+                    .children(active.then(|| {
                         Button::new("cancel-batch")
                             .label(t(Msg::BatchCancel, cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel();
                                 cx.notify()
-                            })),
-                    )
-                    .child(
+                            }))
+                    }))
+                    .children(failed.then(|| {
                         Button::new("retry-batch")
-                            .disabled(failed == 0)
                             .label(t(Msg::BatchRetry, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 review(
@@ -298,17 +501,20 @@ impl Render for Results {
                                     window,
                                     cx,
                                 )
-                            })),
-                    ),
+                            }))
+                    })),
             )
-            .child(uniform_list("results", self.rows.len(), rows).flex_1())
-            .children(self.expanded.map(|i| {
-                div()
-                    .id("output")
-                    .h(px(240.))
-                    .overflow_scroll()
-                    .child(self.rows[i].output.clone())
-            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().flex_1().min_w(px(100.)).child(t(Msg::Name, cx)))
+                    .child(div().w(px(155.)).child(t(Msg::BatchState, cx)))
+                    .child(div().w(px(80.)).child(t(Msg::BatchExit, cx)))
+                    .child(div().w(px(100.)).child(t(Msg::BatchDuration, cx)))
+                    .child(div().w(px(145.))),
+            )
+            .child(uniform_list("results", len, rows).flex_1())
     }
 }
 
@@ -330,6 +536,24 @@ impl Workspace {
         let weak = view.downgrade();
         self.push_tab(Content::Batch(view), window, cx);
         weak
+    }
+    pub(crate) fn expanded_lines(&self, cx: &App) -> usize {
+        let Some(Content::Batch(view)) = self.active_tab().map(|t| &t.content) else {
+            return 0;
+        };
+        let results = view.read(cx);
+        results.expanded.map_or(0, |i| results.rows[i].lines.len())
+    }
+    pub(crate) fn received_partial(&self, cx: &App) -> bool {
+        let Some(Content::Batch(view)) = self.active_tab().map(|t| &t.content) else {
+            return false;
+        };
+        !view.read(cx).rows[0]
+            .partial
+            .lock()
+            .expect("batch output lock poisoned")
+            .stdout
+            .is_empty()
     }
     pub(crate) fn batch_states(&self, cx: &App) -> Vec<(Msg, Option<u32>, bool, String)> {
         let Some(Content::Batch(view)) = self.active_tab().map(|t| &t.content) else {

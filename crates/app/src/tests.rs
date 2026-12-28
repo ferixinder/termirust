@@ -2353,13 +2353,27 @@ fn snippet_batch_window(cx: &mut TestAppContext) {
         assert!(!rows[1].2);
         assert!(changed.typed().is_empty());
     });
+    assert!(!window.shows("cancel-batch", cx));
+    assert!(window.shows("retry-batch", cx));
+    window.click(("expand", 0usize), cx);
+    cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
+    window.act(cx, |window, _| {
+        assert!(window.try_find(("expand", 1usize)).is_none())
+    });
+    window.click(("filter", 3usize), cx);
+    window.act(cx, |window, _| {
+        assert!(window.try_find(("expand", 0usize)).is_none())
+    });
     window.act(cx, |window, cx| {
         workspace.update(cx, |this, cx| {
             this.test_batch(vec![a], "batch-wait", window, cx);
         });
     });
-    window.wait("running", cx, |_| first.typed().ends_with("batch-wait"));
+    window.wait("partial output", cx, |cx| {
+        cx.read(|cx| workspace.read(cx).received_partial(cx))
+    });
     window.click("cancel-batch", cx);
+    cx.read(|cx| assert_eq!(workspace.read(cx).batch_states(cx)[0].3, "partial"));
     cx.read(|cx| {
         assert!(matches!(
             workspace.read(cx).batch_states(cx)[0].0,

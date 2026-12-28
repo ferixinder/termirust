@@ -163,6 +163,7 @@ impl server::Handler for Handler {
             }
             session.exit_status_request(id, u32::from(self.mosh_port))?;
         } else if command == b"batch-wait" {
+            session.data(id, b"partial".to_vec())?;
             return Ok(());
         } else if command == b"cat /etc/os-release 2>/dev/null || uname -s" {
             session.data(id, b"ID=debian\n".to_vec())?;
