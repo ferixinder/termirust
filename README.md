@@ -84,6 +84,10 @@ do not need it to use termirust.
   groups and can override each of them.
 - Tags, notes and a search over names, addresses, groups and tags.
 - Logins and keys that several hosts can share, including OpenSSH certificates.
+- Generate Ed25519, RSA 4096 or ECDSA P-256 keys with an optional passphrase. Copy the
+  public key or add it to one SSH server with a POSIX shell. After adding it, Termirust
+  checks a fresh login with that key alone. You can then switch to a new login and keep
+  the old one. The existing password and private key sync setting applies.
 - A command palette to connect to a host, run a snippet or open a page.
 - A right click in the side panel to connect, open files, edit or delete. Select several entries
   with Ctrl or Cmd and Shift to delete them together. A group can be deleted with everything in it.

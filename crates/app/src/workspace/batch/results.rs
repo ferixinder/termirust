@@ -10,6 +10,8 @@ struct Row {
     lines: Vec<usize>,
 
     id: HostId,
+    /// Where the host was when the user chose it.
+    way: Option<Way>,
     name: String,
     state: Msg,
     status: Option<u32>,
@@ -62,6 +64,14 @@ impl Row {
             Msg::BatchCancelled
         }
     }
+    /// Sync can change an address at any time, and a command must not follow it unseen.
+    fn is_current(&self, data: &Data) -> bool {
+        let now = Way::new(data, self.id);
+        match &self.way {
+            Some(way) => way.leads_to(now.as_ref()),
+            None => now.is_none(),
+        }
+    }
     fn active(&self) -> bool {
         matches!(
             self.state,
@@ -71,7 +81,7 @@ impl Row {
     fn failed(&self) -> bool {
         matches!(
             self.state,
-            Msg::BatchLogin | Msg::BatchFailed | Msg::BatchTimeout
+            Msg::BatchLogin | Msg::BatchFailed | Msg::BatchTimeout | Msg::BatchStale
         ) || self.status.is_some_and(|s| s != 0)
     }
 }
@@ -90,19 +100,20 @@ impl Results {
     pub(super) fn start(
         workspace: WeakEntity<Workspace>,
         label: SharedString,
-        hosts: Vec<HostId>,
+        hosts: Vec<Chosen>,
         seconds: u64,
         command: String,
         cx: &mut Context<Self>,
     ) -> Self {
         let rows: Vec<_> = hosts
-            .iter()
-            .filter_map(|&id| {
+            .into_iter()
+            .filter_map(|(id, way)| {
                 let h = data(cx).host(id)?;
                 Some(Row {
                     partial: Default::default(),
                     lines: vec![],
                     id,
+                    way,
                     name: h.name().to_owned(),
                     state: Msg::BatchWaiting,
                     status: None,
@@ -130,7 +141,9 @@ impl Results {
                         row.state = Msg::BatchConnecting;
                         cx.notify();
                         let d = data(cx);
-                        let plan = if d.host(row.id).is_some_and(|h| h.protocol == Protocol::Ssh) {
+                        let plan = if !row.is_current(d) {
+                            Err(Msg::BatchStale)
+                        } else if d.host(row.id).is_some_and(|h| h.protocol == Protocol::Ssh) {
                             route(d, row.id)
                         } else {
                             Err(Msg::BatchFailed)
@@ -146,7 +159,10 @@ impl Results {
                     let started = Instant::now();
                     let timer = cx.background_executor().timer(Duration::from_secs(seconds));
                     let work = async {
-                        let mut route = route.map_err(|_| Msg::BatchFailed)?;
+                        let mut route = route.map_err(|msg| match msg {
+                            Msg::BatchStale => msg,
+                            _ => Msg::BatchFailed,
+                        })?;
                         route.target.bulk = true;
                         if route
                             .target
@@ -452,7 +468,7 @@ impl Render for Results {
                                         })),
                                 ),
                         )
-                        .child(div().w(px(155.)).text_color(color).child(t(state, cx)))
+                        .child(div().w(px(190.)).text_color(color).child(t(state, cx)))
                         .child(div().w(px(80.)).children(row.status.map(|s| s.to_string())))
                         .child(
                             div()
@@ -541,6 +557,12 @@ impl Render for Results {
                             .small()
                             .label(t(Msg::BatchRetry, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
+                                let d = data(cx);
+                                if !this.rows.iter().all(|r| !r.failed() || r.is_current(d)) {
+                                    let text = t(Msg::BatchStale, cx);
+                                    window.push_notification(Notification::info(text), cx);
+                                    return;
+                                }
                                 confirm(
                                     this.workspace.clone(),
                                     this.label.clone(),
@@ -548,7 +570,7 @@ impl Render for Results {
                                     this.rows
                                         .iter()
                                         .filter(|r| r.failed())
-                                        .map(|r| r.id)
+                                        .map(|r| (r.id, r.way.clone()))
                                         .collect(),
                                     this.seconds,
                                     window,
@@ -567,7 +589,7 @@ impl Render for Results {
                     .text_sm()
                     .text_color(muted)
                     .child(div().flex_1().min_w(px(100.)).child(t(Msg::Name, cx)))
-                    .child(div().w(px(155.)).child(t(Msg::BatchState, cx)))
+                    .child(div().w(px(190.)).child(t(Msg::BatchState, cx)))
                     .child(div().w(px(80.)).child(t(Msg::BatchExit, cx)))
                     .child(div().w(px(100.)).child(t(Msg::BatchDuration, cx)))
                     .child(div().w(px(145.))),
@@ -594,8 +616,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> WeakEntity<Results> {
         let owner = cx.weak_entity();
-        let view =
-            cx.new(|cx| Results::start(owner, "Test".into(), hosts, 60, command.to_owned(), cx));
+        let view = cx.new(|cx| {
+            Results::start(
+                owner,
+                "Test".into(),
+                hosts
+                    .into_iter()
+                    .map(|id| (id, Way::new(data(cx), id)))
+                    .collect(),
+                60,
+                command.to_owned(),
+                cx,
+            )
+        });
         let weak = view.downgrade();
         self.push_tab(Content::Batch(view), window, cx);
         weak

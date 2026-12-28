@@ -80,7 +80,7 @@ impl Section {
     fn creates(self) -> &'static [New] {
         match self {
             Self::Hosts => &[New::Host, New::Group],
-            Self::Credentials => &[New::Identity, New::Key],
+            Self::Credentials => &[New::Identity, New::Key, New::Generate],
             Self::Snippets => &[New::Snippet],
             Self::Templates => &[New::Template],
             Self::Network => &[New::Forward, New::Proxy],
@@ -107,6 +107,7 @@ pub enum New {
     Group,
     Identity,
     Key,
+    Generate,
     Snippet,
     Template,
     Forward,
@@ -114,11 +115,12 @@ pub enum New {
 }
 
 impl New {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Host,
         Self::Group,
         Self::Identity,
         Self::Key,
+        Self::Generate,
         Self::Snippet,
         Self::Template,
         Self::Forward,
@@ -133,6 +135,7 @@ impl New {
             Self::Group => Msg::GroupNew,
             Self::Identity => Msg::IdentityNew,
             Self::Key => Msg::KeyNew,
+            Self::Generate => Msg::KeyGenerate,
             Self::Snippet => Msg::SnippetNew,
             Self::Template => Msg::TemplateSave,
             Self::Forward => Msg::ForwardNew,
@@ -145,7 +148,7 @@ impl New {
             Self::Host => IconName::Server,
             Self::Group => IconName::Folder,
             Self::Identity => IconName::User,
-            Self::Key => IconName::KeyRound,
+            Self::Key | Self::Generate => IconName::KeyRound,
             Self::Snippet => IconName::Braces,
             Self::Template => IconName::LayoutTemplate,
             Self::Forward => IconName::ArrowLeftRight,
@@ -155,6 +158,7 @@ impl New {
 }
 
 pub enum ExplorerEvent {
+    Install(Item),
     Open(Item),
     Connect(HostId),
     Files(HostId),
@@ -609,6 +613,12 @@ impl Explorer {
                         item,
                     ))
                 }
+                Item::Key(_) => menu.item(event(
+                    Msg::KeyInstall,
+                    IconName::KeyRound,
+                    |item| Some(ExplorerEvent::Install(item)),
+                    item,
+                )),
                 _ => menu,
             };
             let label = match item {

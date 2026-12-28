@@ -209,6 +209,121 @@ impl Window {
 }
 
 #[gpui_kit::test]
+fn locking_discards_a_pending_key(cx: &mut TestAppContext) {
+    let window = open(cx);
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |s, cx| s.set_password(Some(Secret::new("p")), cx))
+            .detach()
+    });
+    cx.run_until_parked();
+    let (send, receive) = async_channel::bounded(1);
+    let editor = window
+        .handle
+        .update(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut editor = crate::credential_editors::KeyEditor::new(None, window, cx);
+                editor.generate = true;
+                let task = cx.background_spawn(async move { receive.recv().await.ok() });
+                editor.await_generation(task, cx);
+                editor
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    cx.update(|cx| store(cx).update(cx, |s, cx| s.lock(cx)).detach());
+    cx.run_until_parked();
+    assert!(window.shows("unlock", cx));
+    window.input("p", cx);
+    window.click("unlock", cx);
+    let _ = send.try_send((
+        Secret::default(),
+        Secret::default(),
+        "late".into(),
+        Default::default(),
+    ));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(editor.read(cx).generate);
+        assert!(data(cx).keys.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_key_is_not_sent_after_the_host_or_key_changed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shown = Server::configured(0, Echo::Install);
+    let other = Server::configured(0, Echo::Install);
+    let window = open(cx);
+    let host = known_host(&shown, cx, |_| {});
+    window.act(cx, |w, cx| {
+        window.workspace.update(cx, |this, cx| {
+            this.create(crate::explorer::New::Generate, w, cx)
+        })
+    });
+    window.input("work key", cx);
+    window.click("generate-key", cx);
+    window.click("install-key", cx);
+    // As if another computer had synced this.
+    let mut moved = cx.read(|cx| data(cx).host(host).expect("host").clone());
+    let before = moved.clone();
+    moved.settings.port = Some(other.port);
+    change(cx, move |w| w.put(&moved));
+    window.click("send-key", cx);
+    assert!(window.shows("cancel-install", cx));
+    assert!(!window.shows("send-key", cx));
+
+    window.click("cancel-install", cx);
+    change(cx, move |w| w.put(&before));
+    window.click("install-key", cx);
+    let mut key = cx.read(|cx| data(cx).keys[0].clone());
+    key.private = Secret::new("another key");
+    change(cx, move |w| w.put(&key));
+    window.click("send-key", cx);
+    assert!(!window.shows("send-key", cx));
+    assert!(shown.typed().is_empty() && other.typed().is_empty());
+}
+
+#[gpui_kit::test]
+fn generate_key_from_credentials(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Install);
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    window.act(cx, |w, cx| {
+        window.workspace.update(cx, |this, cx| {
+            this.create(crate::explorer::New::Generate, w, cx)
+        })
+    });
+    window.input("work key", cx);
+    window.click("generate-key", cx);
+    cx.read(|cx| {
+        let key = &data(cx).keys[0];
+        assert_eq!(key.label, "work key");
+        assert!(key.public.starts_with("ssh-ed25519 "));
+        assert!(key.public.ends_with(" work key"));
+        assert!(key.passphrase.is_none());
+    });
+    assert!(window.shows("copy-public", cx));
+    window.click("install-key", cx);
+    window.click("send-key", cx);
+    window.wait_for("use-key", cx);
+    assert!(server.typed().ends_with("verified"));
+    assert!(!server.typed().contains("PRIVATE KEY"));
+    cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
+    window.click("use-key", cx);
+    cx.read(|cx| {
+        let all = data(cx);
+        assert_eq!(all.identities.len(), 2);
+        assert!(all.identities.iter().any(|i| i.password.is_some()));
+        assert_eq!(
+            all.login(all.host(host).expect("host")).key,
+            Some(all.keys[0].id)
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn new_hosts_are_saved_and_listed(cx: &mut TestAppContext) {
     let window = open(cx);
     window.click("start-host", cx);
@@ -2355,6 +2470,36 @@ fn snippet_batch_window(cx: &mut TestAppContext) {
     });
     assert!(!window.shows("cancel-batch", cx));
     assert!(window.shows("retry-batch", cx));
+    // A retry does not follow a host to another address. Everything else can run again.
+    let kept = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let mut moved = kept.clone();
+    moved.settings.port = Some(first.port);
+    change(cx, move |w| w.put(&moved));
+    window.click("retry-batch", cx);
+    assert!(!window.shows("run-script", cx));
+    change(cx, move |w| w.put(&kept));
+    window.click("retry-batch", cx);
+    assert!(window.shows("run-script", cx));
+    window.click("cancel-script", cx);
+    // Neither does one that is already waiting for the confirmation.
+    let kept = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let mut moved = kept.clone();
+    moved.settings.port = Some(first.port);
+    window.click("retry-batch", cx);
+    change(cx, move |w| w.put(&moved));
+    let ran = first.typed();
+    window.click("run-script", cx);
+    window.wait("refused", cx, |cx| {
+        cx.read(|cx| {
+            let rows = workspace.read(cx).batch_states(cx);
+            rows.iter().any(|r| matches!(r.0, Msg::BatchStale))
+        })
+    });
+    assert_eq!(first.typed(), ran);
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.close_test_batch(window, cx))
+    });
+    change(cx, move |w| w.put(&kept));
     window.click(("expand", 0usize), cx);
     cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
     window.act(cx, |window, _| {

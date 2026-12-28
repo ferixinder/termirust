@@ -77,6 +77,7 @@ pub(crate) async fn authenticate(
     peer: &Peer,
     methods: Vec<Auth>,
     legacy: bool,
+    proof: bool,
     prompter: &dyn Prompter,
     timeout: Duration,
 ) -> Result<(), Error> {
@@ -84,6 +85,12 @@ pub(crate) async fn authenticate(
         Ok(handle.authenticate_none(&peer.username).await?)
     })
     .await?;
+    // Ordinary logins are fine without a credential, but that says nothing about a key.
+    if proof && matches!(result, AuthResult::Success) {
+        return Err(Error::AuthFailed {
+            remaining: Vec::new(),
+        });
+    }
     let mut credential_error = None;
     let mut rsa_hashes = None;
     for method in methods {

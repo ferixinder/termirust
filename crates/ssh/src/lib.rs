@@ -8,6 +8,7 @@ mod auth;
 mod channel;
 mod connect;
 mod forward;
+pub mod key_tools;
 mod known_hosts;
 mod proxy;
 mod runtime;
@@ -36,7 +37,7 @@ impl Secret {
         Self(Zeroizing::new(text))
     }
 
-    fn expose(&self) -> &str {
+    pub fn expose(&self) -> &str {
         self.0.as_str()
     }
 }
@@ -114,6 +115,8 @@ pub struct Target {
     pub proxy: Option<Proxy>,
     /// For files and port forwards, which send more at once than terminals.
     pub bulk: bool,
+    /// Fails if the destination lets anybody in without checking one of the given methods.
+    pub require_credential: bool,
 }
 
 impl Target {
@@ -121,6 +124,7 @@ impl Target {
         Self {
             destination,
             keepalive: Some(Duration::from_secs(15)),
+            require_credential: false,
             agent_forwarding: false,
             environment: Vec::new(),
             connect_timeout: Duration::from_secs(15),

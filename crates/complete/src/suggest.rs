@@ -1,6 +1,6 @@
 use zeroize::Zeroize;
 
-use crate::{History, HostId, MAX_BYTES, catalog, printable, secret, shell};
+use crate::{History, HostId, MAX_BYTES, catalog, printable, recipes, secret, shell};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -174,6 +174,19 @@ pub fn suggest(line: &str, cursor: usize, context: &Context<'_>) -> Vec<Suggesti
             description: localized(en, tr),
         });
     }
+    if cursor == line.len() {
+        // After a pipe, going on with the recipe beats a list of all commands.
+        let goes_on = at.words.is_empty() && line.contains(['|', '&']);
+        for (insert, (_, en, tr)) in recipes::matches(line) {
+            best.offer(Candidate {
+                rank: (2, goes_on, 0),
+                delete: 0,
+                insert,
+                kind: Kind::Command,
+                description: localized(en, tr),
+            });
+        }
+    }
     best.items
         .into_iter()
         .map(|c| Suggestion {
@@ -265,6 +278,32 @@ mod tests {
         assert_eq!(items[0].insert, "du -h");
         assert_eq!(suggest("du -", 4, &ctx)[0].insert, "h");
         assert!(suggest("öl", 1, &ctx).is_empty());
+    }
+
+    #[test]
+    fn recipes_complete_whole_commands() {
+        let history = History::default();
+        let mut ctx = context(&history);
+        let found = |line: &str, insert: &str, ctx: &Context<'_>| {
+            suggest(line, line.len(), ctx)
+                .iter()
+                .any(|s| s.insert == insert && s.delete == 0)
+        };
+        assert!(found("du", " -sh ./* | sort -h", &ctx));
+        assert!(found("sudo du -s", "h ./* | sort -h", &ctx));
+        assert!(found("du -sh ./* |", " sort -h", &ctx));
+        assert!(!found("du -sh ./* | sort -h", "", &ctx));
+        assert!(found("kubectl get po", "ds", &ctx));
+        assert!(found("docker sys", "tem", &ctx));
+        assert!(found("docker system d", "f", &ctx));
+        // The one typed so far comes before the commands around it.
+        ctx.limit = 1;
+        assert_eq!(suggest("git st", 6, &ctx)[0].insert, "atus");
+        for (command, en, tr) in recipes::RECIPES {
+            assert!(printable(command) && !secret::likely(command), "{command}");
+            assert!(shell::parse(command, command.len()).is_some(), "{command}");
+            assert!(!en.is_empty() && !tr.is_empty());
+        }
     }
 
     #[test]

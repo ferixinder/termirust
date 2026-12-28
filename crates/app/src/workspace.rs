@@ -258,6 +258,18 @@ impl Workspace {
 
     fn on_explorer(&mut self, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            ExplorerEvent::Install(item) => {
+                if let Item::Key(id) = item
+                    && let Some(key) = data(cx).key(id).cloned()
+                {
+                    let editor = cx.new(|cx| {
+                        let mut editor = KeyEditor::new(Some(key), window, cx);
+                        editor.install(window, cx);
+                        editor
+                    });
+                    self.show_editor(editor, window, cx);
+                }
+            }
             ExplorerEvent::Open(item) => self.open(item, window, cx),
             ExplorerEvent::Connect(host) => self.connect(host, window, cx),
             ExplorerEvent::Files(host) => self.open_files(Some(host), window, cx),
@@ -348,7 +360,7 @@ impl Workspace {
         }
     }
 
-    fn create(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn create(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
         if new == New::Template {
             return self.save_template(window, cx);
         }
@@ -368,8 +380,12 @@ impl Workspace {
                 let editor = cx.new(|cx| IdentityEditor::new(None, window, cx));
                 self.show_editor(editor, window, cx);
             }
-            New::Key => {
-                let editor = cx.new(|cx| KeyEditor::new(None, window, cx));
+            New::Key | New::Generate => {
+                let editor = cx.new(|cx| {
+                    let mut editor = KeyEditor::new(None, window, cx);
+                    editor.generate = new == New::Generate;
+                    editor
+                });
                 self.show_editor(editor, window, cx);
             }
             New::Snippet => {

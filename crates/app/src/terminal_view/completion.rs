@@ -15,7 +15,7 @@ use crate::settings::settings;
 use crate::shortcuts::{self, ShortcutAction};
 use crate::store::{data, store};
 
-const WIDTH: Pixels = px(360.);
+const WIDTH: Pixels = px(480.);
 
 #[derive(Default)]
 pub(super) struct Completion {
@@ -241,10 +241,12 @@ impl TerminalView {
         let first = menu.selected.is_none().then_some(0);
         let theme = cx.theme();
         let rows = menu.matches.iter().enumerate().map(|(i, item)| {
-            let kind = match item.kind {
-                Kind::History => Msg::FromHistory,
-                Kind::Snippet => Msg::FromSnippet,
-                _ => Msg::FromBuiltin,
+            let about = match item.kind {
+                Kind::History => t(Msg::FromHistory, cx),
+                Kind::Snippet => {
+                    format!("{} · {}", t(Msg::FromSnippet, cx), item.description).into()
+                }
+                _ => SharedString::from(item.description.clone()),
             };
             h_flex()
                 .id(("suggestion", i))
@@ -263,9 +265,11 @@ impl TerminalView {
                 )))
                 .child(
                     div()
+                        .max_w(relative(0.5))
+                        .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(t(kind, cx)),
+                        .child(about),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
