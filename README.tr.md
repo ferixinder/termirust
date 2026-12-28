@@ -57,14 +57,17 @@ klasöre çıkar ve `termirust` programını başlat. Ayrıca bir şey kurman ge
 | macOS, Intel | `termirust-…-x86_64-apple-darwin.tar.gz` |
 | Linux, 64 bit | `termirust-…-x86_64-unknown-linux-gnu.tar.gz` |
 
-- **Programlar henüz imzalı değil.** Bu yüzden Windows ve macOS ilk açılışta uyarabilir veya
+- **Windows ve macOS programların yapımcısını henüz tanımıyor.** Bu yüzden ilk açılışta uyarabilir veya
   engelleyebilir. Windows'ta **Ek bilgi → Yine de çalıştır**'ı seç. macOS'ta **Sistem Ayarları →
   Gizlilik ve Güvenlik** bölümünden izin ver. Dosyaların sağlama toplamları sürüm sayfasındaki
-  `SHA256SUMS` dosyasında.
+  `SHA256SUMS` dosyasında. Bu dosya 0.4.0 sürümünden itibaren
+  [minisign](https://jedisct1.github.io/minisign/) ile imzalı:
+  `minisign -Vm SHA256SUMS -P RWTh46BAW2Q3VvHcy4glNJMuEmskcdyYfuMCSINvYoRHdTCRchI7A4o2`
 - Linux programı Ubuntu 24.04 üzerinde derlenir. Daha eski bir sistemde açılmayabilir; orada
   [kaynak koddan derle](#kaynak-koddan-derleme).
-- Güncellemek için programı yenisiyle değiştir. Verilerin [başka bir
-  klasörde](#kaynak-koddan-derleme) durur. Yeni sürüm çıkınca termirust haber verir.
+- Yeni sürüm çıkınca termirust haber verir. 0.4.0 sürümünden itibaren **Güncelle**'yi seçmen
+  yeter: sürümü indirir, imzasını denetler ve kendini değiştirir. Daha eski bir sürümden geçerken
+  programı kendin değiştir. Verilerin [başka bir klasörde](#kaynak-koddan-derleme) durur.
 
 Adı `termirust-sync` ile başlayan dosyalar [eşitleme sunucusudur](#kendi-sunucunla-eşitleme).
 termirust'ı kullanmak için gerekmez.
@@ -378,11 +381,16 @@ bilinen güvenlik açıkları, lisans ve kaynak yönünden denetler.
 ### Sürüm yayımlama
 
 Windows, macOS ve Linux için hazır programlar
-[sürümler sayfasında](https://github.com/ferixinder/termirust/releases). İmzalı olmadıkları için
-sistem ilk açılışta uyarabilir. Yeni bir sürüm yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
+[sürümler sayfasında](https://github.com/ferixinder/termirust/releases). Yeni bir sürüm yayımlamak için `Cargo.toml` içindeki sürümü güncelle,
 `Cargo.lock` da güncellensin diye `cargo check --workspace` çalıştır,
 `CHANGELOG.md` dosyasına o sürümün bölümünü ekle, birleştir, `main` dalındaki CI'ın geçmesini bekle ve `vX.Y.Z` etiketini gönder.
-Sürüm ancak tüm platformlarda derleme başarılı olursa yayımlanır.
+Tüm platformlarda derleme bitince depo sahibinin iş akışı sayfasında imzalamaya izin vermesi gerekir.
+Sürüm ancak ondan sonra yayımlanır.
+
+Güncellemeler ve `SHA256SUMS` minisign ile imzalanır. Açık anahtar
+[`crates/app/assets/release.pub`](crates/app/assets/release.pub) dosyasında, gizli anahtar GitHub'daki
+korumalı `release` ortamındadır. Çatalladığın bir depoda ikisini ve
+[`updates.rs`](crates/app/src/updates.rs) içindeki adresleri değiştir.
 
 ## Katkıda bulunma
 

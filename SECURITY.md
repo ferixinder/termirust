@@ -22,6 +22,7 @@ Only the newest release gets fixes.
 - Getting around the check of host keys
 - Programs on a server that act on your computer through the terminal, such as reading the
   clipboard
+- Anything that makes termirust install an update that is not signed with its key, or an older one
 - Anything that lets the sync server, or a computer that was removed, read or change synced data
   in a way that [docs/SYNC.md](docs/SYNC.md) rules out
 

@@ -31,6 +31,22 @@ jobs:
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: ./.github/linux-deps.sh
+      - name: Sign like a release
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends minisign
+          shellcheck .github/sign.sh
+          cd "$RUNNER_TEMP"
+          sign="$GITHUB_WORKSPACE/.github/sign.sh"
+          export MINISIGN_PASSWORD=test
+          for key in right wrong; do
+            printf 'test\ntest\n' | minisign -G -p "$key.pub" -s "$key.key" > /dev/null
+          done
+          echo program > file
+          MINISIGN_KEY="$(cat right.key)" "$sign" right.pub file
+          grep -qx "trusted comment: file" file.minisig
+          if MINISIGN_KEY="$(cat wrong.key)" "$sign" right.pub file; then exit 1; fi
+          if MINISIGN_KEY="" "$sign" right.pub file; then exit 1; fi
       # Installs the version pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

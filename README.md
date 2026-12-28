@@ -57,13 +57,17 @@ unpack it and start `termirust`. There is nothing to install.
 | macOS, Intel | `termirust-…-x86_64-apple-darwin.tar.gz` |
 | Linux, 64-bit | `termirust-…-x86_64-unknown-linux-gnu.tar.gz` |
 
-- **The programs are not signed yet**, so Windows and macOS may warn or refuse at the first start.
+- **Windows and macOS do not know the maker of the programs yet**, so they may warn or refuse at
+  the first start.
   On Windows choose **More info → Run anyway**. On macOS allow it under **System Settings →
   Privacy & Security**. `SHA256SUMS` on the release page has the checksums of the files.
+  Since version 0.4.0 it is signed with [minisign](https://jedisct1.github.io/minisign/):
+  `minisign -Vm SHA256SUMS -P RWTh46BAW2Q3VvHcy4glNJMuEmskcdyYfuMCSINvYoRHdTCRchI7A4o2`
 - The Linux program is built on Ubuntu 24.04. On an older system it may not start;
   [build it from source](#build-from-source) there.
-- To update, replace the program with the new one. Your data is in
-  [another folder](#build-from-source). termirust tells you when there is a new version.
+- termirust tells you when there is a new version. Since version 0.4.0, choose **Update** and it
+  downloads the version, checks its signature and replaces itself. To get there from an older
+  version, replace the program yourself. Your data is in [another folder](#build-from-source).
 
 The files that start with `termirust-sync` are the [sync server](#sync-through-your-own-server). You
 do not need it to use termirust.
@@ -369,10 +373,15 @@ dependencies for known vulnerabilities, licenses and sources.
 ### Releases
 
 The [releases page](https://github.com/ferixinder/termirust/releases) has programs for Windows,
-macOS and Linux. They are not signed, so the system may warn when you start them. To make a
-release, set the version in `Cargo.toml`, run `cargo check --workspace` so that `Cargo.lock`
-follows, add its section to `CHANGELOG.md`, merge, wait for CI on `main`, and push the tag
-`vX.Y.Z`. It is published only if all platforms build.
+macOS and Linux. To make a release, set the version in `Cargo.toml`, run `cargo check --workspace`
+so that `Cargo.lock` follows, add its section to `CHANGELOG.md`, merge, wait for CI on `main`, and
+push the tag `vX.Y.Z`. When all platforms have built, the owner has to allow the signing on the
+page of the workflow. Only then is it published.
+
+The updates and `SHA256SUMS` are signed with minisign. The public key is in
+[`crates/app/assets/release.pub`](crates/app/assets/release.pub), the secret one in the protected
+environment `release` on GitHub. In a fork, replace both and the addresses in
+[`updates.rs`](crates/app/src/updates.rs).
 
 ## Contributing
 
