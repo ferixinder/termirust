@@ -192,7 +192,11 @@ bilgiyi tanıyamaz.
 
 ### Görünüm ve dil
 
-Açık, koyu ve sistemle uyumlu tema. Arayüz Türkçe ve İngilizce kullanılabilir.
+Uygulama varsayılan olarak sistem temasını izler. Ayarlar’dan Açık, Koyu, Dracula, Nord,
+Tokyo Night, One Dark, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte, Solarized Dark
+veya Solarized Light temasını seçebilirsiniz. Açık terminaller de hemen güncellenir.
+
+Arayüz Türkçe ve İngilizce kullanılabilir.
 
 ![Açık temada bağlı bir terminal](docs/images/light.tr.png)
 

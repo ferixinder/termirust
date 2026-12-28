@@ -189,7 +189,11 @@ on command lines. Echo checks and filtering cannot recognize every secret.
 
 ### Appearance and language
 
-Light, dark and system themes. The interface is available in English and Turkish.
+By default, the app follows the system theme. Choose Light, Dark, Dracula, Nord,
+Tokyo Night, One Dark, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte, Solarized Dark
+or Solarized Light in Settings. Open terminals change immediately.
+
+The interface is available in English and Turkish.
 
 ![The light theme with a connected terminal](docs/images/light.png)
 

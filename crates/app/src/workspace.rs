@@ -1021,6 +1021,15 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn focused_palette(&self, cx: &App) -> termirust_terminal::Palette {
+        self.active_tab()
+            .and_then(Tab::terminals)
+            .expect("terminals")
+            .focused
+            .read(cx)
+            .palette(cx)
+    }
+    #[cfg(test)]
     pub fn shell_count(&self, cx: &App) -> usize {
         let terminals = self.tabs.iter().filter_map(Tab::terminals);
         let panes = terminals.flat_map(|terminals| terminals.root.leaves());

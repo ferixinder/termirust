@@ -708,6 +708,55 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn theme_changes_an_open_terminal(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    use theme::ThemeChoice::*;
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    let colors = |cx: &App| {
+        (
+            cx.theme().background,
+            window.workspace.read(cx).focused_palette(cx),
+        )
+    };
+    let original = cx.read(colors);
+    for (choice, background) in [
+        (Dark, 0x16171a),
+        (Dracula, 0x282a36),
+        (Nord, 0x2e3440),
+        (Light, 0xfaf9f7),
+        (CatppuccinLatte, 0xeff1f5),
+        (SolarizedLight, 0xfdf6e3),
+        (SolarizedDark, 0x002b36),
+        (TokyoNight, 0x1a1b26),
+        (OneDark, 0x282c34),
+        (GruvboxDark, 0x282828),
+        (CatppuccinMocha, 0x1e1e2e),
+        (Dark, 0x16171a),
+        (Nord, 0x2e3440),
+    ] {
+        window.act(cx, |_, cx| theme::set_choice(choice, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                cx.theme().background,
+                gpui_kit::Hsla::from(gpui_kit::rgb(background))
+            );
+            assert_eq!(
+                window.workspace.read(cx).focused_palette(cx),
+                theme::terminal_palette(cx)
+            );
+        });
+    }
+    window.act(cx, |_, cx| theme::set_choice(System, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read(colors), original);
+}
+
+#[gpui_kit::test]
 fn split_terminals_can_share_their_input(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();
@@ -1468,7 +1517,8 @@ fn the_first_start_asks_for_preferences(cx: &mut TestAppContext) {
     });
     assert_eq!(window.tabs(cx), 0);
     window.click(("right-click", 1usize), cx);
-    window.click(("theme", 2usize), cx);
+    window.click("theme", cx);
+    window.click(2usize, cx);
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
