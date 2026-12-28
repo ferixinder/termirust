@@ -8,12 +8,14 @@ use termirust_i18n::{Locale, Msg};
 use termirust_terminal::Session;
 use zeroize::Zeroizing;
 
-use super::{TerminalView, Typed};
+use super::{LINE_HEIGHT, PADDING, TerminalView, Typed};
 use crate::i18n::{i18n, t};
 use crate::pane::Source;
 use crate::settings::settings;
 use crate::shortcuts::{self, ShortcutAction};
 use crate::store::{data, store};
+
+const WIDTH: Pixels = px(360.);
 
 #[derive(Default)]
 pub(super) struct Completion {
@@ -143,33 +145,49 @@ impl Completion {
 }
 
 impl TerminalView {
-    fn accept(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Returns `false` when the line has changed and nothing was inserted.
+    fn accept(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         let menu = &mut self.completion;
         let Some(item) = menu.matches.get(index) else {
-            return;
+            return false;
         };
         let insert = item.insert.clone();
         let query = menu.query.take();
         if query.is_some()
             && menu.confirmed(&self.session, cx) == query.as_ref().map(|s| s.as_str())
         {
-            self.enter(Typed::Text(insert), cx);
+            self.enter(Typed::Text(insert), cx)
         } else {
             menu.hide();
             cx.notify();
+            false
         }
     }
 
     pub(super) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.completion.selected else {
+        if self.completion.matches.is_empty() {
             return false;
+        }
+        if key == "escape" {
+            // Stays away until the line changes, so that Tab reaches the shell.
+            self.completion.matches.clear();
+            self.completion.selected = None;
+            cx.notify();
+            return true;
+        }
+        let Some(index) = self.completion.selected else {
+            // The other keys still belong to the shell, such as the arrows for its history.
+            return key == "tab" && self.accept(0, cx);
         };
         let count = self.completion.matches.len();
         match key {
             "up" => self.completion.selected = Some((index + count - 1) % count),
             "down" => self.completion.selected = Some((index + 1) % count),
-            "enter" | "tab" => self.accept(index, cx),
-            "escape" => self.completion.selected = None,
+            "tab" => return self.accept(index, cx),
+            // Must not run a command that was only meant to be completed.
+            "enter" => {
+                self.accept(index, cx);
+            }
             _ => return false,
         }
         cx.notify();
@@ -198,6 +216,21 @@ impl TerminalView {
             return None;
         }
         let text = menu.query.as_ref()?;
+        // Below the cursor, or above it in the lower half. The commands start where the typed
+        // one does, as far as there is room.
+        let (line, column) = self.cursor;
+        let area = self.layout.size + size(PADDING * 2., PADDING * 2.);
+        let start = column.saturating_sub(text.chars().count()) as f32;
+        let left = (self.layout.cell_width * start).min((area.width - WIDTH).max(px(0.)));
+        let above = PADDING + LINE_HEIGHT * line as f32;
+        let is_low = above > area.height / 2.;
+        let gap = px(4.);
+        let room = if is_low {
+            above - gap
+        } else {
+            area.height - above - LINE_HEIGHT - gap
+        };
+        let first = menu.selected.is_none().then_some(0);
         let theme = cx.theme();
         let rows = menu.matches.iter().enumerate().map(|(i, item)| {
             let kind = match item.kind {
@@ -211,7 +244,9 @@ impl TerminalView {
                 .px_2()
                 .py_1()
                 .cursor_pointer()
-                .when(menu.selected == Some(i), |row| row.bg(theme.accent))
+                .when(menu.selected.or(first) == Some(i), |row| {
+                    row.bg(theme.accent)
+                })
                 .hover(|row| row.bg(theme.accent))
                 .child(div().flex_1().min_w_0().truncate().child(format!(
                     "{}{}",
@@ -236,14 +271,19 @@ impl TerminalView {
             v_flex()
                 .id("completion-menu")
                 .absolute()
-                .right_2()
-                .w(px(360.))
+                .left(left)
+                .w(WIDTH)
                 .max_w_full()
-                .when(self.cursor_low, |menu| menu.top_2())
-                .when(!self.cursor_low, |menu| menu.bottom_2())
+                .when(is_low, |menu| menu.bottom(area.height - above + gap))
+                .when(!is_low, |menu| menu.top(above + LINE_HEIGHT + gap))
                 .text_sm()
                 .rounded_md()
-                .bg(theme.background)
+                .shadow_md()
+                .max_h(room.max(px(0.)))
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
                 .border_1()
                 .border_color(theme.border)
                 .children(rows)
