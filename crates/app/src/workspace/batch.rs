@@ -8,7 +8,7 @@ use crate::{
 use gpui::component::input::{Input, InputState};
 use gpui::component::{Disableable as _, checkbox::Checkbox, select::Select};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,7 +20,8 @@ type Chosen = (HostId, Option<Way>);
 struct Picker {
     workspace: WeakEntity<Workspace>,
     snippet: Option<SnippetId>,
-    hosts: HashSet<HostId>,
+    /// The address counts that was there when the host was chosen.
+    hosts: HashMap<HostId, Option<Way>>,
     search: Entity<InputState>,
     timeout: Entity<Choices<u64>>,
 }
@@ -69,7 +70,11 @@ impl Workspace {
                         None
                     }
                 }),
-                hosts: items.iter().flat_map(|i| members(*i, cx)).collect(),
+                hosts: items
+                    .iter()
+                    .flat_map(|i| members(*i, cx))
+                    .map(|id| (id, Way::new(data(cx), id)))
+                    .collect(),
                 search,
                 timeout: options(
                     [5, 15, 30, 60, 120, 300, 600, 3600].map(|s| (s, s.to_string())),
@@ -176,7 +181,8 @@ impl Render for Picker {
                     let (item, label) = &entries[i];
                     let item = *item;
                     let ids = members(item, cx);
-                    let selected = !ids.is_empty() && ids.iter().all(|id| this.hosts.contains(id));
+                    let selected =
+                        !ids.is_empty() && ids.iter().all(|id| this.hosts.contains_key(id));
                     if let Item::Snippet(id) = item {
                         return Button::new(("pick", i))
                             .label(label.clone())
@@ -208,7 +214,9 @@ impl Render for Picker {
                                         if selected {
                                             this.hosts.remove(id);
                                         } else {
-                                            this.hosts.insert(*id);
+                                            this.hosts
+                                                .entry(*id)
+                                                .or_insert_with(|| Way::new(data(cx), *id));
                                         }
                                     }
                                     cx.notify();
@@ -260,8 +268,8 @@ impl Render for Picker {
                         let hosts = data(cx)
                             .hosts
                             .iter()
-                            .filter(|h| this.hosts.contains(&h.id) && h.protocol == Protocol::Ssh)
-                            .map(|h| (h.id, Way::new(data(cx), h.id)))
+                            .filter(|h| h.protocol == Protocol::Ssh)
+                            .filter_map(|h| Some((h.id, this.hosts.get(&h.id)?.clone())))
                             .collect::<Vec<_>>();
                         if hosts.is_empty() {
                             return;
