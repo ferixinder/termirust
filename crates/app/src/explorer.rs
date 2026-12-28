@@ -424,6 +424,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let dir = log_dir(cx);
+        let retry = chosen.clone();
         let done = store(cx).update(cx, |store, cx| {
             store.with_vault(cx, move |vault| {
                 let deleted = vault.write(|w| {
@@ -448,7 +449,9 @@ impl Explorer {
             let _ = this.update_in(cx, |this, window, cx| {
                 let (kept, left) = match result {
                     Ok(Some(counts)) => counts,
-                    Ok(None) => return this.delete(true, window, cx),
+                    Ok(None) => {
+                        return this.delete_items(retry.unwrap_or_default(), true, window, cx);
+                    }
                     Err(err) => {
                         let text = vault_error(&err, cx);
                         return window.push_notification(Notification::error(text), cx);
@@ -666,9 +669,17 @@ impl Explorer {
                 PopupMenuItem::new(t(new.title(), cx))
                     .icon(new.icon())
                     .on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |_, cx| cx.emit(ExplorerEvent::New(new)));
+                        let _ = this.update(cx, |this, cx| {
+                            if item.is_some() {
+                                this.select(item, cx);
+                            }
+                            cx.emit(ExplorerEvent::New(new));
+                        });
                     }),
             );
+        }
+        if item.is_some() {
+            return menu;
         }
         let this = this.clone();
         menu.item(

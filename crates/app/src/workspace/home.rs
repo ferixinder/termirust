@@ -30,6 +30,7 @@ struct Card {
     section: Option<GroupId>,
     title: SharedString,
     subtitle: SharedString,
+    count: Option<usize>,
     tags: Vec<SharedString>,
 }
 
@@ -97,6 +98,7 @@ impl Home {
                     section: host.group,
                     title: host.name().to_owned().into(),
                     subtitle: subtitle.into(),
+                    count: None,
                     tags: host.tags.iter().map(|s| s.clone().into()).collect(),
                 });
         }
@@ -111,13 +113,8 @@ impl Home {
                     item: Item::Group(group.id),
                     section: None,
                     title: group.label.clone().into(),
-                    subtitle: crate::i18n::i18n(cx)
-                        .text_with(
-                            Msg::HostCount,
-                            "count",
-                            counts.get(&group.id).copied().unwrap_or_default(),
-                        )
-                        .into(),
+                    subtitle: SharedString::default(),
+                    count: Some(counts.get(&group.id).copied().unwrap_or_default()),
                     tags: vec![],
                 });
             }
@@ -313,7 +310,10 @@ impl Workspace {
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(card.subtitle.clone()),
+                                    .child(card.count.map_or_else(
+                                        || card.subtitle.clone(),
+                                        |n| i18n(cx).text_with(Msg::HostCount, "count", n).into(),
+                                    )),
                             ),
                     )
                     .when(host.is_some_and(|id| connected.contains(&id)), |d| {
