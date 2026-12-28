@@ -160,7 +160,7 @@ until you set it up in the settings.
 - Remove a computer at any time. It gets nothing new and deletes the synced hosts, logins and
   snippets when it next reaches the server while termirust is unlocked. A thief can prevent that,
   so change your passwords after a theft.
-- A recovery code brings everything back when no computer is left.
+- A recovery code brings the synced data back when no computer is left.
 
 ![The first start page with the server address, user name and password](docs/images/signin.png)
 

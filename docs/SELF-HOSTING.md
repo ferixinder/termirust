@@ -90,15 +90,20 @@ volumes:
 
 - Leave **Domains** empty for both services. The labels tell Coolify's proxy where to send the
   domain. They are for Traefik, which Coolify uses unless you have chosen another proxy.
-- `web` is there because the server only accepts one known proxy. The two containers share
-  one network, and nothing else reaches the server directly.
+- `web` is there because the server only accepts one known proxy. The two containers share one
+  network, and nothing else reaches the server directly.
+- Other containers in the Docker network of this resource can reach `web` and claim any client
+  address. That gets them around the limits per address, not into the data. So do not
+  connect the resource to Coolify's **Predefined network**, and do not let Traefik trust forwarded
+  headers from everybody (`forwardedHeaders.insecure`). Neither is on by default.
 - No port has to be opened besides 80 and 443, which Coolify uses anyway.
 - The container has no shell. For a setup code open the terminal of the server, not of the
   container, and run
   `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - To update, press **Redeploy** with **Pull latest images**. The data stays in the volume.
-- The proxy of Cloudflare can be in front of it. Set **SSL/TLS** to **Full** there; “Flexible” ends
-  in endless redirects. All clients then share the limits of a few Cloudflare addresses.
+- The proxy of Cloudflare can be in front of it. Set **SSL/TLS** to **Full (strict)** there once
+  Coolify has its certificate; “Flexible” ends in endless redirects. All clients then
+  share the limits of a few Cloudflare addresses.
 - Coolify's proxy also offers TLS 1.2 to browsers. termirust itself only uses TLS 1.3.
 
 **From a port to a domain.** Up to version 0.3.0 this guide opened a port such as 8443 instead. That
@@ -280,6 +285,6 @@ restart. Data from older versions is taken over.
   already listens on all addresses.
 - Open the port in the firewall, and forward it in your router if you want to sync from outside.
   A VPN is safer than an open port.
-- Another proxy than Caddy must allow TLS 1.3 only, turn early data off, overwrite the header
-  with the client's address and allow bodies of 24 MiB. The way from the proxy to the server is
-  not encrypted, so keep both on one machine or in a network that is only theirs.
+- Another proxy than Caddy should allow TLS 1.3 only (Coolify's also offers 1.2 to browsers). It
+  must turn early data off, overwrite the header with the client's address and allow bodies of
+  24 MiB. The way from the proxy to the server is not encrypted, so keep both on one machine or in a network that is only theirs.

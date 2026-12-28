@@ -92,13 +92,18 @@ volumes:
   etiketler söyler. Etiketler Traefik içindir; başka bir vekil seçmediysen Coolify onu kullanır.
 - `web` servisi gerekli, çünkü sunucu yalnızca tanıdığı tek bir vekilden bağlantı kabul eder. İki
   kapsayıcı aynı ağı paylaşır, sunucuya başka hiçbir şey doğrudan ulaşamaz.
+- Bu kaynağın Docker ağındaki başka kapsayıcılar `web` servisine ulaşıp istedikleri istemci adresini
+  bildirebilir. Böylece adres başına sınırları aşarlar, ama verilere ulaşamazlar. Bu yüzden kaynağı
+  Coolify'ın **Predefined network** ağına bağlama ve Traefik'in yönlendirme başlıklarında herkese
+  güvenmesine izin verme (`forwardedHeaders.insecure`). İkisi de başlangıçta kapalıdır.
 - Coolify'ın zaten kullandığı 80 ve 443 dışında port açman gerekmez.
 - Kapsayıcıda kabuk yok. Kurulum kodu için kapsayıcının değil sunucunun terminalini aç ve şunu
   çalıştır:
   `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - Güncellemek için **Pull latest images** ile **Redeploy** yap. Veriler birimde kalır.
-- Önünde Cloudflare'in vekili de olabilir. Orada **SSL/TLS** ayarını **Full** yap; "Flexible" sonsuz
-  yönlendirmeye yol açar. Bu durumda tüm istemciler birkaç Cloudflare adresinin sınırlarını paylaşır.
+- Önünde Cloudflare'in vekili de olabilir. Coolify sertifikayı alınca orada **SSL/TLS** ayarını **Full
+  (strict)** yap; "Flexible" sonsuz yönlendirmeye yol açar. Bu durumda tüm istemciler birkaç
+  Cloudflare adresinin sınırlarını paylaşır.
 - Coolify'ın vekili tarayıcılara TLS 1.2 de sunar. termirust yalnızca TLS 1.3 kullanır.
 
 **Porttan alan adına geçiş.** Bu rehber 0.3.0 dahil önceki sürümlerde bunun yerine 8443 gibi bir
@@ -283,7 +288,8 @@ sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.
   Docker imajı tüm adresleri dinler.
 - Portu güvenlik duvarında aç. Dışarıdan da eşitlemek istiyorsan modeminde yönlendir. VPN, açık
   porttan daha güvenlidir.
-- Caddy dışında bir vekil sunucu kullanıyorsan yalnızca TLS 1.3'e izin vermeli, early data'yı
-  kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a kadar gövdeleri kabul etmeli.
+- Caddy dışında bir vekil sunucu yalnızca TLS 1.3'e izin vermelidir (Coolify'ınki tarayıcılara 1.2 de
+  sunar). Ayrıca early data'yı kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a
+  kadar gövdeleri kabul etmeli.
   Vekil ile sunucu arasındaki yol şifreli değildir; ikisini aynı makinede ya da yalnızca onlara
   ait bir ağda tut.

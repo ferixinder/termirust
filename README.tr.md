@@ -162,7 +162,7 @@ Sunucuyu VPS'te, evde veya NAS'ta, alan adıyla ya da alan adı olmadan kendin
 - Bir bilgisayarı istediğin an çıkarabilirsin. Artık yeni bir şey almaz ve termirust'ın kilidi
   açıkken sunucuya ilk ulaştığında eşitlenen sunucuları, girişleri ve komut parçalarını siler. Bir
   hırsız bunu engelleyebilir, bu yüzden çalınma durumunda parolalarını değiştir.
-- Hiç bilgisayarın kalmazsa kurtarma kodu her şeyi geri getirir.
+- Hiç bilgisayarın kalmazsa kurtarma kodu eşitlenen verileri geri getirir.
 
 ![Sunucu adresi, kullanıcı adı ve parolayla ilk açılış sayfası](docs/images/signin.tr.png)
 
