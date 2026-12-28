@@ -210,8 +210,8 @@ fn named_palette(choice: ThemeChoice) -> Option<Palette> {
             0xdc8a78,
             0xacb0be,
             [
-                0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0x8c8fa1,
-                0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0x5c5f77,
+                0x232634, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0x8c8fa1,
+                0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0x7c7f93,
             ],
         ),
         ThemeChoice::SolarizedDark => palette(
@@ -307,12 +307,18 @@ mod tests {
                 continue;
             };
             let luminance = |c: termirust_terminal::Rgb| relative_luminance([c.r, c.g, c.b]);
+            let ansi = palette.ansi.map(luminance);
+            let visible = |color: f64, on: f64, what: &str| {
+                let ratio = (color.max(on) + 0.05) / (color.min(on) + 0.05);
+                assert!(ratio >= 1.8, "{} {what}: {ratio}", choice.name());
+            };
             let background = luminance(palette.background);
-            // Black is the background of dark themes on purpose.
-            for (i, color) in palette.ansi.into_iter().enumerate().skip(1) {
-                let color = luminance(color);
-                let ratio = (color.max(background) + 0.05) / (color.min(background) + 0.05);
-                assert!(ratio >= 1.8, "{} {i}: {ratio}", choice.name());
+            // Black is close to the background of dark themes on purpose.
+            for (i, color) in ansi.into_iter().enumerate().skip(1) {
+                visible(color, background, &i.to_string());
+            }
+            for white in [7, 15] {
+                visible(ansi[white], ansi[0], &format!("{white} on black"));
             }
         }
     }
