@@ -379,7 +379,7 @@ mosh-no-reply = No reply from Mosh. Check UDP access to the server.
 
 autocomplete = Autocomplete
 completion-hint = Suggest commands from encrypted history, snippets and built-ins. Only visibly echoed input is eligible. A command can still contain secrets.
-completion-focus = { $shortcut } to focus · Tab to insert
+completion-focus = Tab to insert · Esc to close · { $shortcut } to choose
 clear-history = Clear command history
 history-cleared = History cleared.
 from-history = History

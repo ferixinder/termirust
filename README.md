@@ -175,9 +175,9 @@ The guide [Run your own sync server](docs/SELF-HOSTING.md) shows how to set it u
 ### Local autocomplete
 
 When a command is visibly echoed, suggestions come from local history, single-line
-snippets and built-in commands. Click a suggestion or press Ctrl+Shift+Space to focus
-the list, then use the arrows and Tab or Enter to insert text. Press Escape to return
-to the shell. Insertion never submits a command. Without focus the shell keeps these keys.
+snippets and built-in commands. They open next to the cursor. Press Tab to insert
+the first one, or click one. Ctrl+Shift+Space focuses the list, so that you can choose with the
+arrows. Escape closes it, and then Tab goes to the shell again. Insertion never submits a command.
 
 History is encrypted in the vault. In **Settings** you can clear it or turn autocomplete
 and recording off. A leading space keeps a command out of history. Avoid typing secrets
@@ -323,7 +323,7 @@ shortcuts to their defaults.
 | Broadcast on / off | Ctrl+Shift+I | Cmd+Shift+I |
 | Show / hide the side panel | Ctrl+Shift+B | Cmd+B |
 | Settings | Ctrl+, | Cmd+, |
-| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Copy / paste | Ctrl+C with a selection, Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
 | Copy the selection or paste | Right click | Right click |
 | Terminal menu | Shift+right click | Shift+right click |
 | Focus autocomplete suggestions | Ctrl+Shift+Space | Ctrl+Shift+Space |

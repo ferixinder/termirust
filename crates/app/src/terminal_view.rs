@@ -7,6 +7,7 @@ use crate::store::store;
 use crate::workspace::{SplitDown, SplitRight};
 use completion::Completion;
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::assets::IconName;
 use gpui::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -36,6 +37,10 @@ actions!(
 pub(crate) const CONTEXT: &str = "Terminal";
 const FONT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(19.);
+/// Around the grid.
+const PADDING: Pixels = px(8.);
+/// Between two steps while the pointer selects beyond the edge.
+const EDGE_STEP: Duration = Duration::from_millis(50);
 pub const SCROLLBACK: usize = 10_000;
 
 pub enum TerminalEvent {
@@ -59,6 +64,7 @@ pub enum Typed {
 #[derive(Clone, Copy, Default)]
 struct Layout {
     origin: Point<Pixels>,
+    size: Size<Pixels>,
     cell_width: Pixels,
 }
 
@@ -69,13 +75,18 @@ pub struct TerminalView {
     /// Recordings and programs that ended take no input.
     live: bool,
     recording: bool,
-    cursor_low: bool,
+    /// Line and column where the cursor was last shown.
+    cursor: (usize, usize),
     palette: Palette,
     title: Option<SharedString>,
     /// Text an input method is still composing.
     composing: String,
     layout: Layout,
     selecting: bool,
+    /// Where the pointer was last while selecting.
+    pointer: Point<Pixels>,
+    /// Scrolls while the pointer is above or below the grid.
+    edge: Option<Task<()>>,
     /// Scroll distance smaller than a line, kept for the next event.
     scroll_rest: f32,
     focus: FocusHandle,
@@ -112,13 +123,15 @@ impl TerminalView {
             has_output: false,
             live: source.is_some(),
             recording: source.is_none(),
-            cursor_low: false,
+            cursor: (0, 0),
             session,
             palette,
             title: None,
             composing: String::new(),
             layout: Layout::default(),
             selecting: false,
+            pointer: Point::default(),
+            edge: None,
             scroll_rest: 0.,
             focus: cx.focus_handle(),
             _events: cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -235,6 +248,17 @@ impl TerminalView {
             alt: modifiers.alt,
             shift: modifiers.shift,
         };
+        // Without a selection, the program gets the key.
+        let ctrl = TermModifiers {
+            control: true,
+            ..TermModifiers::default()
+        };
+        if modifiers == ctrl && key == "c" && self.copy_selection(cx) {
+            self.session.clear_selection();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if (modifiers == TermModifiers::default() && self.menu_key(key, cx))
             || self.send_key(key, modifiers, cx)
         {
@@ -268,6 +292,9 @@ impl TerminalView {
         self.scroll_rest = lines.fract();
         if lines.trunc() != 0. {
             self.scroll(Scroll::Lines(lines as i32), cx);
+            if self.selecting {
+                self.select_to(event.position);
+            }
         }
     }
 
@@ -280,7 +307,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window, cx);
-        self.selecting = false;
+        self.stop_selecting();
         if settings(cx).right_click_menu || event.modifiers.shift {
             return;
         }
@@ -307,7 +334,7 @@ impl TerminalView {
             let this = this.clone();
             PopupMenuItem::new(t(Msg::SelectAll, cx)).on_click(move |_, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.selecting = false;
+                    this.stop_selecting();
                     this.session.select_all();
                     cx.notify();
                 });
@@ -358,23 +385,70 @@ impl TerminalView {
             _ => SelectionKind::Line,
         };
         let (line, column, right) = self.cell_at(event.position);
+        self.stop_selecting();
         self.session.start_selection(kind, line, column, right);
         self.selecting = true;
         cx.notify();
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn stop_selecting(&mut self) {
+        self.selecting = false;
+        self.edge = None;
+    }
+
+    fn select_to(&mut self, position: Point<Pixels>) {
+        self.pointer = position;
+        let (line, column, right) = self.cell_at(position);
+        self.session.update_selection(line, column, right);
+    }
+
+    /// How many lines to scroll at once: more, the further the pointer is outside the grid.
+    fn beyond_edge(&self) -> i32 {
+        let top = self.layout.origin.y;
+        let bottom = top + self.layout.size.height;
+        let distance = if self.pointer.y < top {
+            top - self.pointer.y
+        } else if self.pointer.y > bottom {
+            bottom - self.pointer.y
+        } else {
+            return 0;
+        };
+        let lines = (distance / LINE_HEIGHT / 2.).clamp(-8., 8.);
+        lines as i32 + if lines > 0. { 1 } else { -1 }
+    }
+
+    /// Also gets the movements outside the terminal.
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.selecting {
             return;
         }
         // The button may have been released outside the window.
         if event.pressed_button != Some(MouseButton::Left) {
-            self.selecting = false;
+            self.stop_selecting();
             return;
         }
-        let (line, column, right) = self.cell_at(event.position);
-        self.session.update_selection(line, column, right);
+        self.select_to(event.position);
         cx.notify();
+        // Full-screen programs have nothing above or below.
+        if self.beyond_edge() == 0 || self.session.is_alternate() {
+            self.edge = None;
+        } else if self.edge.is_none() {
+            self.edge = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let goes_on = this.update(cx, |this, cx| {
+                        if this.selecting {
+                            this.scroll(Scroll::Lines(this.beyond_edge()), cx);
+                            this.select_to(this.pointer);
+                        }
+                        this.selecting
+                    });
+                    if !goes_on.unwrap_or(false) {
+                        return;
+                    }
+                    cx.background_executor().timer(EDGE_STEP).await;
+                }
+            }));
+        }
     }
 
     /// Fits the session to the element and prepares everything for painting.
@@ -393,6 +467,7 @@ impl TerminalView {
             .unwrap_or(FONT_SIZE * 0.6);
         self.layout = Layout {
             origin: bounds.origin,
+            size: bounds.size,
             cell_width,
         };
         self.session.resize(TermSize {
@@ -403,10 +478,9 @@ impl TerminalView {
         });
 
         let frame = self.session.frame();
-        self.cursor_low = frame
-            .cursor
-            .as_ref()
-            .is_some_and(|c| c.line >= frame.lines / 2);
+        if let Some(cursor) = &frame.cursor {
+            self.cursor = (cursor.line, cursor.column);
+        }
         let runs = frame
             .runs
             .into_iter()
@@ -643,7 +717,8 @@ impl Render for TerminalView {
         let view = cx.entity();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
-        let live = self.live;
+        let (live, selecting) = (self.live, self.selecting);
+        let this = cx.weak_entity();
         let grid = canvas(
             {
                 let view = view.clone();
@@ -656,6 +731,23 @@ impl Render for TerminalView {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                 }
                 prepared.paint(bounds, focused, window, cx);
+                if !selecting {
+                    return;
+                }
+                // The element itself would not hear of the pointer beyond its edges.
+                window.on_mouse_event({
+                    let this = this.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = this.update(cx, |this, cx| this.on_mouse_move(event, cx));
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = this.update(cx, |this, _| this.stop_selecting());
+                    }
+                });
             },
         )
         .size_full();
@@ -694,15 +786,10 @@ impl Render for TerminalView {
                     .test_support()
                     .flex_1()
                     .min_h_0()
-                    .p_2()
+                    .p(PADDING)
                     .cursor(gpui::CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.selecting = false),
-                    )
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .child(grid)
                     .context_menu(move |menu, _, cx| Self::context_menu(menu, &this, cx))

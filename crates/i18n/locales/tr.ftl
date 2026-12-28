@@ -343,7 +343,7 @@ mosh-no-reply = Mosh yanıt vermedi. Sunucuya UDP erişimini kontrol et.
 
 autocomplete = Otomatik tamamlama
 completion-hint = Şifreli geçmişten, komut parçalarından ve yerleşik komutlardan öneriler gösterir. Yalnızca ekranda görünen girdiler kullanılır. Komutlar yine de gizli bilgiler içerebilir.
-completion-focus = Odaklanmak için { $shortcut } · Eklemek için Tab
+completion-focus = Eklemek için Tab · Kapatmak için Esc · Seçmek için { $shortcut }
 clear-history = Komut geçmişini temizle
 history-cleared = Geçmiş temizlendi.
 from-history = Geçmiş
