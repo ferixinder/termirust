@@ -50,17 +50,34 @@ doldurabilir. Böyle bir makinede VPN içinde kal veya programı Docker olmadan 
 
 ## Coolify ile
 
-**Docker Compose Empty** türünde bir kaynak oluştur ve bunu kendi adresinle yapıştır:
+Coolify'da sertifika alan bir vekil sunucu zaten var, bu yüzden sunucu onun arkasında çalışır. Alan
+adını makineye yönlendir, **Docker Compose Empty** türünde bir kaynak oluştur ve bunu iki yerde de
+kendi alan adınla yapıştır:
 
 ```yaml
 services:
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from http://:80 --to 127.0.0.1:8443
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.termirust.rule=Host(`sync.example.org`)
+      - traefik.http.routers.termirust.entryPoints=https
+      - traefik.http.routers.termirust.tls=true
+      - traefik.http.routers.termirust.tls.certresolver=letsencrypt
+      - traefik.http.routers.termirust.service=termirust
+      - traefik.http.services.termirust.loadbalancer.server.port=80
   sync:
     image: ghcr.io/ferixinder/termirust-sync:latest
     restart: unless-stopped
+    network_mode: "service:web"
+    depends_on: [web]
     environment:
-      TERMIRUST_SYNC_ORIGIN: https://sync.example.org:8443
-    ports:
-      - "8443:8443"
+      TERMIRUST_SYNC_ORIGIN: https://sync.example.org
+      TERMIRUST_SYNC_TLS: proxy
+      TERMIRUST_SYNC_TRUSTED_PROXIES: 127.0.0.1
+      TERMIRUST_SYNC_CLIENT_IP_HEADER: x-real-ip
     volumes:
       - data:/data
     read_only: true
@@ -71,14 +88,42 @@ volumes:
   data:
 ```
 
-- **Domains** alanını boş bırak. Bağlantıyı program kendisi şifreler ve port doğrudan ona
-  ulaşmalıdır. Alan adının yalnızca makineyi göstermesi yeterli.
-- Dışarıda başka bir port da olur, örneğin `"3423:8443"`. O zaman adreste de o port yazmalı. Portu
-  güvenlik duvarında aç.
+- İki servisin de **Domains** alanını boş bırak. Alan adının nereye gideceğini Coolify'ın vekiline
+  etiketler söyler. Etiketler Traefik içindir; başka bir vekil seçmediysen Coolify onu kullanır.
+- `web` servisi gerekli, çünkü sunucu yalnızca tanıdığı tek bir vekilden bağlantı kabul eder. İki
+  kapsayıcı aynı ağı paylaşır, sunucuya başka hiçbir şey doğrudan ulaşamaz.
+- Bu kaynağın Docker ağındaki başka kapsayıcılar `web` servisine ulaşıp istedikleri istemci adresini
+  bildirebilir. Böylece adres başına sınırları aşarlar, ama verilere ulaşamazlar. Bu yüzden kaynağı
+  Coolify'ın **Predefined network** ağına bağlama ve Traefik'in yönlendirme başlıklarında herkese
+  güvenmesine izin verme (`forwardedHeaders.insecure`). İkisi de başlangıçta kapalıdır.
+- Coolify'ın zaten kullandığı 80 ve 443 dışında port açman gerekmez.
 - Kapsayıcıda kabuk yok. Kurulum kodu için kapsayıcının değil sunucunun terminalini aç ve şunu
   çalıştır:
   `docker exec $(docker ps -qf ancestor=ghcr.io/ferixinder/termirust-sync:latest) /termirust-sync enroll`.
 - Güncellemek için **Pull latest images** ile **Redeploy** yap. Veriler birimde kalır.
+- Önünde Cloudflare'in vekili de olabilir. Coolify sertifikayı alınca orada **SSL/TLS** ayarını **Full
+  (strict)** yap; "Flexible" sonsuz yönlendirmeye yol açar. Bu durumda tüm istemciler birkaç
+  Cloudflare adresinin sınırlarını paylaşır.
+- Coolify'ın vekili tarayıcılara TLS 1.2 de sunar. termirust yalnızca TLS 1.3 kullanır.
+
+**Porttan alan adına geçiş.** Bu rehber 0.3.0 dahil önceki sürümlerde bunun yerine 8443 gibi bir
+port açıyordu. termirust için bu hâlâ çalışır, ama tarayıcılar sunucunun sayfasında uyarı verir.
+`.dev` ile bitenler gibi bazı alan adlarında ise sayfayı hiç açmaz. Geçmek için yukarıdaki metni
+yapıştır, biriminin adını koru ve deploy et. Sunucu "the devices know another address or key"
+hatasıyla durur. Sunucunun terminalinde ona yeni adresi bildir:
+
+```sh
+docker volume ls -q | grep _data   # bu kaynağın birimini bul
+docker run --rm -v BİRİM:/data \
+  -e TERMIRUST_SYNC_ORIGIN=https://sync.example.org \
+  -e TERMIRUST_SYNC_TLS=proxy \
+  -e TERMIRUST_SYNC_TRUSTED_PROXIES=127.0.0.1 \
+  -e TERMIRUST_SYNC_CLIENT_IP_HEADER=x-real-ip \
+  ghcr.io/ferixinder/termirust-sync:latest endpoint --apply
+```
+
+Bir dakika içinde kendiliğinden açılır. Verdiği kodu her bilgisayarda **Sunucu adresini değiştir**
+bölümüne gir ve kurtarma koduyla birlikte sakla.
 
 ## Docker olmadan
 
@@ -168,8 +213,13 @@ hesabı olan bir sunucuda, sen bu komutu çalıştırana kadar yönetici yoktur;
 `termirust-sync accounts` gösterir. Orada kimse hostları veya parolaları göremez.
 
 Parolan tarayıcıdan çıkmaz. Ama sayfanın kendisi sunucudan gelir: sunucu başkasının elindeyse
-parolanı orada girme. Alan adı yoksa tarayıcı uyarır, çünkü sunucunun anahtarını tanımaz. Parolası
-olmayan bir hesap sayfayı kullanamaz.
+parolanı orada girme. Parolası olmayan bir hesap sayfayı kullanamaz.
+
+Herkesin tanıdığı bir sertifika yoksa (`tls = "self-signed"`) tarayıcı uyarır, çünkü sunucunun
+anahtarını tanımaz. HSTS kullanan alan adlarında, örneğin `.dev` ve `.app` ile bitenlerin hepsinde,
+sayfayı hiç açmaz. termirust bundan etkilenmez.
+
+![İki bilgisayar ve bir hesapla sunucunun sayfası](images/panel.tr.png)
 
 ## Bakım
 
@@ -238,7 +288,8 @@ sunucuyu yeniden başlat. Eski sürümlerin verisi korunur.
   Docker imajı tüm adresleri dinler.
 - Portu güvenlik duvarında aç. Dışarıdan da eşitlemek istiyorsan modeminde yönlendir. VPN, açık
   porttan daha güvenlidir.
-- Caddy dışında bir vekil sunucu kullanıyorsan yalnızca TLS 1.3'e izin vermeli, early data'yı
-  kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a kadar gövdeleri kabul etmeli.
+- Caddy dışında bir vekil sunucu yalnızca TLS 1.3'e izin vermelidir (Coolify'ınki tarayıcılara 1.2 de
+  sunar). Ayrıca early data'yı kapatmalı, istemci adresi başlığını kendisi yazmalı ve 24 MiB'a
+  kadar gövdeleri kabul etmeli.
   Vekil ile sunucu arasındaki yol şifreli değildir; ikisini aynı makinede ya da yalnızca onlara
   ait bir ağda tut.
