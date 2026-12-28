@@ -74,6 +74,8 @@ do not need it to use termirust.
 
 ## What works today
 
+- Search terminal history for literal text regardless of case. Enter and Shift+Enter cycle through matches, Escape closes search.
+
 - Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.
 
 ### Hosts and credentials
@@ -327,6 +329,7 @@ shortcuts to their defaults.
 
 | Action | Windows / Linux | macOS |
 |---|---|---|
+| Find in terminal | Ctrl+Shift+F | Cmd+F |
 | Larger / smaller / reset | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Command palette | Ctrl+Shift+P | Cmd+K |
 | New local terminal | Ctrl+Shift+T | Cmd+T |

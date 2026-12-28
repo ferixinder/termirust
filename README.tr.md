@@ -74,6 +74,8 @@ termirust'ı kullanmak için gerekmez.
 
 ## Şu an çalışanlar
 
+- Terminal geçmişinde büyük küçük harf ayrımı olmadan ara. Enter ve Shift+Enter ile sonuçlar arasında gez, Escape ile kapat.
+
 - Ayarlardan terminal yazı tipini ve boyutunu seçebilir veya Ctrl+tekerlek ile yakınlaştırabilirsin.
 
 ### Sunucular ve giriş bilgileri
@@ -335,6 +337,7 @@ kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
 
 | İşlem | Windows / Linux | macOS |
 |---|---|---|
+| Terminalde ara | Ctrl+Shift+F | Cmd+F |
 | Büyüt / küçült / sıfırla | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Komut paleti | Ctrl+Shift+P | Cmd+K |
 | Yeni yerel terminal | Ctrl+Shift+T | Cmd+T |

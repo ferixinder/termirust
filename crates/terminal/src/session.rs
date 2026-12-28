@@ -1,3 +1,5 @@
+mod search;
+pub use search::Hit;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -722,6 +724,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_history() {
+        let h = harness();
+        h.feed("1234567890123456789abc\r\n1\r\n2\r\n3\r\n4");
+        let hits = h.session.search("AbC".into())();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].start.0 < 0);
+        h.session.reveal(hits[0]);
+        assert!(h.session.offset() > 0);
+    }
     #[test]
     fn select_all_includes_the_history() {
         let h = harness();

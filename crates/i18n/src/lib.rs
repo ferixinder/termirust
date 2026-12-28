@@ -577,6 +577,7 @@ messages! {
     FontReset => "font-reset",
     TerminalFont => "terminal-font",
     FontDefault => "font-default",
+    FindTerminal => "find-terminal",
     ShortcutPaste => "shortcut-paste",
     ShortcutFocusSuggestions => "shortcut-focus-suggestions",
     ShortcutPageUp => "shortcut-page-up",

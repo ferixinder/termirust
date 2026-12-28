@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Search terminal history for literal text regardless of case. Enter and Shift+Enter cycle through matches, Escape closes search.
+
 - Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.
 
 - Nine new themes for the app and terminal.

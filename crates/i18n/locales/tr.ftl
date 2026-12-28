@@ -391,6 +391,7 @@ font-smaller = Yazıyı küçült
 font-reset = Yazı boyutunu sıfırla
 terminal-font = Terminal yazı tipi
 font-default = Varsayılan
+find-terminal = Terminalde ara
 shortcut-paste = Yapıştır
 shortcut-focus-suggestions = Otomatik tamamlama önerilerine odaklan
 shortcut-page-up = Bir sayfa yukarı kaydır

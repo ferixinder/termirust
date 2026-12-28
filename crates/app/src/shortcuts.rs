@@ -32,6 +32,7 @@ pub enum ShortcutAction {
     FontLarger,
     FontSmaller,
     FontReset,
+    FindTerminal,
     Paste,
     FocusSuggestions,
     PageUp,
@@ -39,7 +40,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::OpenPalette,
         Self::NewTerminal,
         Self::CloseTab,
@@ -53,6 +54,7 @@ impl ShortcutAction {
         Self::FontLarger,
         Self::FontSmaller,
         Self::FontReset,
+        Self::FindTerminal,
         Self::Paste,
         Self::FocusSuggestions,
         Self::PageUp,
@@ -74,6 +76,7 @@ impl ShortcutAction {
             Self::FontLarger => "font-larger",
             Self::FontSmaller => "font-smaller",
             Self::FontReset => "font-reset",
+            Self::FindTerminal => "find-terminal",
             Self::Paste => "paste",
             Self::FocusSuggestions => "focus_suggestions",
             Self::PageUp => "page_up",
@@ -99,6 +102,7 @@ impl ShortcutAction {
             Self::FontLarger
             | Self::FontSmaller
             | Self::FontReset
+            | Self::FindTerminal
             | Self::Copy
             | Self::Paste
             | Self::FocusSuggestions
@@ -122,6 +126,7 @@ impl ShortcutAction {
             Self::FontLarger => Msg::FontLarger,
             Self::FontSmaller => Msg::FontSmaller,
             Self::FontReset => Msg::FontReset,
+            Self::FindTerminal => Msg::FindTerminal,
             Self::Paste => Msg::ShortcutPaste,
             Self::FocusSuggestions => Msg::ShortcutFocusSuggestions,
             Self::PageUp => Msg::ShortcutPageUp,
@@ -224,6 +229,13 @@ impl ShortcutAction {
                     "ctrl-0"
                 }
             }
+            Self::FindTerminal => {
+                if mac {
+                    "cmd-f"
+                } else {
+                    "ctrl-shift-f"
+                }
+            }
             Self::Paste => {
                 if mac {
                     "cmd-v"
@@ -259,6 +271,7 @@ impl ShortcutAction {
             Self::FontLarger => Box::new(terminal_view::FontLarger),
             Self::FontSmaller => Box::new(terminal_view::FontSmaller),
             Self::FontReset => Box::new(terminal_view::FontReset),
+            Self::FindTerminal => Box::new(terminal_view::FindTerminal),
             Self::Paste => Box::new(terminal_view::Paste),
             Self::FocusSuggestions => Box::new(terminal_view::FocusSuggestions),
             Self::PageUp => Box::new(terminal_view::PageUp),

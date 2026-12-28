@@ -1,4 +1,5 @@
 mod completion;
+mod search;
 
 use crate::i18n::t;
 use crate::pane::Source;
@@ -28,6 +29,7 @@ actions!(
         FontLarger,
         FontSmaller,
         FontReset,
+        FindTerminal,
         Paste,
         FocusSuggestions,
         SendTab,
@@ -71,6 +73,7 @@ struct Layout {
 }
 
 pub struct TerminalView {
+    search: Option<search::Search>,
     session: Session,
     completion: Completion,
     has_output: bool,
@@ -118,6 +121,7 @@ impl TerminalView {
     ) -> Self {
         cx.observe(&store(cx), |this, store, cx| {
             if !store.read(cx).is_open() {
+                this.search = None;
                 this.completion.reset();
             } else {
                 this.completion.hide();
@@ -126,6 +130,7 @@ impl TerminalView {
         })
         .detach();
         Self {
+            search: None,
             completion: Completion::new(source),
             has_output: false,
             live: source.is_some(),
@@ -161,6 +166,7 @@ impl TerminalView {
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
             SessionEvent::Wakeup => {
+                self.refresh_search(false, cx);
                 if !std::mem::replace(&mut self.has_output, true) {
                     cx.emit(TerminalEvent::Output);
                 }
@@ -233,7 +239,10 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let Keystroke {
             modifiers,
             key,
@@ -465,7 +474,12 @@ impl TerminalView {
     }
 
     /// Fits the session to the element and prepares everything for painting.
-    fn prepaint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Prepared {
+    fn prepaint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Prepared {
         let palette = terminal_palette(cx);
         if palette != self.palette {
             self.session.set_palette(palette.clone());
@@ -487,6 +501,9 @@ impl TerminalView {
         let cell_width = text_system
             .ch_advance(font_id, font_size)
             .unwrap_or(font_size * 0.6);
+        let resized = self.layout.size != bounds.size
+            || self.layout.cell_width != cell_width
+            || self.layout.line_height != line_height;
         self.layout = Layout {
             line_height,
             origin: bounds.origin,
@@ -500,6 +517,9 @@ impl TerminalView {
             cell_height: f32::from(line_height) as u16,
         });
 
+        if resized {
+            self.refresh_search(false, cx);
+        }
         let frame = self.session.frame();
         if let Some(cursor) = &frame.cursor {
             self.cursor = (cursor.line, cursor.column);
@@ -525,6 +545,10 @@ impl TerminalView {
             text_system.shape_line(text, font_size, &[run], None)
         });
         Prepared {
+            highlights: self.highlights(
+                (bounds.size.width / cell_width) as usize,
+                (bounds.size.height / line_height) as usize,
+            ),
             line_height,
             cell_width,
             background: color(frame.background),
@@ -544,6 +568,7 @@ struct PreparedRun {
 }
 
 struct Prepared {
+    highlights: Vec<(usize, usize, usize, bool)>,
     line_height: Pixels,
     cell_width: Pixels,
     background: Hsla,
@@ -616,6 +641,16 @@ impl Prepared {
             }
         }
 
+        for (y, x, len, current) in self.highlights {
+            window.paint_quad(fill(
+                cell(y, x, len),
+                if current {
+                    rgba(0xff9224bb)
+                } else {
+                    rgba(0xffef5055)
+                },
+            ));
+        }
         let cursor = self
             .cursor
             .map(|c| (cell(c.line, c.column, c.cells), c.style, color(c.color)));
@@ -807,6 +842,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(|_, _: &FontLarger, _, cx| crate::settings::zoom(1, cx)))
             .on_action(cx.listener(|_, _: &FontSmaller, _, cx| crate::settings::zoom(-1, cx)))
             .on_action(cx.listener(|_, _: &FontReset, _, cx| crate::settings::zoom(0, cx)))
+            .on_action(cx.listener(|this, _: &FindTerminal, w, cx| this.find(w, cx)))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(|this, _: &SendTab, _, cx| {
                 if !this.menu_key("tab", cx) {
@@ -839,5 +875,6 @@ impl Render for TerminalView {
                     .occlude(!settings(cx).right_click_menu),
             )
             .children(menu)
+            .children(self.search_bar(cx))
     }
 }

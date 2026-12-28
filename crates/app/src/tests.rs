@@ -708,6 +708,40 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn terminal_search(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    window.input("abc abc", cx);
+    window.press(
+        if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-shift-f"
+        },
+        cx,
+    );
+    window.wait_for("terminal-search", cx);
+    window.input("abc", cx);
+    let count = |cx: &App| {
+        window
+            .workspace
+            .read(cx)
+            .focused_view(cx)
+            .read(cx)
+            .search_count()
+    };
+    window.wait("two hits", cx, |cx| cx.read(count) == Some((0, 2)));
+    window.press("enter", cx);
+    assert_eq!(cx.read(count), Some((1, 2)));
+    window.press("shift-enter", cx);
+    assert_eq!(cx.read(count), Some((0, 2)));
+    window.press("escape", cx);
+    assert!(!window.shows("terminal-search", cx));
+}
+#[gpui_kit::test]
 fn terminal_font_zoom(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();

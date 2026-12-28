@@ -439,6 +439,7 @@ font-smaller = Decrease font size
 font-reset = Reset font size
 terminal-font = Terminal font
 font-default = Default
+find-terminal = Find in terminal
 shortcut-paste = Paste
 shortcut-focus-suggestions = Focus autocomplete suggestions
 shortcut-page-up = Scroll up a page
