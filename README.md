@@ -76,6 +76,7 @@ do not need it to use termirust.
 
 ### Hosts and credentials
 
+- The host list shows the operating system detected after SSH login.
 - Hosts in nested groups. A host inherits the login, port, proxy and other settings of its
   groups and can override each of them.
 - Tags, notes and a search over names, addresses, groups and tags.

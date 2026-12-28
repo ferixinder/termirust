@@ -36,6 +36,7 @@ pub(crate) struct Inner {
 }
 
 pub(crate) struct Link {
+    shell_server: Arc<OnceLock<bool>>,
     pub(crate) handle: Arc<Handle<Handler>>,
     pub(crate) closed: watch::Receiver<Option<Error>>,
     pub(crate) routes: Arc<Routes>,
@@ -44,6 +45,23 @@ pub(crate) struct Link {
 }
 
 impl Connection {
+    pub async fn os_release(&self) -> Option<crate::ExecOutput> {
+        if self.0.link.shell_server.get() != Some(&true) {
+            return None;
+        }
+        let connection = self.clone();
+        run(async move {
+            deadline(
+                Duration::from_secs(2),
+                connection.exec("cat /etc/os-release 2>/dev/null || uname -s", 4096),
+            )
+            .await
+        })
+        .await
+        .ok()
+        .filter(|out| out.exit_status == Some(0))
+    }
+
     /// The TCP peer for a direct connection, never a proxy or jump host.
     pub fn direct_peer(&self) -> Option<std::net::SocketAddr> {
         self.0.direct_peer
@@ -271,7 +289,9 @@ async fn establish(
     let routes = Arc::new(Routes::default());
     let agent_shells = Arc::new(watch::channel(0).0);
     let binding = Arc::new(OnceLock::new());
+    let shell_server = Arc::new(OnceLock::new());
     let handler = Handler {
+        shell_server: shell_server.clone(),
         peer,
         known_hosts,
         prompter,
@@ -296,6 +316,7 @@ async fn establish(
         let _ = binding.set(value.clone());
     }
     Ok(Link {
+        shell_server,
         handle: Arc::new(handle),
         closed,
         routes,
@@ -370,6 +391,7 @@ async fn copy_ahead(
 }
 
 pub(crate) struct Handler {
+    shell_server: Arc<OnceLock<bool>>,
     peer: Peer,
     known_hosts: Arc<dyn KnownHosts>,
     prompter: Arc<dyn Prompter>,
@@ -436,6 +458,30 @@ impl Handler {
 
 impl client::Handler for Handler {
     type Error = Error;
+
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> Result<(), Error> {
+        let id = session.remote_sshid();
+        if self.peer.is_destination {
+            self.shell_server.get_or_init(|| {
+                let software = id
+                    .strip_prefix(b"SSH-2.0-")
+                    .or_else(|| id.strip_prefix(b"SSH-1.99-"));
+                software.is_some_and(|s| {
+                    [b"OpenSSH".as_slice(), b"dropbear"].iter().any(|prefix| {
+                        s.get(..prefix.len())
+                            .is_some_and(|part| part.eq_ignore_ascii_case(prefix))
+                    })
+                })
+            });
+            self.prompter.identification(id);
+        }
+        Ok(())
+    }
 
     async fn auth_banner(&mut self, banner: &str, _: &mut client::Session) -> Result<(), Error> {
         let text = display_text(banner, self.banner_budget, true);

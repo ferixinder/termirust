@@ -266,6 +266,33 @@ fn records_arrive_with_their_references() {
 }
 
 #[test]
+fn host_system_stays_local_and_follows_remote_deletion() {
+    use termirust_vault::{HostSystem, OperatingSystem, SystemId};
+    let (mut account, mut a, mut b) = shared_host();
+    let host = b.one::<Host>().id;
+    b.put(&HostSystem {
+        id: SystemId::new(),
+        host,
+        system: OperatingSystem::Debian,
+    });
+    assert_eq!(b.push(&mut account), 0);
+    // A snapshot starts with the secrets flag, row count and first record id.
+    let mut incoming = account.state().encode().expect("snapshot");
+    incoming[1 + 4 + 16] = HostSystem::KIND;
+    assert!(matches!(
+        State::decode(&incoming),
+        Err(termirust_sync_protocol::Error::Newer)
+    ));
+    a.vault
+        .delete::<Host>(a.one::<Host>().id.uuid())
+        .expect("deleted");
+    a.sync(&mut account);
+    b.sync(&mut account);
+    assert!(b.all::<Host>().is_empty());
+    assert!(b.all::<HostSystem>().is_empty());
+}
+
+#[test]
 fn changes_and_deletions_travel_both_ways() {
     let (mut account, mut a, mut b) = shared_host();
     rename(&b, "two");
