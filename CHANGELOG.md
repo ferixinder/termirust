@@ -8,7 +8,6 @@ follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Nine new themes for the app and terminal.
-
 - termirust can update itself: choose **Update** when it tells you about a new version. It
   installs only versions that are signed with the key of termirust. This version still has to be
   installed by hand.

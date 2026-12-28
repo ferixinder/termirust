@@ -26,6 +26,7 @@ pub enum ThemeChoice {
     SolarizedDark,
     SolarizedLight,
 }
+
 impl ThemeChoice {
     pub const ALL: [Self; 12] = [
         Self::System,
@@ -41,6 +42,7 @@ impl ThemeChoice {
         Self::SolarizedDark,
         Self::SolarizedLight,
     ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::System => "System",
@@ -58,6 +60,7 @@ impl ThemeChoice {
         }
     }
 }
+
 pub fn init(cx: &mut App) {
     // The buttons of the pages are in the upper corner.
     Theme::update(cx, |theme| {
@@ -127,6 +130,7 @@ fn palette(
         ansi: ansi.map(rgb),
     }
 }
+
 pub fn terminal_palette(cx: &App) -> Palette {
     match choice(cx) {
         ThemeChoice::System | ThemeChoice::Light | ThemeChoice::Dark => {
@@ -191,7 +195,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0xcdd6f4,
             0x1e1e2e,
             0xf5e0dc,
-            0xf5e0dc,
+            0x585b70,
             [
                 0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
                 0x585b70, 0xf37799, 0x89d88b, 0xebd391, 0x74a8fc, 0xf2aede, 0x6bd7ca, 0xbac2de,
@@ -201,7 +205,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x4c4f69,
             0xeff1f5,
             0xdc8a78,
-            0xdc8a78,
+            0xacb0be,
             [
                 0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
                 0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0xbcc0cc,

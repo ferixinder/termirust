@@ -34,6 +34,7 @@ pub fn themes(cx: &App) -> Div {
                 ThemeChoice::ALL.into_iter().fold(menu, |menu, value| {
                     menu.item(
                         PopupMenuItem::new(label(value, cx))
+                            .checked(theme::choice(cx) == value)
                             .on_click(move |_, _, cx| theme::set_choice(value, cx)),
                     )
                 })
