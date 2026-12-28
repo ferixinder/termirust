@@ -581,6 +581,34 @@ fn host(server: &Server) -> Host {
 }
 
 #[gpui_kit::test]
+fn snippet_variables_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    let id = SnippetId::new();
+    change(cx, move |w| {
+        w.put(&Snippet {
+            id,
+            label: "example".into(),
+            package: String::new(),
+            script: "echo {{name}} {{name}}".into(),
+        })
+    });
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    let workspace = window.workspace.clone();
+    window.act(cx, move |window, cx| {
+        workspace.update(cx, |this, cx| this.run_snippet(id, window, cx))
+    });
+    window.input("abc", cx);
+    window.press("enter", cx);
+    window.wait("expanded command", cx, |_| {
+        server.typed().ends_with("echo abc abc\r")
+    });
+}
+
+#[gpui_kit::test]
 fn connecting_asks_once_and_remembers(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();

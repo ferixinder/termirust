@@ -945,7 +945,12 @@ impl Workspace {
     }
 
     /// Runs a snippet in the terminal that was used last and shows it.
-    fn run_snippet(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_snippet(
+        &mut self,
+        id: SnippetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let script = data(cx).snippet(id).map(|snippet| snippet.script.clone());
         let last = self.last.and_then(|id| {
             let tab = self.tabs.iter().find(|tab| tab.id == id)?;
@@ -955,13 +960,30 @@ impl Workspace {
             window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
             return;
         };
-        if pane.update(cx, |pane, cx| pane.run_script(&script, cx)) {
-            self.activate(Some(id), window, cx);
-        } else {
-            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
-        }
+        let workspace = cx.weak_entity();
+        crate::variables::Script::parse(&script).prompt(
+            None,
+            window,
+            cx,
+            move |command, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if this.is_covered() {
+                            return;
+                        }
+                        if pane.update(cx, |pane, cx| pane.run_script(&command, cx)) {
+                            this.activate(Some(id), window, cx)
+                        } else {
+                            window.push_notification(
+                                Notification::info(t(Msg::RunNoTerminal, cx)),
+                                cx,
+                            );
+                        }
+                    });
+                });
+            },
+        );
     }
-
     fn activate(&mut self, id: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.active = id;
         self.last = id.or(self.last);

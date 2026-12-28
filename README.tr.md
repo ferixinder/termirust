@@ -149,6 +149,7 @@ olduğunu listede görürsün.
 
 ### Komut parçaları ve oturum kayıtları
 
+- {{ad}} veya {{ad=değer}} içeren komutları önizle. Düz parantez için \{{ kullan. Varsayılan değer eksikse başlangıç komutu atlanır.
 - Sık kullandığın komutları kaydet, paketlere ayır ve terminalde çalıştır. İstersen biri
   bağlanınca kendiliğinden çalışsın.
 - Oturumları sunucu veya grup bazında kaydet. Kayıt başta kapalıdır, kayıtlar şifrelenir.

@@ -11,6 +11,7 @@ Install this version by hand once. Later versions can install themselves.
 
 ### Added
 
+- Preview snippet variables and fill in values before running.
 - Home shows searchable host cards by group and keeps open sessions running. The host used last
   comes first.
 - Open HTTP(S) links with Ctrl+click (Cmd+click on macOS). OSC 8 links show their destination first.

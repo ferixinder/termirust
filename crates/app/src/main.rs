@@ -45,6 +45,7 @@ mod theme;
 mod tunnels;
 mod unlock;
 mod updates;
+mod variables;
 mod workspace;
 
 use std::sync::Arc;

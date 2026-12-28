@@ -471,8 +471,18 @@ impl Pane {
         let data = data(cx);
         let host = data.host(id).ok_or(Error::Cancelled)?.clone();
         let settings = data.effective(&host);
-        let snippet = settings.startup_snippet.and_then(|id| data.snippet(id));
-        let script = snippet.map(|snippet| snippet.script.clone());
+        let snippet = settings
+            .startup_snippet
+            .and_then(|id| data.snippet(id))
+            .cloned();
+        let script = snippet.and_then(|snippet| {
+            crate::variables::Script::parse(&snippet.script)
+                .defaults()
+                .or_else(|| {
+                    window.push_notification(Notification::info(t(Msg::SkipStartup, cx)), cx);
+                    None
+                })
+        });
         let wanted = settings.log_sessions == Some(true);
         let log = wanted.then(|| Self::start_log(&host, window, cx));
         Ok((script, log))

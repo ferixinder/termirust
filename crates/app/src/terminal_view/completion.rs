@@ -116,6 +116,14 @@ impl Completion {
         let work = cx.background_spawn(async move {
             let snippets: Vec<_> = snippets
                 .iter()
+                .cloned()
+                .filter_map(|mut s| {
+                    s.script = crate::variables::Script::parse(&s.script).defaults()?;
+                    Some(s)
+                })
+                .collect();
+            let snippets: Vec<_> = snippets
+                .iter()
                 .map(|s| complete::Snippet {
                     label: &s.label,
                     script: s.script.trim_end_matches(['\r', '\n']),
