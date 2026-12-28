@@ -11,7 +11,8 @@ Install this version by hand once. Later versions can install themselves.
 
 ### Added
 
-- Run a snippet on selected SSH hosts or groups, review the command once and inspect per-host results. Closing the tab or locking cancels the run.
+- Run a snippet on selected SSH hosts or groups, review the command once and inspect per-host
+  results. Closing the tab or locking cancels the run.
 - Preview snippet variables and fill in values before running.
 - Home shows searchable host cards by group and keeps open sessions running. The host used last
   comes first.
