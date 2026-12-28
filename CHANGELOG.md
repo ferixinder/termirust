@@ -14,6 +14,16 @@ follow [Semantic Versioning](https://semver.org/).
   installed by hand.
 - `SHA256SUMS` of a release is signed with minisign.
 
+### Changed
+
+- Suggestions open next to the cursor, and Tab inserts the first one. Escape closes them, and
+  then Tab goes to the shell.
+- Ctrl+C in a terminal copies the selection. Without one, the program gets it as before.
+
+### Fixed
+
+- Selecting text in a terminal scrolls when the pointer goes above or below it.
+
 ## [0.3.0] - 2026-12-28
 
 Update the sync server first, then termirust on every computer. If the server already has

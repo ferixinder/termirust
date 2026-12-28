@@ -183,9 +183,9 @@ Kurulum için [Kendi eşitleme sunucunu çalıştır](docs/SELF-HOSTING.tr.md) r
 ### Yerel otomatik tamamlama
 
 Komut ekranda göründüğünde geçmişten, tek satırlık komut parçalarından ve yerleşik
-komutlardan öneriler gelir. Öneriye tıkla veya Ctrl+Shift+Space ile listeye odaklanıp
-ok tuşlarıyla seç ve Tab ya da Enter ile ekle. Escape ile kabuğa dön. Öneri eklemek
-komutu çalıştırmaz. Listeye odaklanmadığında bu tuşlar kabuğa gider.
+komutlardan öneriler gelir. Öneriler imlecin yanında açılır. Tab ilkini ekler,
+istersen birine tıkla. Ctrl+Shift+Space ile listeye odaklanıp ok tuşlarıyla seçebilirsin.
+Escape listeyi kapatır, ondan sonra Tab yine kabuğa gider. Öneri eklemek komutu çalıştırmaz.
 
 Geçmiş kasada şifreli tutulur. **Ayarlar** sayfasından geçmişi temizleyebilir veya
 otomatik tamamlamayı ve geçmiş kaydını kapatabilirsin. Başında boşluk olan komutlar
@@ -337,7 +337,7 @@ kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
 | Toplu yazmayı aç / kapat | Ctrl+Shift+I | Cmd+Shift+I |
 | Yan paneli göster / gizle | Ctrl+Shift+B | Cmd+B |
 | Ayarlar | Ctrl+, | Cmd+, |
-| Kopyala / yapıştır | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
+| Kopyala / yapıştır | Seçim varken Ctrl+C, Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
 | Seçimi kopyala veya yapıştır | Sağ tık | Sağ tık |
 | Terminal menüsü | Shift+sağ tık | Shift+sağ tık |
 | Otomatik tamamlama önerilerine odaklan | Ctrl+Shift+Space | Ctrl+Shift+Space |

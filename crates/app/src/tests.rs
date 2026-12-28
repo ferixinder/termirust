@@ -1595,6 +1595,84 @@ fn unconfirmed_input_stays_out_of_suggestions_and_history(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn tab_inserts_the_first_suggestion(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("git stat", cx);
+    window.wait_for("completion-menu", cx);
+    window.press("tab", cx);
+    window.wait("completed command", cx, |_| server.typed() == "git status");
+}
+
+#[gpui_kit::test]
+fn selecting_beyond_the_edge_scrolls(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    let text = format!("first\r\n{}last", "line\r\n".repeat(80));
+    window.input(&text, cx);
+    window.wait("echo", cx, |_| server.typed() == text);
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+    window.act(cx, |window, _| window.activate_window());
+    cx.run_until_parked();
+    window.act(cx, |window, _| assert!(window.is_window_active()));
+    let mut area = None;
+    window.act(cx, |window, cx| {
+        let bounds = window.find("terminal").bounds();
+        window.pointer_down(bounds.center(), MouseButton::Left, cx);
+        area = Some(bounds);
+    });
+    let area = area.expect("terminal");
+    let above = point(area.origin.x + px(8.), area.origin.y - px(30.));
+    window.act(cx, |window, cx| {
+        window.pointer_move(above, Some(MouseButton::Left), cx);
+    });
+    for _ in 0..100 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+    window.act(cx, |window, cx| {
+        window.pointer_up(above, MouseButton::Left, cx);
+    });
+    window.press("ctrl-c", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.is_some_and(|text| text.starts_with("first\nline")));
+}
+
+#[gpui_kit::test]
+fn ctrl_c_copies_only_a_selection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let id = known_host(&server, cx, |_| {});
+    window.connect(id, cx);
+    window.wait_for_shells(1, cx);
+    window.input("hello", cx);
+    window.wait("typed text", cx, |_| server.typed() == "hello");
+    window.wait("terminal", cx, |cx| !window.shows("connecting", cx));
+    let word = ClickOptions::new()
+        .with_offset(point(px(12.), px(14.)))
+        .with_count(2);
+    window.act(cx, |window, cx| {
+        window.click_with_options("terminal", word, cx);
+    });
+    window.press("ctrl-c", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("hello"));
+    assert_eq!(server.typed(), "hello");
+    // The selection is gone, so the program gets the next one.
+    window.press("ctrl-c", cx);
+    window.wait("interrupt", cx, |_| server.typed() == "hello\x03");
+}
+
+#[gpui_kit::test]
 fn passive_suggestions_leave_shell_keys_alone(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();
@@ -1604,6 +1682,7 @@ fn passive_suggestions_leave_shell_keys_alone(cx: &mut TestAppContext) {
     window.wait_for_shells(1, cx);
     window.input("git stat", cx);
     window.wait_for("completion-menu", cx);
+    window.press("escape", cx);
     window.press("tab", cx);
     window.press("up", cx);
     window.wait("shell keys", cx, |_| server.typed().ends_with("\t\x1b[A"));
