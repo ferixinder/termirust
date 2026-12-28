@@ -91,7 +91,9 @@ pub fn replace(path: &Path, before: Stamp, program: &[u8]) -> anyhow::Result<()>
     let replaced = write(&new, path, program)
         .context("could not store the update")
         .and_then(|()| {
-            if stamp(path) != before {
+            // Unreadable is not the same as changed.
+            let now = stamp(path).context("could not look at the program")?;
+            if before.is_some_and(|before| before != now) {
                 return Ok(());
             }
             swap(&new, path).context("could not replace the program")
@@ -112,7 +114,18 @@ fn write(new: &Path, old: &Path, program: &[u8]) -> std::io::Result<()> {
         // Otherwise it could not be started.
         file.set_permissions(permissions)?;
     }
-    file.sync_all()
+    file.sync_all()?;
+    drop(file);
+    // Waits for virus scanners now, and not while there is no program at `old`.
+    #[cfg(windows)]
+    {
+        let tried = beside(old, ".new");
+        rename(new, &tried)?;
+        rename(&tried, new).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tried);
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -124,18 +137,11 @@ fn swap(new: &Path, path: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn swap(new: &Path, path: &Path) -> std::io::Result<()> {
     let old = beside(path, OLD);
-    // Waits for virus scanners now, and not while there is no program at `path`.
-    let ready = beside(path, ".new");
-    rename(new, &ready)?;
-    let new = &ready;
-    rename(path, &old).inspect_err(|_| {
-        let _ = std::fs::remove_file(new);
-    })?;
+    rename(path, &old)?;
     rename(new, path).inspect_err(|_| {
         if let Err(err) = rename(&old, path) {
             eprintln!("the program is now at {}: {err}", old.display());
         }
-        let _ = std::fs::remove_file(new);
     })
 }
 
