@@ -39,7 +39,7 @@ sys-locale = "0.3"
 unic-langid = { version = "0.9", features = ["macros"] }
 unicode-width = "0.2"
 zeroize = "1"
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101", features = ["Win32_System_LibraryLoader"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
