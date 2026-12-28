@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>termirust, sunucuların sende kalan SSH istemcisi</title>
+  <meta name="description" content="Windows, macOS ve Linux için açık kaynaklı SSH istemcisi. Şifreli kasa, bölünmüş terminaller, dosyalar, port yönlendirme ve kendi sunucunla eşitleme.">
+  <link rel="canonical" href="https://termirust.dev/tr/">
+  <link rel="alternate" hreflang="en" href="https://termirust.dev/">
+  <link rel="alternate" hreflang="tr" href="https://termirust.dev/tr/">
+  <link rel="alternate" hreflang="x-default" href="https://termirust.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://termirust.dev/tr/">
+  <meta property="og:title" content="termirust, sunucuların sende kalan SSH istemcisi">
+  <meta property="og:description" content="Windows, macOS ve Linux için açık kaynaklı SSH istemcisi. Şifreli kasa, bölünmüş terminaller, dosyalar, port yönlendirme ve kendi sunucunla eşitleme.">
+  <meta property="og:image" content="https://termirust.dev/img/og.png">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">İçeriğe geç</a>
+<header class="wrap top">
+  <a class="brand" href="./"><img src="../icon.svg" width="28" height="28" alt="">termirust</a>
+  <nav>
+    <a href="#features">Özellikler</a>
+    <a href="#sync">Eşitleme</a>
+    <a href="#server">Kendi sunucun</a>
+    <a href="#download">İndir</a>
+    <a href="https://github.com/ferixinder/termirust">GitHub</a>
+    <a href="../" hreflang="en" lang="en">English</a>
+  </nav>
+</header>
+<main id="main">
+  <div class="wrap hero">
+    <h1>Sunucularını sende tutan SSH istemcisi</h1>
+    <p class="lead">termirust; sunucularını, parolalarını ve anahtarlarını kendi bilgisayarında şifreli saklar. Hesap, abonelik ve telemetri yok. Aynı sunucuları her bilgisayarında istersen eşitleme sunucusunu da kendin çalıştırırsın.</p>
+    <div class="get">
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip">Windows <small>64 bit, 17 MB</small></a>
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz">macOS <small>Apple işlemci, 15 MB</small></a>
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-unknown-linux-gnu.tar.gz">Linux <small>64 bit, 24 MB</small></a>
+    </div>
+    <p class="note">Sürüm 0.3.0, ücretsiz ve açık kaynak (Apache-2.0). Henüz başlangıç aşamasında: önemli anahtarlarının bir kopyasını sakla. <a href="#download">Tüm dosyalar ve ilk açılış</a></p>
+  </div>
+  <div class="wrap">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="../img/light.tr.webp">
+      <img class="shot" src="../img/terminal.tr.webp" width="1200" height="760" alt="web-1 sunucusuna bağlı bir terminal ve yanında sunucu listesiyle termirust">
+    </picture>
+  </div>
+
+  <section class="wrap" id="features">
+    <div class="head">
+      <h2>Terminal, dosya ve yönlendirme tek pencerede</h2>
+      <p>Rust ile yazıldı, arayüzünü ekran kartı çizer. Görseller uygulamanın kendisinden, sunucular uydurma.</p>
+    </div>
+    <div class="pair">
+      <div>
+        <h3>Bir kez yaz, hepsinde çalışsın</h3>
+        <p>Sekmeyi istediğin kadar böl ve toplu yazmayı aç: yazdıkların sekmedeki tüm terminallere gider. Açık olduğunu sarı çizgilerden anlarsın. Düzeni şablon olarak kaydet, yarın yeniden aç.</p>
+      </div>
+      <img class="shot" src="../img/split.tr.webp" width="1200" height="760" alt="Toplu yazma açıkken üç terminale bölünmüş bir sekme" loading="lazy">
+    </div>
+    <div class="pair turn">
+      <div>
+        <h3>Her şey sağ tıkta</h3>
+        <p>Yan panelden bağlan, dosyaları aç, düzenle veya sil. Birkaç sunucu seçip hepsini birden sil. Gruplar; giriş bilgisini, portu ve vekil sunucuyu içindeki sunuculara aktarır.</p>
+      </div>
+      <img class="shot" src="../img/menu.tr.webp" width="860" height="730" alt="Yan panelde bir sunucunun menüsü" loading="lazy">
+    </div>
+    <div class="pair">
+      <div>
+        <h3>Terminal açmadan yönlendirme</h3>
+        <p>Yerel, uzak ve dinamik (SOCKS) yönlendirmeleri tek başına başlat. Hangilerinin çalıştığını listede görürsün.</p>
+      </div>
+      <img class="shot" src="../img/forwards.tr.webp" width="1000" height="410" alt="Üçü etkin port yönlendirmelerinin listesi" loading="lazy">
+    </div>
+    <dl class="facts">
+      <div><dt>Dosya aktarma</dt><dd>İki panel, her birinde bu bilgisayar veya bir sunucu. Sürükleyerek kopyala, küçük metin dosyalarını yerinde düzenle.</dd></div>
+      <div><dt>Bağlanma yolları</dt><dd>Parola, anahtar, sertifika, SSH agent ve tek kullanımlık kodlar; atlama sunucuları ve vekiller üzerinden de.</dd></div>
+      <div><dt>SSH dışında</dt><dd>Mosh, Telnet, seri port ve yerel terminal.</dd></div>
+      <div><dt>Sunucularını getir</dt><dd>Termius, OpenSSH, PuTTY veya CSV dosyasından aktar.</dd></div>
+      <div><dt>Komut parçaları ve kayıtlar</dt><dd>Sık kullandığın komutları kaydet, terminalde çalıştır. Oturum kayıtları şifrelenir.</dd></div>
+      <div><dt>Türkçe ve İngilizce</dt><dd>Açık ve koyu tema, değiştirebildiğin kısayollar.</dd></div>
+    </dl>
+  </section>
+
+  <section class="wrap" id="sync">
+    <div class="head">
+      <h2>Aynı sunucular her bilgisayarında. Eşitleme sunucusu onları okuyamaz.</h2>
+      <p>Her şey bilgisayarından çıkmadan şifrelenir. Aynı kaydın iki taraftaki hali şöyle:</p>
+    </div>
+    <div class="sees">
+      <div>
+        <h3>Bilgisayarında</h3>
+        <dl>
+          <dt>ad</dt><dd>web-1</dd>
+          <dt>adres</dt><dd>web-1.example.com</dd>
+          <dt>kullanıcı</dt><dd>demo</dd>
+          <dt>parola</dt><dd>uydurma</dd>
+        </dl>
+      </div>
+      <div>
+        <h3>Eşitleme sunucunda</h3>
+        <p class="cipher">7c e1 09 b4 5f 2a d8 33 90 6e c7 1b a4 58 0d f2 e9 47 b6 3c 81 fa 25 d0 …</p>
+        <dl>
+          <dt>bilgisayar</dt><dd>dizüstü</dd>
+          <dt>boyut</dt><dd>19 KiB</dd>
+          <dt>son bağlantı</dt><dd>08:08</dd>
+          <dt>nereden</dt><dd>203.0.113.7</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="pair">
+      <div>
+        <h3>Yeni bilgisayar tek adımda hazır</h3>
+        <p>İlk açılışta sunucunun adresini, kullanıcı adını ve parolanı gir. Sunucular, girişler ve parolalar hemen gelir. Hangilerinin eşitleneceğini, hangilerinin tek bilgisayarda kalacağını sen seçersin.</p>
+      </div>
+      <img class="shot" src="../img/signin.tr.webp" width="700" height="706" alt="Sunucu adresi, kullanıcı adı ve parolayla ilk açılış sayfası" loading="lazy">
+    </div>
+    <div class="pair turn">
+      <div>
+        <h3>Bilgisayarlarını tarayıcıdan gör</h3>
+        <p>Eşitleme sunucusunun kendi sayfası var. Aynı kullanıcı adı ve parolayla gir, her bilgisayarın en son ne zaman bağlandığını gör, güvenmediğini kilitle. termirust'tan çıkardığın bilgisayar, sunucuya bir sonraki bağlanışında eşitlenen sunucuları kendisi siler. Çalındıysa parolalarını da değiştir.</p>
+      </div>
+      <img class="shot" src="../img/panel.tr.webp" width="1200" height="964" alt="İki bilgisayar ve bir hesapla eşitleme sunucusunun sayfası" loading="lazy">
+    </div>
+  </section>
+
+  <section class="wrap" id="server">
+    <div class="head">
+      <h2>Eşitleme sunucusunu kendin çalıştır</h2>
+      <p>VPS'te, evde veya NAS'ta çalışan küçük bir program. Yalnızca eşitlemek istersen gerekir.</p>
+    </div>
+    <ol class="steps">
+      <li><div>
+        <h3>Başlat</h3>
+        <p>Linux'ta bu komut en yeni sürümü kurar, başlatır ve bir kurulum kodu verir. Docker, Coolify, Windows ve macOS için rehbere bak.</p>
+        <pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh</code></pre>
+      </div></li>
+      <li><div>
+        <h3>İlk bilgisayarını bağla</h3>
+        <p>Ayarlarda <b>Yeni sunucu kur</b>'u seç ve kurulum kodunu gir. Kurtarma kodunu sakla, sonra kullanıcı adı ve parola belirle.</p>
+      </div></li>
+      <li><div>
+        <h3>Diğerlerinde giriş yap</h3>
+        <p>Adres, kullanıcı adı, parola. Hepsi bu.</p>
+      </div></li>
+    </ol>
+    <div class="after"><p><a href="https://github.com/ferixinder/termirust/blob/main/docs/SELF-HOSTING.tr.md">Sunucu rehberinin tamamı</a></p></div>
+  </section>
+
+  <section class="wrap" id="download">
+    <div class="head">
+      <h2>Sürüm 0.3.0'ı indir</h2>
+      <p>Dosyayı klasöre çıkar ve termirust'ı başlat. Kurulum programı yok.</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">Sistem</th><th scope="col">Boyut</th><th scope="col">Dosya</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Windows, 64 bit</th><td>17 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip" aria-label="İndir: Windows, 64 bit">İndir</a></td></tr>
+          <tr><th scope="row">macOS, Apple işlemci</th><td>15 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz" aria-label="İndir: macOS, Apple işlemci">İndir</a></td></tr>
+          <tr><th scope="row">macOS, Intel</th><td>16 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-apple-darwin.tar.gz" aria-label="İndir: macOS, Intel">İndir</a></td></tr>
+          <tr><th scope="row">Linux, 64 bit</th><td>24 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-unknown-linux-gnu.tar.gz" aria-label="İndir: Linux, 64 bit">İndir</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="after note">
+      <p><b>Programlar henüz imzalı değil</b>, bu yüzden sistemin ilk açılışta uyarabilir veya engelleyebilir. Windows'ta <b>Ek bilgi</b>, sonra <b>Yine de çalıştır</b>'ı seç. macOS'ta <b>Sistem Ayarları, Gizlilik ve Güvenlik</b> bölümünden izin ver.</p>
+      <p>Linux programı en az Ubuntu 24.04 kadar yeni bir sistem ister. Sağlama toplamları, eşitleme sunucusu ve eski sürümler <a href="https://github.com/ferixinder/termirust/releases/latest">sürüm sayfasında</a>.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap">
+    <span>Bu sayfa çerez kullanmaz ve başka sitelerden hiçbir şey yüklemez.</span>
+    <span>Termius ile bağlantısı yoktur.</span>
+    <a href="https://github.com/ferixinder/termirust">Kaynak kod</a>
+    <a href="https://github.com/ferixinder/termirust/issues">Sorun bildir</a>
+  </div>
+</footer>
+</body>
+</html>
