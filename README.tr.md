@@ -74,12 +74,6 @@ termirust'ı kullanmak için gerekmez.
 
 ## Şu an çalışanlar
 
-- HTTP(S) bağlantılarını görmek ve açmak için Ctrl (macOS’ta Cmd) tuşunu basılı tut. OSC 8 etiketleri açılmadan önce gerçek adresi gösterir.
-
-- Terminal geçmişinde büyük küçük harf ayrımı olmadan ara. Enter ve Shift+Enter ile sonuçlar arasında gez, Escape ile kapat.
-
-- Ayarlardan terminal yazı tipini ve boyutunu seçebilir veya Ctrl+tekerlek ile yakınlaştırabilirsin.
-
 ### Sunucular ve giriş bilgileri
 
 - Sunucu listesinde SSH bağlantısından sonra algılanan işletim sisteminin simgesi görünür.
@@ -95,6 +89,9 @@ termirust'ı kullanmak için gerekmez.
 
 ### SSH ve terminal
 
+- HTTP(S) bağlantılarını görmek ve açmak için Ctrl (macOS’ta Cmd) tuşunu basılı tut. OSC 8 etiketleri açılmadan önce gerçek adresi gösterir.
+- Terminal geçmişinde büyük küçük harf ayrımı olmadan ara. Enter ve Shift+Enter ile sonuçlar arasında gez, Escape ile kapat.
+- Ayarlardan terminal yazı tipini ve boyutunu seçebilir veya Ctrl+tekerlek (macOS’ta Cmd+tekerlek) ile yakınlaştırabilirsin.
 - Parola, anahtar, sertifika veya SSH agent ile giriş. Sunucunun sorduğu tek kullanımlık kod
   gibi sorular da yanıtlanabilir.
 - Art arda birden çok atlama sunucusu; SOCKS5, HTTP ve komut tabanlı vekil sunucular.

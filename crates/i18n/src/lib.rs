@@ -575,6 +575,7 @@ messages! {
     FontLarger => "font-larger",
     FontSmaller => "font-smaller",
     FontReset => "font-reset",
+    FontSize => "font-size",
     TerminalFont => "terminal-font",
     FontDefault => "font-default",
     FindTerminal => "find-terminal",

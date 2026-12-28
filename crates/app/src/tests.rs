@@ -776,7 +776,13 @@ fn terminal_font_zoom(cx: &mut TestAppContext) {
     let window = open(cx);
     window.connect(known_host(&server, cx, |_| {}), cx);
     window.wait_for_shells(1, cx);
-    for (key, expected) in [("+", Some(15)), ("-", Some(14)), ("0", None)] {
+    for (key, expected) in [
+        ("+", Some(15)),
+        ("-", Some(14)),
+        ("=", Some(15)),
+        ("add", Some(16)),
+        ("0", None),
+    ] {
         window.press(
             &format!(
                 "{}-{key}",

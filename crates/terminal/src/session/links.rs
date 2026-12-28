@@ -59,8 +59,7 @@ impl Session {
             let c = cell(i);
             c.hyperlink() == link
                 && (link.is_some()
-                    || !(c.c.is_whitespace()
-                        || matches!(c.c, '<' | '>' | '"' | '\'' | '(' | ')' | '`')))
+                    || !(c.c.is_whitespace() || matches!(c.c, '<' | '>' | '"' | '\'' | '`')))
         };
         if !same(index) {
             return None;
@@ -88,6 +87,24 @@ impl Session {
         } else {
             if b - a >= MAX as i32 {
                 return None;
+            }
+            while a <= b && cell(a).c == '(' {
+                a += 1;
+            }
+            if index < a {
+                return None;
+            }
+            let mut depth = 0;
+            for i in a..=b {
+                match cell(i).c {
+                    '(' => depth += 1,
+                    ')' if depth == 0 => {
+                        b = i - 1;
+                        break;
+                    }
+                    ')' => depth -= 1,
+                    _ => {}
+                }
             }
             while b >= a && matches!(cell(b).c, '.' | ',' | ';' | '!') {
                 b -= 1;

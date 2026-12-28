@@ -437,6 +437,7 @@ shortcut-copy = Copy
 font-larger = Increase font size
 font-smaller = Decrease font size
 font-reset = Reset font size
+font-size = Font size
 terminal-font = Terminal font
 font-default = Default
 find-terminal = Find in terminal

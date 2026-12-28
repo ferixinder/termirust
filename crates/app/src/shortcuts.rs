@@ -603,6 +603,23 @@ fn apply_keymap(cx: &mut App) {
         Some(terminal_view::CONTEXT),
     ));
 
+    if !map.is_custom(ShortcutAction::FontLarger) {
+        let mac = map.os == OperatingSystem::Mac;
+        for key in [
+            if mac { "cmd-=" } else { "ctrl-=" },
+            if mac { "cmd-add" } else { "ctrl-add" },
+        ] {
+            if let Ok(k) = parse_shortcut(key, map.os)
+                && !map.uses_keystroke(&k)
+            {
+                bindings.push(KeyBinding::new(
+                    key,
+                    terminal_view::FontLarger,
+                    Some(terminal_view::CONTEXT),
+                ));
+            }
+        }
+    }
     // Keep Shift+Insert as a secondary Paste shortcut unless the user assigned it elsewhere.
     let shift_insert = Keystroke {
         modifiers: Modifiers::shift(),

@@ -60,14 +60,20 @@ fn font_size<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error>
     Ok(size.filter(|n| (8..=32).contains(n)))
 }
 pub fn zoom(delta: i8, cx: &mut App) {
-    update(cx, |s| {
-        s.terminal_size = (delta != 0).then(|| {
-            s.terminal_size
-                .unwrap_or(14)
-                .saturating_add_signed(delta)
-                .clamp(8, 32)
-        })
+    let s = &mut cx.global_mut::<Current>().settings;
+    s.terminal_size = (delta != 0).then(|| {
+        s.terminal_size
+            .unwrap_or(14)
+            .saturating_add_signed(delta)
+            .clamp(8, 32)
     });
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(300))
+            .await;
+        cx.update(|cx| update(cx, |_| {}));
+    });
+    cx.global_mut::<Current>().pending = Some(task);
     cx.refresh_windows();
 }
 #[cfg(test)]
@@ -85,6 +91,7 @@ mod font_tests {
     }
 }
 struct Current {
+    pending: Option<Task<()>>,
     settings: Settings,
     dir: Option<PathBuf>,
 }
@@ -127,7 +134,11 @@ pub fn init(dir: Option<PathBuf>, cx: &mut App) {
     settings.terminal_font = settings
         .terminal_font
         .filter(|name| cx.text_system().all_font_names().contains(name));
-    cx.set_global(Current { settings, dir });
+    cx.set_global(Current {
+        settings,
+        dir,
+        pending: None,
+    });
     if first {
         // Stored at once: the vault exists from now on.
         update(cx, |settings| settings.setup_pending = true);

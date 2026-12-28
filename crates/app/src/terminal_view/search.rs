@@ -11,6 +11,7 @@ pub(super) struct Search {
     hits: Vec<Hit>,
     current: usize,
     worker: Option<Task<()>>,
+    delay: Duration,
     dirty: bool,
     _events: Subscription,
 }
@@ -34,6 +35,7 @@ impl TerminalView {
                 hits: vec![],
                 current: 0,
                 worker: None,
+                delay: Duration::ZERO,
                 dirty: false,
                 _events: events,
             });
@@ -60,19 +62,28 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        let delay = s.delay.max(Duration::from_millis(80));
         let scan = self.session.search(query);
         s.worker = Some(cx.spawn(async move |this, cx| {
             if !changed {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
+                cx.background_executor().timer(delay).await;
             }
-            let hits = cx.background_spawn(async move { scan() }).await;
+            let (hits, elapsed) = cx
+                .background_spawn(async move {
+                    let start = std::time::Instant::now();
+                    (scan(), start.elapsed())
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(s) = &mut this.search else { return };
                 s.worker = None;
+                s.delay = elapsed.saturating_mul(4);
+                s.current = s
+                    .hits
+                    .get(s.current)
+                    .and_then(|old| hits.iter().position(|hit| hit == old))
+                    .unwrap_or(0);
                 s.hits = hits;
-                s.current = s.current.min(s.hits.len().saturating_sub(1));
                 if changed && let Some(hit) = s.hits.first() {
                     this.session.reveal(*hit);
                 }
@@ -98,12 +109,17 @@ impl TerminalView {
         self.focus.focus(window, cx);
         cx.notify();
     }
-    pub(super) fn highlights(&self, cols: usize, rows: usize) -> Vec<(usize, usize, usize, bool)> {
+    pub(super) fn highlights(
+        &self,
+        cols: usize,
+        rows: usize,
+        first: i64,
+    ) -> Vec<(usize, usize, usize, bool)> {
         let mut result = vec![];
         if let Some(s) = &self.search {
-            let offset = self.session.offset();
+            let offset = -first;
             for (i, h) in s.hits.iter().enumerate() {
-                for y in h.start.0.max(-offset)..=h.end.0.min(rows as i32 - 1 - offset) {
+                for y in h.start.0.max(-offset)..=h.end.0.min(rows as i64 - 1 - offset) {
                     let x = if y == h.start.0 { h.start.1 } else { 0 };
                     let end = if y == h.end.0 { h.end.1 + 1 } else { cols };
                     result.push((
@@ -139,9 +155,14 @@ impl TerminalView {
                 }))
                 .child(div().w(px(180.)).child(Input::new(&s.input)))
                 .child(format!(
-                    "{} / {}",
+                    "{} / {}{}",
                     if count == 0 { 0 } else { s.current + 1 },
-                    count
+                    count,
+                    if count == termirust_terminal::SEARCH_LIMIT {
+                        "+"
+                    } else {
+                        ""
+                    }
                 ))
                 .child(
                     Button::new("prev-hit")

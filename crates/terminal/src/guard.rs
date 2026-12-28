@@ -169,8 +169,43 @@ pub(crate) trait Replies {
     fn reply(&self, text: String);
 }
 
-/// The emulator behind the limits.
+/// Charged per allocation for the lifetime of both grids.
+#[derive(Default)]
+pub(crate) struct Links {
+    used: usize,
+    last: Option<alacritty_terminal::term::cell::Hyperlink>,
+}
+impl Links {
+    const MAX: usize = 16 * 1024 * 1024;
+    fn admit(&mut self, raw: &str) -> Option<alacritty_terminal::term::cell::Hyperlink> {
+        let uri = crate::session::links::target(raw).unwrap_or_default();
+        if let Some(last) = &self.last
+            && last.uri() == uri
+        {
+            return Some(last.clone());
+        }
+        let cost = uri.len() + 100;
+        if cost > Self::MAX - self.used {
+            return None;
+        }
+        self.used += cost;
+        self.last = Some(Hyperlink { id: None, uri }.into());
+        self.last.clone()
+    }
+}
+#[test]
+fn link_budget() {
+    let mut links = Links {
+        used: Links::MAX - 125,
+        last: None,
+    };
+    let first = links.admit("https://example.org").expect("fits");
+    let next = links.admit("https://example.org/").expect("shared");
+    assert!(std::ptr::eq(first.uri(), next.uri()));
+    assert!(links.admit("https://example.com").is_none());
+}
 pub(crate) struct Guarded<'a, T, R> {
+    links: &'a mut Links,
     term: &'a mut Term<T>,
     replies: &'a R,
     /// The last character and how often it was printed in this step.
@@ -184,13 +219,19 @@ const MIN_REPEATED_LINES: usize = 32;
 
 impl<'a, T: EventListener, R: Replies> Guarded<'a, T, R> {
     /// `step` is the most bytes that are parsed after each [`Self::start_step`].
-    pub(crate) fn new(term: &'a mut Term<T>, replies: &'a R, step: usize) -> Self {
+    pub(crate) fn new(
+        links: &'a mut Links,
+        term: &'a mut Term<T>,
+        replies: &'a R,
+        step: usize,
+    ) -> Self {
         // A few bytes can ask for a character to be repeated 65535 times. Beyond a full
         // screen that only costs time. Adding `step` keeps characters that were really
         // sent.
         let max_count = step + term.columns() * term.screen_lines().max(MIN_REPEATED_LINES);
         Self {
             term,
+            links,
             replies,
             last: '\0',
             count: 0,
@@ -252,10 +293,11 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
 
     // Keep invalid links inert even if their labels look like URLs.
     fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
-        self.term.set_hyperlink(link.map(|l| Hyperlink {
-            id: None,
-            uri: crate::session::links::target(&l.uri).unwrap_or_default(),
-        }));
+        self.term
+            .grid_mut()
+            .cursor
+            .template
+            .set_hyperlink(link.and_then(|l| self.links.admit(&l.uri)));
     }
 
     /// Remote programs must not touch the clipboard.
@@ -288,6 +330,10 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
         self.term.unset_private_mode(mode);
     }
 
+    fn reset_state(&mut self) {
+        self.term.reset_state();
+        *self.links = Links::default();
+    }
     forward! {
         fn set_cursor_style(style: Option<CursorStyle>);
         fn set_cursor_shape(shape: CursorShape);
@@ -325,7 +371,7 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
         fn clear_screen(mode: ClearMode);
         fn clear_tabs(mode: TabulationClearMode);
         fn set_tabs(interval: u16);
-        fn reset_state();
+
         fn reverse_index();
         fn terminal_attribute(attr: Attr);
         fn set_mode(mode: Mode);

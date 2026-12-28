@@ -97,6 +97,7 @@ pub struct TerminalView {
     /// Scrolls while the pointer is above or below the grid.
     edge: Option<Task<()>>,
     /// Scroll distance smaller than a line, kept for the next event.
+    zoom_rest: f32,
     scroll_rest: f32,
     focus: FocusHandle,
     _events: Task<()>,
@@ -152,6 +153,7 @@ impl TerminalView {
             selecting: false,
             pointer: Point::default(),
             edge: None,
+            zoom_rest: 0.,
             scroll_rest: 0.,
             focus: cx.focus_handle(),
             _events: cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -317,10 +319,20 @@ impl TerminalView {
 
     fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(self.layout.line_height).y;
-        if event.modifiers.control && !self.session.reports_mouse() && delta != px(0.) {
-            crate::settings::zoom(if delta > px(0.) { 1 } else { -1 }, cx);
+        let zoom = if cfg!(target_os = "macos") {
+            event.modifiers.platform
+        } else {
+            event.modifiers.control
+        };
+        if zoom && !self.session.reports_mouse() {
+            let lines = self.zoom_rest + delta / self.layout.line_height;
+            self.zoom_rest = lines.fract();
+            if lines.trunc() != 0. {
+                crate::settings::zoom(lines as i8, cx);
+            }
             return;
         }
+        self.zoom_rest = 0.;
         let lines = self.scroll_rest
             + event.delta.pixel_delta(self.layout.line_height).y / self.layout.line_height;
         self.scroll_rest = lines.fract();
@@ -616,10 +628,7 @@ impl TerminalView {
                     (bounds.size.height / line_height) as usize,
                 )
             }),
-            highlights: self.highlights(
-                (bounds.size.width / cell_width) as usize,
-                (bounds.size.height / line_height) as usize,
-            ),
+            highlights: self.highlights(frame.columns, frame.lines, frame.first_line),
             line_height,
             cell_width,
             background: color(frame.background),

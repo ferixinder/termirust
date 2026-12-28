@@ -389,6 +389,7 @@ shortcut-copy = Kopyala
 font-larger = Yazıyı büyüt
 font-smaller = Yazıyı küçült
 font-reset = Yazı boyutunu sıfırla
+font-size = Yazı boyutu
 terminal-font = Terminal yazı tipi
 font-default = Varsayılan
 find-terminal = Terminalde ara
