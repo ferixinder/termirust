@@ -258,6 +258,18 @@ impl Workspace {
 
     fn on_explorer(&mut self, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            ExplorerEvent::Install(item) => {
+                if let Item::Key(id) = item
+                    && let Some(key) = data(cx).key(id).cloned()
+                {
+                    let editor = cx.new(|cx| {
+                        let mut editor = KeyEditor::new(Some(key), window, cx);
+                        editor.install(window, cx);
+                        editor
+                    });
+                    self.show_editor(editor, window, cx);
+                }
+            }
             ExplorerEvent::Open(item) => self.open(item, window, cx),
             ExplorerEvent::Connect(host) => self.connect(host, window, cx),
             ExplorerEvent::Files(host) => self.open_files(Some(host), window, cx),

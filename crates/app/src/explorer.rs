@@ -158,6 +158,7 @@ impl New {
 }
 
 pub enum ExplorerEvent {
+    Install(Item),
     Open(Item),
     Connect(HostId),
     Files(HostId),
@@ -612,6 +613,12 @@ impl Explorer {
                         item,
                     ))
                 }
+                Item::Key(_) => menu.item(event(
+                    Msg::KeyInstall,
+                    IconName::KeyRound,
+                    |item| Some(ExplorerEvent::Install(item)),
+                    item,
+                )),
                 _ => menu,
             };
             let label = match item {

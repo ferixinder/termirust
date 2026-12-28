@@ -174,7 +174,7 @@ fn split_command(command: &str) -> Vec<String> {
     words
 }
 
-fn secret(secret: &Secret) -> termirust_ssh::Secret {
+pub(crate) fn secret(secret: &Secret) -> termirust_ssh::Secret {
     termirust_ssh::Secret::new(secret.expose().to_owned())
 }
 

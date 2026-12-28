@@ -54,6 +54,7 @@ enum Kind {
 }
 
 pub struct QuestionView {
+    pub(crate) allow_remember: bool,
     kind: Kind,
     focus: FocusHandle,
     _enter: Vec<Subscription>,
@@ -140,6 +141,7 @@ impl QuestionView {
                 .collect(),
         };
         Self {
+            allow_remember: true,
             kind,
             focus: cx.focus_handle(),
             _enter: enter,
@@ -280,19 +282,22 @@ impl QuestionView {
                     .child(input)
             }))
             // One-time codes are worthless afterwards.
-            .when(login.wanted != Wanted::Answers, |this| {
-                this.child(
-                    Checkbox::new("keep")
-                        .checked(login.keep)
-                        .label(t(Msg::LoginKeep, cx))
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Kind::Login(login) = &mut this.kind {
-                                login.keep = *checked;
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
+            .when(
+                self.allow_remember && login.wanted != Wanted::Answers,
+                |this| {
+                    this.child(
+                        Checkbox::new("keep")
+                            .checked(login.keep)
+                            .label(t(Msg::LoginKeep, cx))
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Kind::Login(login) = &mut this.kind {
+                                    login.keep = *checked;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                },
+            )
             .child(self.render_buttons(Msg::Continue, false, cx))
     }
 

@@ -378,6 +378,7 @@ messages! {
     Tags => "tags",
     Notes => "notes",
     UsedByCount => "used-by-count",
+    KeyHint => "key-hint",
     KeyGenerate => "key-generate",
     KeyType => "key-type",
     KeyConfirm => "key-confirm",

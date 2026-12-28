@@ -40,6 +40,8 @@ enum State {
 }
 
 pub struct Dial {
+    verify: Option<(String, termirust_vault::SshKey)>,
+    pub(crate) username: String,
     host: HostId,
     /// Whether more than the output of a terminal is about to arrive.
     bulk: bool,
@@ -207,17 +209,33 @@ pub fn error_line(error: SharedString, cx: &App) -> AnyElement {
 impl Dial {
     /// For a terminal.
     pub fn new(host: HostId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(host, false, window, cx)
+        Self::with(host, false, None, window, cx)
     }
 
     /// For files and port forwards.
     pub fn bulk(host: HostId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(host, true, window, cx)
+        Self::with(host, true, None, window, cx)
     }
 
-    fn with(host: HostId, bulk: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn for_key(
+        host: HostId,
+        verify: Option<(String, termirust_vault::SshKey)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with(host, true, verify, window, cx)
+    }
+    fn with(
+        host: HostId,
+        bulk: bool,
+        verify: Option<(String, termirust_vault::SshKey)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = data(cx).host(host).map(|h| h.name().to_owned());
         let mut this = Self {
+            verify,
+            username: String::new(),
             host,
             bulk,
             mosh: false,
@@ -236,6 +254,7 @@ impl Dial {
             let failed = matches!(this.state, State::Failed(_));
             if !store.read(cx).is_open() && !failed {
                 this._tasks.clear();
+                this.verify = None;
                 this.remembered.clear();
                 let text = t(Msg::VaultErrorLocked, cx);
                 this.set_state(State::Failed(text), window, cx);
@@ -276,6 +295,15 @@ impl Dial {
         self.hosts = hosts;
         self.mosh = mosh;
         target.bulk = self.bulk;
+        if let Some((user, key)) = &self.verify {
+            target.destination.username = user.clone();
+            target.destination.auth = vec![termirust_ssh::Auth::Key {
+                private_key: crate::connect::secret(&key.private),
+                passphrase: key.passphrase.as_ref().map(crate::connect::secret),
+                certificate: None,
+            }];
+            target.agent_forwarding = false;
+        }
         let trusted = Arc::new(Trusted::new(&data(cx).known_hosts));
         let (ask, questions) = async_channel::unbounded();
         let (report, progress) = async_channel::unbounded();
@@ -300,12 +328,16 @@ impl Dial {
         let detected = asker.clone();
         let connecting = cx.background_spawn(async move {
             complete(&mut target, &asker).await?;
-            termirust_ssh::connect(target, trusted, asker, Some(report)).await
+            let username = target.destination.username.clone();
+            termirust_ssh::connect(target, trusted, asker, Some(report))
+                .await
+                .map(|conn| (conn, username))
         });
         let main = cx.spawn_in(window, async move |this, cx| {
             let result = connecting.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(connection) => {
+                Ok((connection, username)) => {
+                    this.username = username;
                     this.keep_answers(window, cx);
                     if let Some(system) = detected.system.get().copied().flatten() {
                         crate::system::detect(
@@ -318,7 +350,14 @@ impl Dial {
                 }
                 Err(err) => {
                     this.remembered.clear();
-                    let text = t(error_text(&err), cx);
+                    let text = t(
+                        if this.verify.is_some() && matches!(err, Error::AuthFailed { .. }) {
+                            Msg::KeyRefused
+                        } else {
+                            error_text(&err)
+                        },
+                        cx,
+                    );
                     this.set_state(State::Failed(text), window, cx);
                 }
             });
@@ -345,7 +384,12 @@ impl Dial {
     }
 
     fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(|cx| QuestionView::new(question, window, cx));
+        let view = cx.new(|cx| {
+            let mut view = QuestionView::new(question, window, cx);
+            // Remembering a passphrase normally updates the current login's key.
+            view.allow_remember = self.verify.is_none();
+            view
+        });
         let events = cx.subscribe_in(&view, window, |this, _, Answered(keep), window, cx| {
             match keep {
                 Some(Keep::HostKey { endpoint, key }) => {

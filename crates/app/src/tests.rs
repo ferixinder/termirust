@@ -209,8 +209,52 @@ impl Window {
 }
 
 #[gpui_kit::test]
-fn generate_key_from_credentials(cx: &mut TestAppContext) {
+fn locking_discards_a_pending_key(cx: &mut TestAppContext) {
     let window = open(cx);
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |s, cx| s.set_password(Some(Secret::new("p")), cx))
+            .detach()
+    });
+    cx.run_until_parked();
+    let (send, receive) = async_channel::bounded(1);
+    let editor = window
+        .handle
+        .update(cx, |_, window, cx| {
+            cx.new(|cx| {
+                let mut editor = crate::credential_editors::KeyEditor::new(None, window, cx);
+                editor.generate = true;
+                let task = cx.background_spawn(async move { receive.recv().await.ok() });
+                editor.await_generation(task, cx);
+                editor
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    cx.update(|cx| store(cx).update(cx, |s, cx| s.lock(cx)).detach());
+    cx.run_until_parked();
+    assert!(window.shows("unlock", cx));
+    window.input("p", cx);
+    window.click("unlock", cx);
+    let _ = send.try_send((
+        Secret::default(),
+        Secret::default(),
+        "late".into(),
+        Default::default(),
+    ));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(editor.read(cx).generate);
+        assert!(data(cx).keys.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn generate_key_from_credentials(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Install);
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
     window.act(cx, |w, cx| {
         window.workspace.update(cx, |this, cx| {
             this.create(crate::explorer::New::Generate, w, cx)
@@ -226,6 +270,22 @@ fn generate_key_from_credentials(cx: &mut TestAppContext) {
         assert!(key.passphrase.is_none());
     });
     assert!(window.shows("copy-public", cx));
+    window.click("install-key", cx);
+    window.click("send-key", cx);
+    window.wait_for("use-key", cx);
+    assert!(server.typed().ends_with("verified"));
+    assert!(!server.typed().contains("PRIVATE KEY"));
+    cx.read(|cx| assert_eq!(data(cx).identities.len(), 1));
+    window.click("use-key", cx);
+    cx.read(|cx| {
+        let all = data(cx);
+        assert_eq!(all.identities.len(), 2);
+        assert!(all.identities.iter().any(|i| i.password.is_some()));
+        assert_eq!(
+            all.login(all.host(host).expect("host")).key,
+            Some(all.keys[0].id)
+        );
+    });
 }
 
 #[gpui_kit::test]

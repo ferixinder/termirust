@@ -123,7 +123,10 @@ impl Render for IdentityEditor {
 use crate::store::store;
 use termirust_ssh::key_tools::{self, Kind};
 
+mod install;
+type Generated = (Secret, Secret, String, (String, String));
 pub struct KeyEditor {
+    install: Option<install::Install>,
     pub generate: bool,
     kind: Entity<Choices<Kind>>,
     confirm: Entity<InputState>,
@@ -166,6 +169,7 @@ impl KeyEditor {
         cx.observe(&store(cx), |this, store, cx| {
             if !store.read(cx).is_open() {
                 this.working = None;
+                this.install = None;
             }
         })
         .detach();
@@ -175,6 +179,7 @@ impl KeyEditor {
         Self {
             generate: false,
             working: None,
+            install: None,
             public: None,
             kind: crate::form::options(
                 [
@@ -238,9 +243,17 @@ impl KeyEditor {
         let kind = crate::form::picked(&self.kind, cx).unwrap_or(Kind::Ed25519);
         let task = cx.background_spawn(async move {
             let pem = key_tools::generate(kind, pass.expose())?;
-            let public = key_tools::public(&pem, None, &label)?;
-            Some((Secret::new(pem.to_string()), pass, label, public))
+            let public = key_tools::public(pem.expose(), None, &label)?;
+            Some((Secret::new(pem.expose()), pass, label, public))
         });
+        self.await_generation(task, cx);
+    }
+
+    pub(crate) fn await_generation(
+        &mut self,
+        task: Task<Option<Generated>>,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         self.working = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -372,6 +385,9 @@ impl KeyEditor {
 
 impl Render for KeyEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.install.is_some() {
+            return self.install_page(cx);
+        }
         if self.generate {
             let mut actions = Vec::new();
             let mut content = vec![
@@ -396,7 +412,7 @@ impl Render for KeyEditor {
             return page(
                 "generate-form",
                 t(Msg::KeyGenerate, cx),
-                None,
+                Some(t(Msg::KeyHint, cx)),
                 actions,
                 self.error.clone(),
                 content.into_iter().map(Div::into_any_element),
@@ -457,6 +473,14 @@ impl Render for KeyEditor {
                         }),
                 );
             content.push(field(Msg::KeyPublic, public, cx));
+            content.push(
+                div().flex().child(
+                    Button::new("install-key")
+                        .outline()
+                        .label(t(Msg::KeyInstall, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
+                ),
+            );
         }
         content.push(textarea(Msg::KeyCertificate, &self.certificate, 76., cx));
         page(

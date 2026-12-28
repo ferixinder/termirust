@@ -38,6 +38,11 @@ impl Server {
         config.server_id = russh::SshId::Standard(id.into());
         // Never ask the developer's SSH agent for identities.
         config.methods = russh::MethodSet::from(&[russh::MethodKind::Password][..]);
+        if echo == Echo::Install {
+            config.methods = russh::MethodSet::from(
+                &[russh::MethodKind::Password, russh::MethodKind::PublicKey][..],
+            );
+        }
         config.keys = vec![key];
         let config = Arc::new(config);
         let typed = Arc::new(Mutex::new(Vec::new()));
@@ -77,6 +82,7 @@ impl Server {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Echo {
+    Install,
     Links,
     On,
     Off,
@@ -94,6 +100,23 @@ struct Handler {
 
 impl server::Handler for Handler {
     type Error = russh::Error;
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        verified: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let line = verified.public_key.to_openssh().expect("public");
+        let mut typed = self.typed.lock().expect("lock");
+        if self.echo == Echo::Install
+            && user == USER
+            && String::from_utf8_lossy(&typed).contains(&line)
+        {
+            typed.extend(b"verified");
+            return Ok(Auth::Accept);
+        }
+        Ok(Auth::reject())
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         Ok(if user == USER && password == PASSWORD {
@@ -154,6 +177,9 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
         self.typed.lock().expect("lock").extend(command);
+        if self.echo == Echo::Install && command.starts_with(b"sh -c ") {
+            return Ok(());
+        }
         if command == b"batch-test" {
             session.data(id, b"\x1b[31mhello\x1b[0m".to_vec())?;
             if self.mosh_port == 0 {
@@ -195,6 +221,14 @@ impl server::Handler for Handler {
         self.typed.lock().expect("lock").extend(data);
         self.line.extend(data);
         match self.echo {
+            Echo::Install => {
+                if self.line.ends_with(b"\n") {
+                    session.data(id, b"added\n".to_vec())?;
+                    session.exit_status_request(id, 0)?;
+                    session.eof(id)?;
+                    session.close(id)?;
+                }
+            }
             Echo::Links => {
                 let output = concat!(
                     "file:///x https://a@b https://ok.test ",
