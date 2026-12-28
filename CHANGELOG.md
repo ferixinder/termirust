@@ -5,6 +5,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+Install this version by hand once. Later versions can install themselves.
+
 ### Added
 
 - Home shows searchable host cards by group and keeps open sessions running. The host used last
@@ -15,8 +19,7 @@ follow [Semantic Versioning](https://semver.org/).
 - Nine new themes for the app and terminal.
 - The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It
-  installs only versions that are signed with the key of termirust. This version still has to be
-  installed by hand.
+  installs only versions that are signed with the key of termirust.
 - `SHA256SUMS` of a release is signed with minisign.
 
 ### Changed
