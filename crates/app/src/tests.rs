@@ -708,6 +708,34 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn terminal_link(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Links);
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    let view = cx.read(|cx| window.workspace.read(cx).focused_view(cx));
+    window.input("x", cx);
+    window.wait("link", cx, |cx| {
+        window.act(cx, |w, cx| {
+            view.update(cx, |v, cx| {
+                for x in [1, 11, 23, 38, 39, 40] {
+                    v.click_cell(x, w, cx);
+                }
+            })
+        });
+        cx.read(|cx| !view.read(cx).opened.is_empty())
+    });
+    cx.read(|cx| assert_eq!(view.read(cx).opened, ["https://ok.test/"]));
+    window.act(cx, |w, cx| view.update(cx, |v, cx| v.click_cell(40, w, cx)));
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).opened,
+            ["https://ok.test/", "https://real.test/"]
+        )
+    });
+}
+#[gpui_kit::test]
 fn terminal_search(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let server = Server::start();

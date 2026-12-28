@@ -74,6 +74,8 @@ do not need it to use termirust.
 
 ## What works today
 
+- Hold Ctrl (Cmd on macOS) to inspect and open HTTP(S) links. OSC 8 labels show their actual destination before opening.
+
 - Search terminal history for literal text regardless of case. Enter and Shift+Enter cycle through matches, Escape closes search.
 
 - Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.
@@ -329,6 +331,7 @@ shortcuts to their defaults.
 
 | Action | Windows / Linux | macOS |
 |---|---|---|
+| Open web link | Ctrl+Click | Cmd+Click |
 | Find in terminal | Ctrl+Shift+F | Cmd+F |
 | Larger / smaller / reset | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Command palette | Ctrl+Shift+P | Cmd+K |

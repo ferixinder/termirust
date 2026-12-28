@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Hold Ctrl (Cmd on macOS) to inspect and open HTTP(S) links. OSC 8 labels show their actual destination before opening.
+
 - Search terminal history for literal text regardless of case. Enter and Shift+Enter cycle through matches, Escape closes search.
 
 - Choose an installed terminal font and size in Settings, or zoom with Ctrl+wheel.

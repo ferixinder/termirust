@@ -1,3 +1,5 @@
+pub(crate) mod links;
+pub use links::Link;
 mod search;
 pub use search::Hit;
 use std::io::{Read, Write};
@@ -724,6 +726,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terminal_links() {
+        let h = harness();
+        h.feed("https://example.org/path.");
+        assert_eq!(
+            h.session.link_at(1, 1).expect("wrapped").url,
+            "https://example.org/path"
+        );
+        assert!(h.session.link_at(1, 4).is_none());
+        h.feed("\r\n\x1b]8;;https://example.org/real\x07fake\x1b]8;;\x07");
+        let l = h.session.link_at(2, 0).expect("osc");
+        assert!(l.osc);
+        assert_eq!(l.url, "https://example.org/real");
+    }
     #[test]
     fn search_history() {
         let h = harness();

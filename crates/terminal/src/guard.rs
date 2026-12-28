@@ -34,7 +34,7 @@ const ESCAPE: u8 = 0x1b;
 /// Ends operating system commands that never end themselves. The parser would collect
 /// them in memory forever.
 #[derive(Default)]
-pub(crate) struct OscLimit(OscState);
+pub(crate) struct OscLimit(OscState, bool);
 
 #[derive(Default)]
 enum OscState {
@@ -54,6 +54,17 @@ impl OscLimit {
         let mut i = 0;
         while let Some(&byte) = bytes.get(i) {
             let mut keep = true;
+            if matches!(self.0, OscState::Command(0)) {
+                self.1 = byte == b'8';
+            }
+            // VTE silently discards C0 inside OSC. Preserve evidence of a malformed URL.
+            if self.1
+                && matches!(self.0, OscState::Command(_))
+                && matches!(byte,0..=6|8..=23|25|28..=31)
+            {
+                kept.get_or_insert_with(|| bytes[..i].to_vec()).push(0x7f);
+                keep = false;
+            }
             self.0 = match (&self.0, byte) {
                 (OscState::Text, ESCAPE) => OscState::Escape,
                 (OscState::Text, _) => {
@@ -239,8 +250,13 @@ impl<T: EventListener, R: Replies> Handler for Guarded<'_, T, R> {
             .set_title(title.map(|title| title.chars().take(MAX_TITLE_CHARS).collect()));
     }
 
-    /// Links are not shown yet, and every cell would keep its own address.
-    fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
+    // Keep invalid links inert even if their labels look like URLs.
+    fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        self.term.set_hyperlink(link.map(|l| Hyperlink {
+            id: None,
+            uri: crate::session::links::target(&l.uri).unwrap_or_default(),
+        }));
+    }
 
     /// Remote programs must not touch the clipboard.
     fn clipboard_store(&mut self, _: u8, _: &[u8]) {}

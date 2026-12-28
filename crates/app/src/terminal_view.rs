@@ -73,6 +73,10 @@ struct Layout {
 }
 
 pub struct TerminalView {
+    hover: Option<termirust_terminal::Link>,
+    preview: Option<String>,
+    #[cfg(test)]
+    pub opened: Vec<String>,
     search: Option<search::Search>,
     session: Session,
     completion: Completion,
@@ -130,6 +134,10 @@ impl TerminalView {
         })
         .detach();
         Self {
+            hover: None,
+            preview: None,
+            #[cfg(test)]
+            opened: vec![],
             search: None,
             completion: Completion::new(source),
             has_output: false,
@@ -166,6 +174,8 @@ impl TerminalView {
     fn on_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
             SessionEvent::Wakeup => {
+                self.hover = None;
+                self.preview = None;
                 self.refresh_search(false, cx);
                 if !std::mem::replace(&mut self.has_output, true) {
                     cx.emit(TerminalEvent::Output);
@@ -299,6 +309,8 @@ impl TerminalView {
     }
 
     fn scroll(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        self.hover = None;
+        self.preview = None;
         self.session.scroll(scroll);
         cx.notify();
     }
@@ -394,6 +406,47 @@ impl TerminalView {
         (line as usize, column as usize, column.fract() >= 0.5)
     }
 
+    fn link(&self, p: Point<Pixels>, mods: Modifiers) -> Option<termirust_terminal::Link> {
+        let active = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+        if !active || !Bounds::new(self.layout.origin, self.layout.size).contains(&p) {
+            return None;
+        }
+        let (y, x, _) = self.cell_at(p);
+        self.session.link_at(y, x)
+    }
+    fn hover_link(&mut self, p: Point<Pixels>, mods: Modifiers, cx: &mut Context<Self>) {
+        let next = self.link(p, mods);
+        if next != self.hover {
+            self.hover = next;
+            self.preview = None;
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub fn click_cell(&mut self, x: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let position =
+            self.layout.origin + point(self.layout.cell_width * (x as f32 + 0.5), px(3.));
+        let modifiers = Modifiers {
+            control: true,
+            platform: true,
+            ..Default::default()
+        };
+        self.hover_link(position, modifiers, cx);
+        self.on_mouse_down(
+            &MouseDownEvent {
+                position,
+                modifiers,
+                click_count: 1,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+    }
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -401,6 +454,15 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window, cx);
+        if let Some(link) = self.link(event.position, event.modifiers) {
+            if !link.osc || self.preview.as_ref() == Some(&link.url) {
+                #[cfg(not(test))]
+                cx.open_url(&link.url);
+                #[cfg(test)]
+                self.opened.push(link.url);
+            }
+            return;
+        }
         let kind = match event.click_count {
             1 => SelectionKind::Simple,
             2 => SelectionKind::Word,
@@ -442,6 +504,7 @@ impl TerminalView {
     /// Also gets the movements outside the terminal.
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.selecting {
+            self.hover_link(event.position, event.modifiers, cx);
             return;
         }
         // The button may have been released outside the window.
@@ -545,6 +608,14 @@ impl TerminalView {
             text_system.shape_line(text, font_size, &[run], None)
         });
         Prepared {
+            underline: self.hover.clone().map(|l| {
+                (
+                    l,
+                    self.session.offset(),
+                    (bounds.size.width / cell_width) as usize,
+                    (bounds.size.height / line_height) as usize,
+                )
+            }),
             highlights: self.highlights(
                 (bounds.size.width / cell_width) as usize,
                 (bounds.size.height / line_height) as usize,
@@ -568,6 +639,7 @@ struct PreparedRun {
 }
 
 struct Prepared {
+    underline: Option<(termirust_terminal::Link, i32, usize, usize)>,
     highlights: Vec<(usize, usize, usize, bool)>,
     line_height: Pixels,
     cell_width: Pixels,
@@ -650,6 +722,20 @@ impl Prepared {
                     rgba(0xffef5055)
                 },
             ));
+        }
+        if let Some((link, off, cols, rows)) = self.underline {
+            for y in link.start.0.max(-off)..=link.end.0.min(rows as i32 - 1 - off) {
+                let x = if y == link.start.0 { link.start.1 } else { 0 };
+                let end = if y == link.end.0 {
+                    link.end.1 + 1
+                } else {
+                    cols
+                };
+                let mut area = cell((y + off) as usize, x, end.saturating_sub(x));
+                area.origin.y += self.line_height - px(1.);
+                area.size.height = px(1.);
+                window.paint_quad(fill(area, rgb(0x51aaff)));
+            }
         }
         let cursor = self
             .cursor
@@ -793,6 +879,8 @@ impl Render for TerminalView {
         if self.selecting && !window.is_window_active() {
             self.stop_selecting();
         }
+        let tip = self.hover.as_ref().filter(|l| l.osc).map(|l| l.url.clone());
+        let shown = tip.clone();
         let live = self.live;
         let this = cx.weak_entity();
         let grid = canvas(
@@ -807,6 +895,16 @@ impl Render for TerminalView {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                 }
                 prepared.paint(bounds, focused, window, cx);
+                let target = this.clone();
+                let _ = this.update(cx, |v, _| {
+                    v.preview = shown
+                        .filter(|url| v.hover.as_ref().is_some_and(|l| l.osc && &l.url == url));
+                });
+                window.on_modifiers_changed(move |e, w, cx| {
+                    let _ = target.update(cx, |v, cx| {
+                        v.hover_link(w.mouse_position(), e.modifiers, cx)
+                    });
+                });
                 // The element itself would not hear of the pointer beyond its edges.
                 window.on_mouse_event({
                     let this = this.clone();
@@ -865,7 +963,11 @@ impl Render for TerminalView {
                     .flex_1()
                     .min_h_0()
                     .p(PADDING)
-                    .cursor(gpui::CursorStyle::IBeam)
+                    .cursor(if self.hover.is_some() {
+                        gpui::CursorStyle::PointingHand
+                    } else {
+                        gpui::CursorStyle::IBeam
+                    })
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     .on_scroll(cx.listener(Self::on_scroll_wheel))
@@ -876,5 +978,16 @@ impl Render for TerminalView {
             )
             .children(menu)
             .children(self.search_bar(cx))
+            .children(tip.map(|url| {
+                div()
+                    .absolute()
+                    .bottom_1()
+                    .left_1()
+                    .max_w_full()
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().foreground)
+                    .p_1()
+                    .child(url)
+            }))
     }
 }

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+url = "2"
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
