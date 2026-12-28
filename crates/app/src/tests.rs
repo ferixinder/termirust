@@ -365,9 +365,9 @@ fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
     // It was not the open one.
     assert!(window.shows("save", cx));
 
-    // The menu does the same: connect, files, edit, delete.
+    // The menu does the same: connect, files, edit, run a snippet, delete.
     window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
-    for key in ["down", "down", "down", "down", "enter"] {
+    for key in ["down", "down", "down", "down", "down", "enter"] {
         window.press(key, cx);
     }
     window.click("ok", cx);
@@ -412,8 +412,8 @@ fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) 
         w.put(&first)
     });
     window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
-    // Edit, delete, delete with its content.
-    for key in ["down", "down", "down", "enter"] {
+    // Edit, run a snippet, delete, delete with its content.
+    for key in ["down", "down", "down", "down", "enter"] {
         window.press(key, cx);
     }
     // Another computer moves it while the question is open.
@@ -578,6 +578,34 @@ fn host(server: &Server) -> Host {
             ..Settings::default()
         },
     }
+}
+
+#[gpui_kit::test]
+fn snippet_variables_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    let host = known_host(&server, cx, |_| {});
+    let id = SnippetId::new();
+    change(cx, move |w| {
+        w.put(&Snippet {
+            id,
+            label: "example".into(),
+            package: String::new(),
+            script: "echo {{name}} {{name}}".into(),
+        })
+    });
+    window.connect(host, cx);
+    window.wait_for_shells(1, cx);
+    let workspace = window.workspace.clone();
+    window.act(cx, move |window, cx| {
+        workspace.update(cx, |this, cx| this.run_snippet(id, window, cx))
+    });
+    window.input("abc", cx);
+    window.press("enter", cx);
+    window.wait("expanded command", cx, |_| {
+        server.typed().ends_with("echo abc abc\r")
+    });
 }
 
 #[gpui_kit::test]
@@ -2289,4 +2317,121 @@ fn home_keyboard_opens_the_selected_group(cx: &mut TestAppContext) {
     assert!(window.shows("home-back", cx));
     window.click("home-back", cx);
     assert!(!window.shows("home-back", cx));
+}
+
+#[gpui_kit::test]
+fn snippet_batch_window(cx: &mut TestAppContext) {
+    use termirust_i18n::Msg;
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let first = Server::start();
+    let second = Server::configured(7, server::Echo::On);
+    let mut changed = Server::start();
+    changed.key = second.key.clone();
+    let a = known_host(&first, cx, |_| {});
+    let b = known_host(&second, cx, |_| {});
+    let c = known_host(&changed, cx, |_| {});
+    let workspace = &window.workspace;
+    let mut view = None;
+    window.act(cx, |window, cx| {
+        view = Some(workspace.update(cx, |this, cx| {
+            this.test_batch(vec![a, b, c], "batch-test", window, cx)
+        }))
+    });
+    window.wait("batch outcomes", cx, |cx| {
+        cx.read(|cx| {
+            let rows = workspace.read(cx).batch_states(cx);
+            rows.len() == 3
+                && rows[0].1 == Some(0)
+                && rows[1].1 == Some(7)
+                && matches!(rows[2].0, Msg::BatchLogin)
+        })
+    });
+    cx.read(|cx| {
+        let rows = workspace.read(cx).batch_states(cx);
+        assert!(rows[0].2 && rows[0].3.starts_with("hello"));
+        assert!(!rows[1].2);
+        assert!(changed.typed().is_empty());
+    });
+    assert!(!window.shows("cancel-batch", cx));
+    assert!(window.shows("retry-batch", cx));
+    window.click(("expand", 0usize), cx);
+    cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
+    window.act(cx, |window, _| {
+        assert!(window.try_find(("expand", 1usize)).is_none())
+    });
+    window.click(("filter", 3usize), cx);
+    window.act(cx, |window, _| {
+        assert!(window.try_find(("expand", 0usize)).is_none())
+    });
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.test_batch(vec![a], "batch-wait", window, cx);
+        });
+    });
+    window.wait("partial output", cx, |cx| {
+        cx.read(|cx| workspace.read(cx).received_partial(cx))
+    });
+    window.click("cancel-batch", cx);
+    cx.read(|cx| assert_eq!(workspace.read(cx).batch_states(cx)[0].3, "partial"));
+    cx.read(|cx| {
+        assert!(matches!(
+            workspace.read(cx).batch_states(cx)[0].0,
+            Msg::BatchCancelled
+        ))
+    });
+    let mut pending = None;
+    window.act(cx, |window, cx| {
+        pending = Some(workspace.update(cx, |this, cx| {
+            this.test_batch(vec![b], "batch-wait", window, cx)
+        }))
+    });
+    window.wait("second running", cx, |_| {
+        second.typed().ends_with("batch-wait")
+    });
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.close_test_batch(window, cx))
+    });
+    window.wait("released pending tab", cx, |_| {
+        pending.as_ref().expect("pending tab").upgrade().is_none()
+    });
+    window.act(cx, |_, cx| {
+        store(cx)
+            .update(cx, |store, cx| {
+                store.set_password(Some(Secret::new("p")), cx)
+            })
+            .detach()
+    });
+    window.act(cx, |_, cx| {
+        store(cx).update(cx, |store, cx| store.lock(cx)).detach()
+    });
+    window.wait("released output", cx, |_| {
+        view.as_ref().expect("results tab").upgrade().is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn snippet_batch_confirmation(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let server = Server::start();
+    let host = known_host(&server, cx, |_| {});
+    change(cx, move |w| {
+        w.put(&Snippet {
+            id: SnippetId::new(),
+            label: "check".into(),
+            package: String::new(),
+            script: "check {{name=sample}}".into(),
+        })
+    });
+    window.act(cx, |win, cx| {
+        window
+            .workspace
+            .update(cx, |this, cx| this.batch(&[Item::Host(host)], win, cx))
+    });
+    window.click(("pick", 0usize), cx);
+    window.click("review", cx);
+    assert!(server.typed().is_empty());
+    window.click("run-script", cx);
+    window.wait("confirmed exec", cx, |_| server.typed() == "check sample");
 }

@@ -387,6 +387,13 @@ impl Render for SnippetEditor {
                 .label(t(Msg::Run, cx))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Run(id))));
             buttons.insert(1, run.into_any_element());
+            buttons.insert(
+                2,
+                Button::new("run-hosts")
+                    .label(t(Msg::RunHosts, cx))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Batch(id))))
+                    .into_any_element(),
+            );
         }
         page(
             "snippet-form",

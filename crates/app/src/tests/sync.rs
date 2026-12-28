@@ -510,10 +510,10 @@ fn hosts_are_kept_here_and_synced_with_the_menu(cx: &mut TestAppContext) {
             status.map_or(0, |status| status.here.len())
         })
     };
-    // Connect, files, edit, only here.
+    // Connect, files, edit, run a snippet, only here.
     let choose = |cx: &mut TestAppContext| {
         window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
-        for key in ["down", "down", "down", "down", "enter"] {
+        for key in ["down", "down", "down", "down", "down", "enter"] {
             window.press(key, cx);
         }
     };

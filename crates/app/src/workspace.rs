@@ -1,6 +1,7 @@
 //! The main window: a rail of sections, the side panel, and next to it either a terminal
 //! or the page of the selected entry.
 
+pub(crate) mod batch;
 mod home;
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -66,6 +67,7 @@ struct Tab {
 enum Content {
     Terminals(Terminals),
     Files(Entity<FilesView>),
+    Batch(Entity<batch::Results>),
 }
 
 /// One or more terminals next to each other.
@@ -83,14 +85,14 @@ impl Tab {
     fn terminals(&self) -> Option<&Terminals> {
         match &self.content {
             Content::Terminals(terminals) => Some(terminals),
-            Content::Files(_) => None,
+            Content::Files(_) | Content::Batch(_) => None,
         }
     }
 
     fn terminals_mut(&mut self) -> Option<&mut Terminals> {
         match &mut self.content {
             Content::Terminals(terminals) => Some(terminals),
-            Content::Files(_) => None,
+            Content::Files(_) | Content::Batch(_) => None,
         }
     }
 }
@@ -239,6 +241,15 @@ impl Workspace {
             self.setup = None;
             self.explorer
                 .update(cx, |explorer, cx| explorer.select(None, cx));
+            let ids: Vec<_> = self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.content, Content::Batch(_)))
+                .map(|t| t.id)
+                .collect();
+            for id in ids {
+                self.close_tab(id, window, cx);
+            }
             window.close_all_dialogs(cx);
             self.unlock = Some(cx.new(|cx| Unlock::new(window, cx)));
             cx.notify();
@@ -255,6 +266,7 @@ impl Workspace {
                 self.detail = self.detail.take().filter(|detail| !is_editor(detail));
                 cx.notify();
             }
+            ExplorerEvent::Batch(ref items) => self.batch(items, window, cx),
             ExplorerEvent::Run(snippet) => self.run_snippet(snippet, window, cx),
             ExplorerEvent::OpenTemplate(template) => self.open_template(template, window, cx),
             ExplorerEvent::Toggle(forward) => {
@@ -398,6 +410,7 @@ impl Workspace {
                 }
                 EditorEvent::Connect(host) => this.connect(host, window, cx),
                 EditorEvent::Files(host) => this.open_files(Some(host), window, cx),
+                EditorEvent::Batch(id) => this.batch(&[Item::Snippet(id)], window, cx),
                 EditorEvent::Run(snippet) => this.run_snippet(snippet, window, cx),
                 EditorEvent::OpenTemplate(template) => this.open_template(template, window, cx),
             }
@@ -451,15 +464,18 @@ impl Workspace {
     fn capture_tabs(&self, cx: &App) -> Vec<TemplateTab> {
         self.tabs
             .iter()
-            .map(|tab| match &tab.content {
-                Content::Terminals(terminals) => {
-                    TemplateTab::Terminals(templates::capture_node(&terminals.root, &|pane| {
-                        pane.read(cx).source()
-                    }))
-                }
-                Content::Files(files) => TemplateTab::Files {
-                    host: files.read(cx).host(cx),
-                },
+            .filter_map(|tab| {
+                Some(match &tab.content {
+                    Content::Batch(_) => return None,
+                    Content::Terminals(terminals) => {
+                        TemplateTab::Terminals(templates::capture_node(&terminals.root, &|pane| {
+                            pane.read(cx).source()
+                        }))
+                    }
+                    Content::Files(files) => TemplateTab::Files {
+                        host: files.read(cx).host(cx),
+                    },
+                })
             })
             .collect()
     }
@@ -945,7 +961,12 @@ impl Workspace {
     }
 
     /// Runs a snippet in the terminal that was used last and shows it.
-    fn run_snippet(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_snippet(
+        &mut self,
+        id: SnippetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let script = data(cx).snippet(id).map(|snippet| snippet.script.clone());
         let last = self.last.and_then(|id| {
             let tab = self.tabs.iter().find(|tab| tab.id == id)?;
@@ -955,13 +976,30 @@ impl Workspace {
             window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
             return;
         };
-        if pane.update(cx, |pane, cx| pane.run_script(&script, cx)) {
-            self.activate(Some(id), window, cx);
-        } else {
-            window.push_notification(Notification::info(t(Msg::RunNoTerminal, cx)), cx);
-        }
+        let workspace = cx.weak_entity();
+        crate::variables::Script::parse(&script).prompt(
+            None,
+            window,
+            cx,
+            move |command, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        if this.is_covered() {
+                            return;
+                        }
+                        if pane.update(cx, |pane, cx| pane.run_script(&command, cx)) {
+                            this.activate(Some(id), window, cx)
+                        } else {
+                            window.push_notification(
+                                Notification::info(t(Msg::RunNoTerminal, cx)),
+                                cx,
+                            );
+                        }
+                    });
+                });
+            },
+        );
     }
-
     fn activate(&mut self, id: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.active = id;
         self.last = id.or(self.last);
@@ -970,7 +1008,7 @@ impl Workspace {
             match self.active_tab().map(|tab| &tab.content) {
                 Some(Content::Terminals(t)) => t.focused.focus_handle(cx).focus(window, cx),
                 Some(Content::Files(files)) => files.focus_handle(cx).focus(window, cx),
-                None => self.focus.focus(window, cx),
+                None | Some(Content::Batch(_)) => self.focus.focus(window, cx),
             }
         }
         cx.notify();
@@ -1008,7 +1046,9 @@ impl Workspace {
 
     fn close_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
-            self.tabs.remove(index);
+            if let Content::Batch(view) = self.tabs.remove(index).content {
+                view.update(cx, |this, _| this.clear());
+            }
             self.after_close(id, index, window, cx);
         }
     }
@@ -1051,13 +1091,18 @@ impl Workspace {
             .iter()
             .map(|tab| match &tab.content {
                 Content::Terminals(terminals) => terminals.root.leaves().len(),
-                Content::Files(_) => 1,
+                Content::Files(_) | Content::Batch(_) => 1,
             })
             .sum()
     }
 
     #[cfg(test)]
     pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let Content::Batch(view) = &tab.content {
+                view.update(cx, |this, _| this.clear());
+            }
+        }
         self.tabs.clear();
         self.active = None;
         self.last = None;
@@ -1310,6 +1355,7 @@ impl Workspace {
                 let pane = terminals.focused.read(cx);
                 (pane.title(cx), pane.icon())
             }
+            Content::Batch(view) => (view.read(cx).title(), IconName::Server),
             Content::Files(files) => (files.read(cx).title(cx), IconName::FolderTree),
         };
         let active = self.active == Some(id);
@@ -1457,6 +1503,7 @@ impl Workspace {
         if let Some(tab) = self.active_tab() {
             return match &tab.content {
                 Content::Terminals(terminals) => self.render_terminals(tab.id, terminals, cx),
+                Content::Batch(view) => view.clone().into_any_element(),
                 Content::Files(files) => files.clone().into_any_element(),
             };
         }

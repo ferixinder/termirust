@@ -479,7 +479,7 @@ impl Session {
 
     /// Pastes text and presses Enter.
     pub fn run(&self, script: &str) {
-        self.paste(script.trim_end());
+        self.paste(script.trim_end_matches(['\r', '\n']));
         self.input("\r");
     }
 
