@@ -35,7 +35,7 @@
 <main id="main">
   <div class="wrap hero">
     <h1>Sunucularını sende tutan SSH istemcisi</h1>
-    <p class="lead">termirust; sunucularını, parolalarını ve anahtarlarını kendi bilgisayarında şifreli saklar. Hesap, abonelik ve telemetri yok. Aynı sunucuları her bilgisayarında istersen eşitleme sunucusunu da kendin çalıştırırsın.</p>
+    <p class="lead">termirust; sunucularını, parolalarını ve anahtarlarını kendi bilgisayarında şifreli saklar. Bunun için hesap gerekmez; abonelik ve telemetri de yok. Aynı sunucuları her bilgisayarında istersen eşitleme sunucusunu da kendin çalıştırırsın.</p>
     <div class="get">
       <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip">Windows <small>64 bit, 17 MB</small></a>
       <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz">macOS <small>Apple işlemci, 15 MB</small></a>
@@ -89,7 +89,7 @@
   <section class="wrap" id="sync">
     <div class="head">
       <h2>Aynı sunucular her bilgisayarında. Eşitleme sunucusu onları okuyamaz.</h2>
-      <p>Her şey bilgisayarından çıkmadan şifrelenir. Aynı kaydın iki taraftaki hali şöyle:</p>
+      <p>Kasanın içeriği bilgisayarından çıkmadan şifrelenir. Sunucu yine de kullanıcı adını, bilgisayarlarının adlarını ve IP adreslerini, ne zaman ve ne kadar veri eşitlediğini görür.</p>
     </div>
     <div class="sees">
       <div>
@@ -115,14 +115,14 @@
     <div class="pair">
       <div>
         <h3>Yeni bilgisayar tek adımda hazır</h3>
-        <p>İlk açılışta sunucunun adresini, kullanıcı adını ve parolanı gir. Sunucular, girişler ve parolalar hemen gelir. Hangilerinin eşitleneceğini, hangilerinin tek bilgisayarda kalacağını sen seçersin.</p>
+        <p>İlk açılışta sunucunun adresini, kullanıcı adını ve parolanı gir. Sunucular ve girişler hemen gelir; kapatmadıysan parolalar ve anahtarlar da. Hangilerinin eşitleneceğini, hangilerinin tek bilgisayarda kalacağını sen seçersin.</p>
       </div>
       <img class="shot" src="../img/signin.tr.webp" width="700" height="706" alt="Sunucu adresi, kullanıcı adı ve parolayla ilk açılış sayfası" loading="lazy">
     </div>
     <div class="pair turn">
       <div>
         <h3>Bilgisayarlarını tarayıcıdan gör</h3>
-        <p>Eşitleme sunucusunun kendi sayfası var. Aynı kullanıcı adı ve parolayla gir, her bilgisayarın en son ne zaman bağlandığını gör, güvenmediğini kilitle. termirust'tan çıkardığın bilgisayar, sunucuya bir sonraki bağlanışında eşitlenen sunucuları kendisi siler. Çalındıysa parolalarını da değiştir.</p>
+        <p>Eşitleme sunucusunun kendi sayfası var. Aynı kullanıcı adı ve parolayla gir, her bilgisayarın en son ne zaman bağlandığını gör, güvenmediğini kilitle. termirust'tan çıkardığın bilgisayar yeni bir şey almaz ve termirust'ın kilidi açıkken sunucuya ilk ulaştığında eşitlenen sunucuları siler. Bir hırsız bunu engelleyebilir, bu yüzden çalınma durumunda parolalarını ve SSH anahtarlarını değiştir.</p>
       </div>
       <img class="shot" src="../img/panel.tr.webp" width="1200" height="964" alt="İki bilgisayar ve bir hesapla eşitleme sunucusunun sayfası" loading="lazy">
     </div>
@@ -136,7 +136,7 @@
     <ol class="steps">
       <li><div>
         <h3>Başlat</h3>
-        <p>Linux'ta bu komut en yeni sürümü kurar, başlatır ve bir kurulum kodu verir. Docker, Coolify, Windows ve macOS için rehbere bak.</p>
+        <p>systemd kullanan bir Linux'ta (x86-64 veya ARM64) bu komut en yeni sürümü kurar, başlatır ve bir kurulum kodu verir. Docker, Coolify, Windows ve macOS için rehbere bak.</p>
         <pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh</code></pre>
       </div></li>
       <li><div>

@@ -35,7 +35,7 @@
 <main id="main">
   <div class="wrap hero">
     <h1>An SSH client that keeps your servers to yourself</h1>
-    <p class="lead">termirust stores hosts, passwords and keys encrypted on your own computer. No account, no subscription, no telemetry. When you want the same hosts everywhere, you run the sync server yourself.</p>
+    <p class="lead">termirust stores hosts, passwords and keys encrypted on your own computer. You need no account for that, and there is no subscription and no telemetry. When you want the same hosts everywhere, you run the sync server yourself.</p>
     <div class="get">
       <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip">Windows <small>64-bit, 17 MB</small></a>
       <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz">macOS <small>Apple silicon, 15 MB</small></a>
@@ -89,7 +89,7 @@
   <section class="wrap" id="sync">
     <div class="head">
       <h2>The same hosts on every computer. The server cannot read them.</h2>
-      <p>Everything is encrypted before it leaves your computer. This is what each side has of the same host.</p>
+      <p>The contents of your vault are encrypted before they leave your computer. The server still sees your user name, what your computers are called, their IP addresses, and when and how much they sync.</p>
     </div>
     <div class="sees">
       <div>
@@ -115,14 +115,14 @@
     <div class="pair">
       <div>
         <h3>A new computer in one step</h3>
-        <p>Enter the address of your server, a user name and a password at the first start. Hosts, logins and passwords arrive at once. You choose which hosts are synced and which stay on one computer.</p>
+        <p>Enter the address of your server, a user name and a password at the first start. Hosts and logins arrive at once, with their passwords and keys unless you turned that off. You choose which hosts are synced and which stay on one computer.</p>
       </div>
       <img class="shot" src="img/signin.webp" width="700" height="706" alt="The first start page with server address, user name and password" loading="lazy">
     </div>
     <div class="pair turn">
       <div>
         <h3>See your computers in the browser</h3>
-        <p>The server has a page of its own. Sign in with the same user name and password to see when each computer last connected, and lock one you no longer trust. A computer that you remove in termirust deletes the synced hosts itself the next time it connects. If it was stolen, change your passwords too.</p>
+        <p>The server has a page of its own. Sign in with the same user name and password to see when each computer last connected, and lock one you no longer trust. A computer that you remove in termirust gets nothing new, and deletes the synced hosts when it next reaches the server while termirust is unlocked. A thief can prevent that, so replace your passwords and SSH keys after a theft.</p>
       </div>
       <img class="shot" src="img/panel.webp" width="1200" height="964" alt="The page of the sync server with two computers and one account" loading="lazy">
     </div>
@@ -136,7 +136,7 @@
     <ol class="steps">
       <li><div>
         <h3>Start it</h3>
-        <p>On Linux, this installs the newest version, starts it and prints a setup code. Docker, Coolify, Windows and macOS are in the guide.</p>
+        <p>On Linux with systemd (x86-64 or ARM64), this installs the newest version, starts it and prints a setup code. Docker, Coolify, Windows and macOS are in the guide.</p>
         <pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh</code></pre>
       </div></li>
       <li><div>
