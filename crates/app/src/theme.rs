@@ -132,14 +132,17 @@ fn palette(
 }
 
 pub fn terminal_palette(cx: &App) -> Palette {
-    match choice(cx) {
-        ThemeChoice::System | ThemeChoice::Light | ThemeChoice::Dark => {
-            if cx.theme().is_dark() {
-                Palette::DARK
-            } else {
-                Palette::LIGHT
-            }
-        }
+    named_palette(choice(cx)).unwrap_or(if cx.theme().is_dark() {
+        Palette::DARK
+    } else {
+        Palette::LIGHT
+    })
+}
+
+/// The published colors, except for grays that would vanish on the background.
+fn named_palette(choice: ThemeChoice) -> Option<Palette> {
+    Some(match choice {
+        ThemeChoice::System | ThemeChoice::Light | ThemeChoice::Dark => return None,
         ThemeChoice::Dracula => palette(
             0xf8f8f2,
             0x282a36,
@@ -157,7 +160,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x434c5e,
             [
                 0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
-                0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
+                0x616e88, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
             ],
         ),
         // Enkia publishes a translucent selection. Composite it over the terminal background.
@@ -168,7 +171,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x282b3b,
             [
                 0x363b54, 0xf7768e, 0x73daca, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0x787c99,
-                0x363b54, 0xf7768e, 0x73daca, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xacb0d0,
+                0x565f89, 0xf7768e, 0x73daca, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xacb0d0,
             ],
         ),
         ThemeChoice::OneDark => palette(
@@ -178,7 +181,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x3e4452,
             [
                 0x282c34, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
-                0x3e4452, 0xbe5046, 0x98c379, 0xd19a66, 0x61afef, 0xc678dd, 0x56b6c2, 0x5c6370,
+                0x5c6370, 0xbe5046, 0x98c379, 0xd19a66, 0x61afef, 0xc678dd, 0x56b6c2, 0xffffff,
             ],
         ),
         ThemeChoice::GruvboxDark => palette(
@@ -207,8 +210,8 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0xdc8a78,
             0xacb0be,
             [
-                0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
-                0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0xbcc0cc,
+                0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0x8c8fa1,
+                0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0x5c5f77,
             ],
         ),
         ThemeChoice::SolarizedDark => palette(
@@ -218,7 +221,7 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x073642,
             [
                 0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
-                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+                0x586e75, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
             ],
         ),
         ThemeChoice::SolarizedLight => palette(
@@ -227,16 +230,16 @@ pub fn terminal_palette(cx: &App) -> Palette {
             0x586e75,
             0xeee8d5,
             [
-                0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
-                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+                0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0x93a1a1,
+                0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0x586e75,
             ],
         ),
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{THEMES, ThemeChoice, load};
+    use super::{THEMES, ThemeChoice, load, named_palette};
     use serde_json::Value;
     fn themes() -> Vec<Value> {
         let file: Value = serde_json::from_str(THEMES).expect("themes");
@@ -264,15 +267,20 @@ mod tests {
     }
     fn luminance(color: &Value) -> f64 {
         let s = color.as_str().expect("hex");
+        let channel = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).expect("channel");
+        relative_luminance([channel(1), channel(3), channel(5)])
+    }
+
+    fn relative_luminance(rgb: [u8; 3]) -> f64 {
         let channel = |i: usize| {
-            let c = f64::from(u8::from_str_radix(&s[i..i + 2], 16).expect("channel")) / 255.;
+            let c = f64::from(rgb[i]) / 255.;
             if c <= 0.04045 {
                 c / 12.92
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         };
-        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
     }
     #[test]
     fn text_contrast() {
@@ -288,6 +296,23 @@ mod tests {
                 let b = luminance(&c[bg]);
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(ratio >= min, "{} {fg} on {bg}: {ratio}", t["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_colors_are_visible() {
+        for choice in ThemeChoice::ALL {
+            let Some(palette) = named_palette(choice) else {
+                continue;
+            };
+            let luminance = |c: termirust_terminal::Rgb| relative_luminance([c.r, c.g, c.b]);
+            let background = luminance(palette.background);
+            // Black is the background of dark themes on purpose.
+            for (i, color) in palette.ansi.into_iter().enumerate().skip(1) {
+                let color = luminance(color);
+                let ratio = (color.max(background) + 0.05) / (color.min(background) + 0.05);
+                assert!(ratio >= 1.8, "{} {i}: {ratio}", choice.name());
             }
         }
     }
