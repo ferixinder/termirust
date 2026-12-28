@@ -329,6 +329,7 @@ fn click_with(window: &Window, row: usize, modifiers: Modifiers, cx: &mut TestAp
 #[gpui_kit::test]
 fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let shift = Modifiers {
         shift: true,
         ..Modifiers::default()
@@ -376,6 +377,7 @@ fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let group = folder("group", None);
     let inside = place("inside", Some(group.id));
     change(cx, move |w| {
@@ -399,6 +401,7 @@ fn hidden_entries_are_not_deleted(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) {
     let window = open(cx);
+    window.click(("section", Section::Hosts as usize), cx);
     let group = folder("group", None);
     let mut leaves = place("leaves", Some(group.id));
     let stays = place("stays", Some(group.id));
@@ -546,6 +549,7 @@ fn locking_hides_everything_until_the_password_is_entered(cx: &mut TestAppContex
     window.click("unlock", cx);
     cx.read(|cx| assert_eq!(data(cx).hosts.len(), 1));
     assert!(!window.shows("unlock", cx));
+    assert!(window.shows("home-page", cx));
 }
 
 fn change(
@@ -674,6 +678,7 @@ fn changed_host_keys_need_consent(cx: &mut TestAppContext) {
     window.click("refuse", cx);
     window.wait_for("again", cx);
     cx.read(|cx| assert!(data(cx).known_hosts == [old]));
+    cx.read(|cx| assert!(data(cx).uses.is_empty()));
 }
 
 /// A host that connects without questions.
@@ -2126,4 +2131,162 @@ fn saving_leaves_out_what_the_protocol_does_not_use(cx: &mut TestAppContext) {
         assert_eq!(data(cx).host(id).expect("host").settings, expected);
         assert!(data(cx).identities.is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn home_orders_successful_connections_across_groups_and_unlock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let one = Server::start();
+    let two = Server::start();
+    let a = known_host(&one, cx, |_| {});
+    let b = known_host(&two, cx, |_| {});
+    let mut second = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let group = folder("work", None);
+    second.group = Some(group.id);
+    let unused = place("another server", Some(group.id));
+    let c = unused.id;
+    change(cx, move |w| {
+        w.put(&group)?;
+        w.put(&second)?;
+        w.put(&unused)
+    });
+    let order = |cx: &TestAppContext| cx.read(|cx| window.workspace.read(cx).home_hosts());
+    assert_eq!(order(cx), [a, c, b]);
+    window.connect(a, cx);
+    window.wait_for_shells(1, cx);
+    window.connect(b, cx);
+    window.wait_for_shells(2, cx);
+    window.click("home", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    window.click("home-search", cx);
+    window.input("server", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    cx.update(|cx| {
+        store(cx)
+            .update(cx, |store, cx| {
+                store.set_password(Some(Secret::new("p")), cx)
+            })
+            .detach()
+    });
+    cx.run_until_parked();
+    cx.update(|cx| store(cx).update(cx, |store, cx| store.lock(cx)).detach());
+    window.wait_for("unlock", cx);
+    window.input("p", cx);
+    window.click("unlock", cx);
+    window.wait_for("home-page", cx);
+    assert_eq!(order(cx), [b, c, a]);
+    window.click(("home-card", 1usize), cx);
+    let written = cx.read(|cx| data(cx).uses[&a].written);
+    cx.update(|cx| store::connected(a, cx));
+    cx.run_until_parked();
+    assert_eq!(order(cx), [a, b, c]);
+    cx.read(|cx| {
+        assert_eq!(
+            window.workspace.read(cx).home_selection(),
+            Some(Item::Host(b))
+        );
+        assert_eq!(data(cx).uses[&a].written, written);
+    });
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    cx.read(|cx| assert!(data(cx).uses[&a].written > written));
+}
+
+#[gpui_kit::test]
+fn home_lists_nested_hosts_and_searches_all_groups(cx: &mut TestAppContext) {
+    let window = open(cx);
+    assert!(window.shows("home-page", cx));
+    let outer = folder("outer", None);
+    let inner = folder("inner", Some(outer.id));
+    change(cx, move |w| {
+        w.put(&outer)?;
+        w.put(&inner)?;
+        w.put(&place("first", Some(outer.id)))?;
+        w.put(&place("second", Some(inner.id)))?;
+        w.put(&place("third", None))
+    });
+    window.act(cx, |w, _| {
+        w.find(("home-card", 3usize));
+    });
+    window.click(("home-card", 0usize), cx);
+    window.click("home-search", cx);
+    window.input("inner second", cx);
+    window.act(cx, |w, _| {
+        w.find(("home-card", 0usize));
+        assert!(w.try_find(("home-card", 1usize)).is_none());
+    });
+    window.input("missing", cx);
+    window.act(cx, |w, _| {
+        assert!(w.try_find(("home-card", 0usize)).is_none())
+    });
+}
+
+#[gpui_kit::test]
+fn home_opens_host_and_group_menus(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| {
+        w.put(&folder("group", None))?;
+        w.put(&place("server", None))
+    });
+    for card in 0..2usize {
+        window.act(cx, |w, cx| {
+            w.click_with_options(
+                ("home-card", card),
+                ClickOptions::new().with_button(MouseButton::Right),
+                cx,
+            )
+        });
+        window.wait_for("popup-menu", cx);
+        window.press("escape", cx);
+    }
+}
+
+#[gpui_kit::test]
+fn the_side_panel_opens_on_the_home_page_only_when_asked(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| w.put(&place("server", None)));
+    let shown = |cx: &TestAppContext| cx.read(|cx| window.workspace.read(cx).panel_shown());
+    assert!(!shown(cx));
+    window.click(("section", Section::Hosts as usize), cx);
+    assert!(shown(cx));
+    window.click("home", cx);
+    assert!(!shown(cx));
+    window.click("settings", cx);
+    assert!(shown(cx));
+}
+
+#[gpui_kit::test]
+fn home_double_click_connects_and_home_keeps_the_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    known_host(&server, cx, |_| {});
+    window.click(("home-card", 0usize), cx);
+    assert_eq!(window.tabs(cx), 0);
+    window.act(cx, |w, cx| {
+        w.click_with_options(("home-card", 0usize), ClickOptions::new().with_count(2), cx)
+    });
+    window.wait_for_shells(1, cx);
+    let id = window.tab_ids(cx)[0];
+    window.click("home", cx);
+    assert!(window.shows("home-page", cx));
+    window.act(cx, |w, _| {
+        w.find(("online", 0usize));
+    });
+    window.click(("tab", id), cx);
+    assert!(window.shows("terminal", cx));
+    window.wait_for_shells(1, cx);
+}
+
+#[gpui_kit::test]
+fn home_keyboard_opens_the_selected_group(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| w.put(&folder("servers", None)));
+    window.click("home", cx);
+    window.press("right", cx);
+    window.press("enter", cx);
+    assert!(window.shows("home-back", cx));
+    window.click("home-back", cx);
+    assert!(!window.shows("home-back", cx));
 }

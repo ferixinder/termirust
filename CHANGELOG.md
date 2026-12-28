@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Home shows searchable host cards by group and keeps open sessions running. The host used last
+  comes first.
 - Open HTTP(S) links with Ctrl+click (Cmd+click on macOS). OSC 8 links show their destination first.
 - Search terminal output and scrollback with Ctrl+Shift+F (Cmd+F on macOS).
 - Choose a terminal font and size in Settings or zoom with Ctrl+wheel (Cmd+wheel on macOS).

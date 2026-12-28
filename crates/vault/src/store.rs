@@ -330,11 +330,16 @@ impl Vault {
         let rows = query.query_map([T::KIND], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-        rows.map(|row| {
+        let mut records = Vec::new();
+        for row in rows {
             let (id, revision, updated_at, data): (Vec<u8>, i64, i64, Vec<u8>) = row?;
-            self.decrypt(key, &id, revision, updated_at, &data)
-        })
-        .collect()
+            match self.decrypt(key, &id, revision, updated_at, &data) {
+                Ok(record) => records.push(record),
+                Err(_) if crate::local_only(T::KIND) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(records)
     }
 
     pub fn get<T: Record>(&self, id: Uuid) -> Result<T> {
@@ -387,7 +392,7 @@ impl Vault {
         Ok(result)
     }
 
-    /// Passes on every record in its encoded form, also of kinds this version does not know.
+    /// Passes on every non-local record in its encoded form, also of kinds this version does not know.
     pub(crate) fn for_each_encoded(
         &self,
         mut each: impl FnMut(u8, Uuid, &[u8]) -> Result<()>,
@@ -402,6 +407,9 @@ impl Vault {
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let (id, kind): (Vec<u8>, u8) = (row.get(0)?, row.get(1)?);
+            if crate::local_only(kind) {
+                continue;
+            }
             let data: Vec<u8> = row.get(4)?;
             let context = self.0.context(kind, &id, row.get(2)?, row.get(3)?);
             let record = key.open(&data, &context).ok_or(Error::Damaged)?;
@@ -452,6 +460,20 @@ impl Writer<'_> {
 
     pub fn put<T: Record>(&self, record: &T) -> Result<()> {
         self.put_encoded(T::KIND, record.uuid(), &encode(record)?)
+    }
+
+    /// A queued connection may finish after its host was removed.
+    pub fn record_use(&self, usage: &crate::HostUse) -> Result<()> {
+        if self
+            .tx
+            .prepare_cached(
+                "SELECT 1 FROM records WHERE id = ?1 AND kind = ?2 AND data IS NOT NULL",
+            )?
+            .exists(params![usage.host.uuid().as_bytes(), crate::Host::KIND])?
+        {
+            self.put(usage)?;
+        }
+        Ok(())
     }
 
     /// What syncing keeps besides the records. It is not part of backups.
@@ -536,6 +558,11 @@ impl Writer<'_> {
     /// Keeps an empty row, so that syncing can tell other devices about the deletion.
     pub fn delete<T: Record>(&self, id: Uuid) -> Result<()> {
         if T::KIND == crate::Host::KIND {
+            for record in self.list::<crate::HostUse>()? {
+                if record.host.uuid() == id {
+                    self.delete::<crate::HostUse>(record.id.uuid())?;
+                }
+            }
             for record in self.list::<crate::HostSystem>()? {
                 if record.host.uuid() == id {
                     self.delete::<crate::HostSystem>(record.id.uuid())?;
@@ -938,6 +965,15 @@ mod tests {
         let h = host("a");
         let vault = f.unlocked();
         vault.put(&h).expect("stored host");
+        let mut usage = crate::HostUse {
+            id: crate::UseId::new(),
+            host: h.id,
+            written: 0,
+            connected: 1,
+        };
+        vault.write(|w| w.record_use(&usage)).expect("first use");
+        usage.connected = 2;
+        vault.write(|w| w.record_use(&usage)).expect("second use");
         let id = crate::SystemId::new();
         vault
             .put(&crate::HostSystem {
@@ -955,13 +991,53 @@ mod tests {
                 .system,
             crate::OperatingSystem::Ubuntu
         );
+        let uses = vault.list::<crate::HostUse>().expect("read usage");
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0].connected, 2);
         vault.delete::<Host>(h.id.uuid()).expect("deleted host");
+        vault.write(|w| w.record_use(&usage)).expect("late use");
+        assert!(
+            vault
+                .list::<crate::HostUse>()
+                .expect("listed usage")
+                .is_empty()
+        );
         assert!(
             vault
                 .list::<crate::HostSystem>()
                 .expect("listed systems")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn broken_local_records_do_not_hide_valid_ones() {
+        let f = Fixture::new();
+        let vault = f.unlocked();
+        for connected in [1, 2] {
+            let usage = crate::HostUse {
+                id: crate::UseId::new(),
+                host: crate::HostId::new(),
+                written: 0,
+                connected,
+            };
+            vault.put(&usage).expect("stored");
+            if connected == 1 {
+                vault
+                    .0
+                    .db
+                    .lock()
+                    .execute(
+                        "UPDATE records SET data=zeroblob(length(data)) WHERE id=?1",
+                        [usage.id.uuid().as_bytes()],
+                    )
+                    .expect("damaged");
+            }
+        }
+        drop(vault);
+        let records = f.unlocked().list::<crate::HostUse>().expect("read");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].connected, 2);
     }
 
     #[test]

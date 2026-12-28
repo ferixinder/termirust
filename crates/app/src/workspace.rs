@@ -1,6 +1,7 @@
 //! The main window: a rail of sections, the side panel, and next to it either a terminal
 //! or the page of the selected entry.
 
+mod home;
 use gpui::assets::IconName;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::command::{Command, CommandItem, CommandState};
@@ -11,6 +12,7 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use home::Home;
 use termirust_i18n::Msg;
 use termirust_vault::{HostId, SnippetId, TemplateId, TemplateTab};
 
@@ -110,6 +112,7 @@ struct Detail {
 /// An entry of the command palette.
 #[derive(Clone, Copy)]
 enum Choice {
+    Home,
     Find,
     Connect(HostId),
     Run(SnippetId),
@@ -126,8 +129,11 @@ enum Choice {
 }
 
 pub struct Workspace {
+    home: Home,
     explorer: Entity<Explorer>,
     panel_visible: bool,
+    /// The same on the home page, which already shows the hosts.
+    home_panel: bool,
     detail: Option<Detail>,
     tabs: Vec<Tab>,
     /// The tab in front, or `None` for the detail page.
@@ -144,7 +150,7 @@ pub struct Workspace {
     /// The terminal below a dragged tab, and the side where the tab would go.
     drop_target: Option<(Entity<Pane>, Side)>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl Workspace {
@@ -152,7 +158,9 @@ impl Workspace {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let home = Home::new(window, cx);
         let subscriptions = [
+            cx.subscribe_in(&home.search, window, Self::home_input),
             window.observe_window_appearance(|_, cx| theme::apply(cx)),
             cx.observe_in(&store(cx), window, |this, _, window, cx| {
                 this.on_store(window, cx);
@@ -169,8 +177,10 @@ impl Workspace {
             }),
         ];
         let mut this = Self {
+            home,
             explorer,
             panel_visible: true,
+            home_panel: false,
             detail: None,
             tabs: Vec::new(),
             active: None,
@@ -207,6 +217,8 @@ impl Workspace {
     }
 
     fn on_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.rebuild(cx);
+        cx.notify();
         let open = matches!(store(cx).read(cx).state, State::Open(_));
         if open == self.unlock.is_none() {
             return;
@@ -220,6 +232,9 @@ impl Workspace {
             }
         } else {
             // Pages hold decrypted secrets.
+            self.home
+                .search
+                .update(cx, |search, cx| search.set_value("", window, cx));
             self.detail = None;
             self.setup = None;
             self.explorer
@@ -555,10 +570,31 @@ impl Workspace {
         }
     }
 
+    fn at_home(&self) -> bool {
+        self.active.is_none() && self.detail.is_none()
+    }
+
+    fn panel(&mut self) -> &mut bool {
+        if self.at_home() {
+            &mut self.home_panel
+        } else {
+            &mut self.panel_visible
+        }
+    }
+
+    pub(crate) fn panel_shown(&self) -> bool {
+        if self.at_home() {
+            self.home_panel
+        } else {
+            self.panel_visible
+        }
+    }
+
     fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         // A second click on the open section hides the panel.
         let current = self.explorer.read(cx).section() == section;
-        self.panel_visible = !(self.panel_visible && current);
+        let panel = self.panel();
+        *panel = !(*panel && current);
         if !current {
             self.explorer
                 .update(cx, |explorer, cx| explorer.show(section, window, cx));
@@ -605,6 +641,7 @@ impl Workspace {
             })
             .collect();
         let command = |msg, icon| CommandItem::new().label(t(msg, cx)).icon(icon);
+        entries.push((command(Msg::Home, IconName::House), Choice::Home));
         entries.push((
             command(Msg::TabNewTerminal, IconName::SquareTerminal),
             Choice::Terminal,
@@ -684,6 +721,7 @@ impl Workspace {
 
     fn run(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
+            Choice::Home => self.show_home(window, cx),
             Choice::Connect(host) => self.connect(host, window, cx),
             Choice::Run(snippet) => self.run_snippet(snippet, window, cx),
             Choice::OpenTemplate(template) => self.open_template(template, window, cx),
@@ -1353,7 +1391,7 @@ impl Workspace {
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let current = self.panel_visible.then(|| self.explorer.read(cx).section());
+        let current = self.panel_shown().then(|| self.explorer.read(cx).section());
         let detail_kind = self
             .active
             .is_none()
@@ -1371,6 +1409,14 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_r_1()
             .border_color(theme.border)
+            .child(
+                Button::new("home")
+                    .ghost()
+                    .icon(IconName::House)
+                    .selected(self.at_home())
+                    .tooltip(t(Msg::Home, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
+            )
             .children(Section::ALL.map(|section| {
                 Button::new(("section", section as usize))
                     .ghost()
@@ -1417,50 +1463,7 @@ impl Workspace {
         if let Some(detail) = &self.detail {
             return detail.view.clone().into_any_element();
         }
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(t(Msg::StartHint, cx)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("start-host")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(t(Msg::HostNew, cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create(New::Host, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("start-terminal")
-                            .outline()
-                            .icon(IconName::SquareTerminal)
-                            .label(t(Msg::Terminal, cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_terminal(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("start-files")
-                            .outline()
-                            .icon(IconName::FolderTree)
-                            .label(t(Msg::Files, cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_files(None, window, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
+        self.render_home(cx)
     }
 }
 
@@ -1499,7 +1502,8 @@ impl Workspace {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
-                this.panel_visible = !this.panel_visible;
+                let panel = this.panel();
+                *panel = !*panel;
                 cx.notify();
             }))
     }
@@ -1524,7 +1528,7 @@ impl Render for Workspace {
                                 resizable_panel()
                                     .size(px(270.))
                                     .size_range(px(200.)..px(480.))
-                                    .visible(self.panel_visible)
+                                    .visible(self.panel_shown())
                                     .child(self.explorer.clone()),
                             )
                             .child(resizable_panel().child(self.render_main(cx))),

@@ -30,6 +30,7 @@ icon_assets!(
         FolderTree,
         Globe,
         HardDrive,
+        House,
         KeyRound,
         Keyboard,
         LayoutTemplate,

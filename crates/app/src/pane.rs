@@ -145,7 +145,6 @@ impl Pane {
         }
     }
 
-    #[cfg(test)]
     pub fn is_running(&self) -> bool {
         self.terminal().is_some()
     }
@@ -506,6 +505,9 @@ impl Pane {
     }
 
     fn run(&mut self, started: Started, window: &mut Window, cx: &mut Context<Self>) {
+        if let Source::Host(host) = self.source {
+            crate::store::connected(host, cx);
+        }
         let (session, events) = started;
         let palette = terminal_palette(cx);
         let view = cx.new(|cx| TerminalView::new(session, events, palette, Some(self.source), cx));

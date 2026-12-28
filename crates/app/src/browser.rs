@@ -378,6 +378,7 @@ impl Browser {
                 Ok(place) => {
                     this.set_state(State::Ready(place), window, cx);
                     if let Some(Source::Host(host)) = this.source {
+                        crate::store::connected(host, cx);
                         crate::system::detect(
                             host,
                             crate::system::Detection::Probe(connection),

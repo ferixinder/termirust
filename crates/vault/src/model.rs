@@ -82,6 +82,20 @@ ids! {
     HistoryId for CommandHistory = 10,
     TemplateId for WorkspaceTemplate = 11,
     SystemId for HostSystem = 12,
+    UseId for HostUse = 13,
+}
+
+pub(crate) fn local_only(kind: u8) -> bool {
+    matches!(kind, HostSystem::KIND | HostUse::KIND)
+}
+
+/// Latest successful connection on this device, in Unix microseconds.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct HostUse {
+    pub id: UseId,
+    pub host: HostId,
+    pub connected: i64,
+    pub written: i64,
 }
 
 #[derive(Serialize, Deserialize)]

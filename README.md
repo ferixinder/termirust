@@ -76,6 +76,9 @@ do not need it to use termirust.
 
 ### Hosts and credentials
 
+- Browse all hosts by group on **Home**. Search by name, address, group or tag. Double-click a
+  card or press Enter to connect. Return Home from the rail or command palette without closing
+  tabs. The last host you connected to comes first, including in search results.
 - The host list shows the operating system detected after SSH login.
 - Hosts in nested groups. A host inherits the login, port, proxy and other settings of its
   groups and can override each of them.
