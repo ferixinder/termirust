@@ -25,6 +25,13 @@ pub struct Script {
 }
 
 impl Script {
+    /// A command that is final, whatever braces it has.
+    pub fn literal(command: String) -> Self {
+        Self {
+            tail: command,
+            ..Self::default()
+        }
+    }
     pub fn parse(mut source: &str) -> Self {
         let mut script = Self::default();
         let mut template_depth = 0usize;
@@ -182,27 +189,36 @@ impl Prompt {
 impl Render for Prompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(
-                self.confirm
-                    .as_ref()
-                    .map(|c| c.0.clone())
-                    .unwrap_or_else(|| t(Msg::SnippetPreview, cx)),
+                div().text_lg().child(
+                    self.confirm
+                        .as_ref()
+                        .map(|c| c.0.clone())
+                        .unwrap_or_else(|| t(Msg::SnippetPreview, cx)),
+                ),
             )
             .child(
                 v_flex()
                     .id("variables")
+                    .gap_2()
                     .max_h(px(300.))
                     .overflow_y_scroll()
                     .children(self.fields.iter().zip(&self.script.fields).map(
                         |(field, (name, _))| {
                             v_flex()
-                                .child(name.clone())
+                                .gap_1()
+                                .child(div().text_sm().child(name.clone()))
                                 .child(Input::new(field).aria_label(name.clone()))
                         },
                     )),
             )
-            .child(t(Msg::RawValues, cx))
+            .children((!self.fields.is_empty()).then(|| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t(Msg::RawValues, cx))
+            }))
             .child(
                 div()
                     .font_family(terminal_family(cx))
@@ -222,6 +238,7 @@ impl Render for Prompt {
             .child(
                 h_flex()
                     .gap_2()
+                    .justify_end()
                     .child(
                         Button::new("cancel-script")
                             .label(t(Msg::Cancel, cx))

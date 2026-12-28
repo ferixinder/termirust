@@ -77,7 +77,9 @@ impl Row {
 }
 pub(crate) struct Results {
     workspace: WeakEntity<Workspace>,
-    snippet: SnippetId,
+    label: SharedString,
+    /// The command with its values filled in, so a retry runs exactly the same.
+    command: String,
     seconds: u64,
     rows: Vec<Row>,
     filter: Msg,
@@ -87,7 +89,7 @@ pub(crate) struct Results {
 impl Results {
     pub(super) fn start(
         workspace: WeakEntity<Workspace>,
-        snippet: SnippetId,
+        label: SharedString,
         hosts: Vec<HostId>,
         seconds: u64,
         command: String,
@@ -243,7 +245,8 @@ impl Results {
         }));
         Self {
             workspace,
-            snippet,
+            label,
+            command,
             seconds,
             rows,
             filter: Msg::BatchAll,
@@ -253,8 +256,12 @@ impl Results {
     }
     pub(crate) fn clear(&mut self) {
         self.workers.clear();
+        self.command.clear();
         self.expanded = None;
         self.rows.clear();
+    }
+    pub(crate) fn title(&self) -> SharedString {
+        self.label.clone()
     }
     fn cancel(&mut self) {
         self.workers.clear();
@@ -370,13 +377,19 @@ impl Render for Results {
                             let row = &this.rows[id];
                             if row.cut && pos == at + count {
                                 return div()
-                                    .h_8()
+                                    .h(px(26.))
+                                    .w_full()
+                                    .px_3()
+                                    .bg(cx.theme().muted)
                                     .text_color(cx.theme().danger)
                                     .child(t(Msg::BatchCut, cx))
                                     .into_any_element();
                             }
                             return div()
-                                .h_8()
+                                .h(px(26.))
+                                .w_full()
+                                .px_3()
+                                .text_sm()
                                 .id(("line", pos))
                                 .overflow_x_scroll()
                                 .whitespace_nowrap()
@@ -408,28 +421,50 @@ impl Render for Results {
                     } else {
                         row.elapsed
                     };
+                    let open = this.expanded == Some(i);
+                    let muted = cx.theme().muted_foreground;
                     h_flex()
-                        .h_8()
+                        .h(px(26.))
+                        .w_full()
                         .gap_2()
+                        .text_sm()
                         .child(
-                            div().flex_1().min_w(px(100.)).overflow_hidden().child(
-                                Button::new(("expand", i))
-                                    .small()
-                                    .label(row.name.clone())
-                                    .selected(this.expanded == Some(i))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.expanded = (this.expanded != Some(i)).then_some(i);
-                                        cx.notify();
-                                    })),
-                            ),
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(100.))
+                                .overflow_hidden()
+                                .gap_2()
+                                .child(system_icon(row.id, cx).small().text_color(muted))
+                                .child(
+                                    Button::new(("expand", i))
+                                        .small()
+                                        .ghost()
+                                        .icon(if open {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .label(row.name.clone())
+                                        .disabled(row.lines.is_empty())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.expanded = (this.expanded != Some(i)).then_some(i);
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .child(div().w(px(155.)).text_color(color).child(t(state, cx)))
                         .child(div().w(px(80.)).children(row.status.map(|s| s.to_string())))
-                        .child(div().w(px(100.)).child(format!("{elapsed:.2?}")))
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .child(format!("{:.1} s", elapsed.as_secs_f32())),
+                        )
                         .child(
                             div().w(px(145.)).child(
                                 Button::new(("copy-result", i))
                                     .small()
+                                    .ghost()
+                                    .icon(IconName::Copy)
                                     .label(t(Msg::BatchCopy, cx))
                                     .disabled(row.output.is_empty())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -468,17 +503,33 @@ impl Render for Results {
                 }))
         })
         .collect::<Vec<_>>();
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .size_full()
             .p_4()
-            .gap_2()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_lg().child(self.label.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .font_family(crate::variables::terminal_family(cx))
+                            .truncate()
+                            .child(self.command.replace('\n', " ⏎ ")),
+                    ),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
                     .children(chips)
+                    .child(div().flex_1())
                     .children(active.then(|| {
                         Button::new("cancel-batch")
+                            .small()
                             .label(t(Msg::BatchCancel, cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel();
@@ -487,11 +538,13 @@ impl Render for Results {
                     }))
                     .children(failed.then(|| {
                         Button::new("retry-batch")
+                            .small()
                             .label(t(Msg::BatchRetry, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                review(
+                                confirm(
                                     this.workspace.clone(),
-                                    this.snippet,
+                                    this.label.clone(),
+                                    Script::literal(this.command.clone()),
                                     this.rows
                                         .iter()
                                         .filter(|r| r.failed())
@@ -506,15 +559,25 @@ impl Render for Results {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .text_sm()
+                    .text_color(muted)
                     .child(div().flex_1().min_w(px(100.)).child(t(Msg::Name, cx)))
                     .child(div().w(px(155.)).child(t(Msg::BatchState, cx)))
                     .child(div().w(px(80.)).child(t(Msg::BatchExit, cx)))
                     .child(div().w(px(100.)).child(t(Msg::BatchDuration, cx)))
                     .child(div().w(px(145.))),
             )
-            .child(uniform_list("results", len, rows).flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(uniform_list("results", len, rows).size_full()),
+            )
     }
 }
 
@@ -532,7 +595,7 @@ impl Workspace {
     ) -> WeakEntity<Results> {
         let owner = cx.weak_entity();
         let view =
-            cx.new(|cx| Results::start(owner, SnippetId::new(), hosts, 60, command.to_owned(), cx));
+            cx.new(|cx| Results::start(owner, "Test".into(), hosts, 60, command.to_owned(), cx));
         let weak = view.downgrade();
         self.push_tab(Content::Batch(view), window, cx);
         weak

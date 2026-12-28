@@ -548,24 +548,6 @@ impl Explorer {
         };
         let chosen = item.map_or_else(|| self.chosen(), |item| vec![item]);
         let mut menu = menu;
-        if matches!(chosen.as_slice(), [Item::Snippet(_)])
-            || (!chosen.is_empty()
-                && chosen
-                    .iter()
-                    .all(|i| matches!(i, Item::Host(_) | Item::Group(_))))
-        {
-            let label = if matches!(chosen[0], Item::Snippet(_)) {
-                Msg::RunHosts
-            } else {
-                Msg::PickSnippet
-            };
-            let selection = chosen.clone();
-            let explorer = this.clone();
-            menu = menu.item(PopupMenuItem::new(t(label, cx)).on_click(move |_, _, cx| {
-                let _ =
-                    explorer.update(cx, |_, cx| cx.emit(ExplorerEvent::Batch(selection.clone())));
-            }));
-        }
         if let [item] = chosen[..] {
             menu = match item {
                 Item::Host(id) => {
@@ -640,6 +622,28 @@ impl Explorer {
                     .icon(IconName::Pencil)
                     .on_click(move |_, _, cx| {
                         let _ = this.update(cx, |this, cx| this.open(item, cx));
+                    }),
+            );
+        }
+        if matches!(chosen.as_slice(), [Item::Snippet(_)])
+            || (!chosen.is_empty()
+                && chosen
+                    .iter()
+                    .all(|i| matches!(i, Item::Host(_) | Item::Group(_))))
+        {
+            let label = if matches!(chosen[0], Item::Snippet(_)) {
+                Msg::RunHosts
+            } else {
+                Msg::PickSnippet
+            };
+            let selection = chosen.clone();
+            let explorer = this.clone();
+            menu = menu.item(
+                PopupMenuItem::new(t(label, cx))
+                    .icon(IconName::Server)
+                    .on_click(move |_, _, cx| {
+                        let _ = explorer
+                            .update(cx, |_, cx| cx.emit(ExplorerEvent::Batch(selection.clone())));
                     }),
             );
         }

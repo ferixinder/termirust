@@ -1355,7 +1355,7 @@ impl Workspace {
                 let pane = terminals.focused.read(cx);
                 (pane.title(cx), pane.icon())
             }
-            Content::Batch(_) => (t(Msg::RunHosts, cx), IconName::SquareTerminal),
+            Content::Batch(view) => (view.read(cx).title(), IconName::Server),
             Content::Files(files) => (files.read(cx).title(cx), IconName::FolderTree),
         };
         let active = self.active == Some(id);

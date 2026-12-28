@@ -365,9 +365,9 @@ fn several_entries_are_deleted_together(cx: &mut TestAppContext) {
     // It was not the open one.
     assert!(window.shows("save", cx));
 
-    // The menu does the same: connect, files, edit, delete.
+    // The menu does the same: connect, files, edit, run a snippet, delete.
     window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
-    for key in ["down", "down", "down", "down", "enter"] {
+    for key in ["down", "down", "down", "down", "down", "enter"] {
         window.press(key, cx);
     }
     window.click("ok", cx);
@@ -412,8 +412,8 @@ fn a_host_that_leaves_the_group_in_time_is_not_deleted(cx: &mut TestAppContext) 
         w.put(&first)
     });
     window.act(cx, |window, cx| window.right_click(("row", 0usize), cx));
-    // Edit, delete, delete with its content.
-    for key in ["down", "down", "down", "enter"] {
+    // Edit, run a snippet, delete, delete with its content.
+    for key in ["down", "down", "down", "down", "enter"] {
         window.press(key, cx);
     }
     // Another computer moves it while the question is open.

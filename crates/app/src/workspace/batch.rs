@@ -20,6 +20,12 @@ struct Picker {
     search: Entity<InputState>,
     timeout: Entity<Choices<u64>>,
 }
+fn system_icon(id: HostId, cx: &App) -> Icon {
+    data(cx).systems.get(&id).map_or_else(
+        || Icon::new(IconName::Server),
+        |os| Icon::default().path(crate::assets::system_icon(*os).1),
+    )
+}
 fn members(item: Item, cx: &App) -> Vec<HostId> {
     let d = data(cx);
     match item {
@@ -62,7 +68,7 @@ impl Workspace {
                 hosts: items.iter().flat_map(|i| members(*i, cx)).collect(),
                 search,
                 timeout: options(
-                    [5, 15, 30, 60, 120, 300, 600, 3600, 86400].map(|s| (s, s.to_string())),
+                    [5, 15, 30, 60, 120, 300, 600, 3600].map(|s| (s, s.to_string())),
                     &60,
                     window,
                     cx,
@@ -87,7 +93,19 @@ fn review(
     let Some(s) = data(cx).snippet(snippet) else {
         return;
     };
-    let script = Script::parse(&s.script);
+    let (label, script) = (s.label.clone().into(), Script::parse(&s.script));
+    confirm(workspace, label, script, hosts, seconds, window, cx);
+}
+/// Shows the final command and runs it only after the user agrees.
+fn confirm(
+    workspace: WeakEntity<Workspace>,
+    label: SharedString,
+    script: Script,
+    hosts: Vec<HostId>,
+    seconds: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let run = if hosts.len() == 1 {
         t(Msg::BatchRunOne, cx)
     } else {
@@ -96,7 +114,7 @@ fn review(
             .into()
     };
     script.prompt(
-        Some((s.label.clone().into(), run)),
+        Some((label.clone(), run)),
         window,
         cx,
         move |command, window, cx| {
@@ -106,7 +124,7 @@ fn review(
                 }
                 let owner = cx.weak_entity();
                 let results =
-                    cx.new(|cx| Results::start(owner, snippet, hosts, seconds, command, cx));
+                    cx.new(|cx| Results::start(owner, label, hosts, seconds, command, cx));
                 this.push_tab(Content::Batch(results), window, cx);
             });
         },
@@ -127,7 +145,7 @@ impl Render for Picker {
             entries.extend(
                 d.groups
                     .iter()
-                    .map(|g| (Item::Group(g.id), format!("[{}]", d.group_path(Some(g.id))))),
+                    .map(|g| (Item::Group(g.id), d.group_path(Some(g.id)))),
             );
             entries.extend(
                 d.hosts
@@ -136,7 +154,12 @@ impl Render for Picker {
                     .map(|h| {
                         (
                             Item::Host(h.id),
-                            format!("{}  {}  {}", h.name(), h.address, d.group_path(h.group)),
+                            [h.name(), h.address.as_str(), &d.group_path(h.group)]
+                                .iter()
+                                .filter(|part| !part.is_empty())
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join(" · "),
                         )
                     }),
             );
@@ -164,16 +187,14 @@ impl Render for Picker {
                             .into_any_element();
                     }
                     let icon = match item {
-                        Item::Host(id) => data(cx).systems.get(&id).map_or_else(
-                            || Icon::new(IconName::Server),
-                            |os| Icon::default().path(crate::assets::system_icon(*os).1),
-                        ),
+                        Item::Host(id) => system_icon(id, cx),
                         _ => Icon::new(IconName::Folder),
                     };
                     h_flex()
                         .h_8()
+                        .w_full()
                         .gap_2()
-                        .child(icon.small())
+                        .child(icon.small().text_color(cx.theme().muted_foreground))
                         .child(
                             Checkbox::new(("pick", i))
                                 .label(label.clone())
@@ -193,14 +214,31 @@ impl Render for Picker {
                 })
                 .collect::<Vec<_>>()
         });
+        let title = self
+            .snippet
+            .and_then(|id| data(cx).snippet(id))
+            .map_or_else(|| t(Msg::PickSnippet, cx), |s| s.label.clone().into());
+        let muted = cx.theme().muted_foreground;
         v_flex()
-            .gap_2()
-            .child(t(Msg::Search, cx))
+            .gap_3()
+            .child(div().text_lg().child(title))
             .child(Input::new(&self.search))
-            .child(uniform_list("targets", n, rows).h(px(240.)))
-            .child(t(Msg::OnlySsh, cx))
-            .child(t(Msg::BatchTime, cx))
-            .child(Select::new(&self.timeout).accessibility_label(t(Msg::BatchTime, cx)))
+            .child(
+                div()
+                    .h(px(256.))
+                    .flex_none()
+                    .child(uniform_list("targets", n, rows).size_full()),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(t(Msg::BatchTime, cx))
+                    .child(div().w(px(120.)).child(
+                        Select::new(&self.timeout).accessibility_label(t(Msg::BatchTime, cx)),
+                    )),
+            )
+            .child(div().text_sm().text_color(muted).child(t(Msg::OnlySsh, cx)))
             .child(
                 Button::new("review")
                     .primary()
