@@ -14,6 +14,9 @@ use std::{
 };
 use termirust_vault::{Protocol, group_chain};
 
+/// A host and where it was when the user chose it, if it could be reached at all.
+type Chosen = (HostId, Option<Way>);
+
 struct Picker {
     workspace: WeakEntity<Workspace>,
     snippet: Option<SnippetId>,
@@ -86,7 +89,7 @@ impl Workspace {
 fn review(
     workspace: WeakEntity<Workspace>,
     snippet: SnippetId,
-    hosts: Vec<HostId>,
+    hosts: Vec<Chosen>,
     seconds: u64,
     window: &mut Window,
     cx: &mut App,
@@ -102,7 +105,7 @@ fn confirm(
     workspace: WeakEntity<Workspace>,
     label: SharedString,
     script: Script,
-    hosts: Vec<HostId>,
+    hosts: Vec<Chosen>,
     seconds: u64,
     window: &mut Window,
     cx: &mut App,
@@ -258,7 +261,7 @@ impl Render for Picker {
                             .hosts
                             .iter()
                             .filter(|h| this.hosts.contains(&h.id) && h.protocol == Protocol::Ssh)
-                            .map(|h| h.id)
+                            .map(|h| (h.id, Way::new(data(cx), h.id)))
                             .collect::<Vec<_>>();
                         if hosts.is_empty() {
                             return;

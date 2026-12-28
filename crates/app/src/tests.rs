@@ -2481,6 +2481,25 @@ fn snippet_batch_window(cx: &mut TestAppContext) {
     window.click("retry-batch", cx);
     assert!(window.shows("run-script", cx));
     window.click("cancel-script", cx);
+    // Neither does one that is already waiting for the confirmation.
+    let kept = cx.read(|cx| data(cx).host(b).expect("host").clone());
+    let mut moved = kept.clone();
+    moved.settings.port = Some(first.port);
+    window.click("retry-batch", cx);
+    change(cx, move |w| w.put(&moved));
+    let ran = first.typed();
+    window.click("run-script", cx);
+    window.wait("refused", cx, |cx| {
+        cx.read(|cx| {
+            let rows = workspace.read(cx).batch_states(cx);
+            rows.iter().any(|r| matches!(r.0, Msg::BatchStale))
+        })
+    });
+    assert_eq!(first.typed(), ran);
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.close_test_batch(window, cx))
+    });
+    change(cx, move |w| w.put(&kept));
     window.click(("expand", 0usize), cx);
     cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
     window.act(cx, |window, _| {

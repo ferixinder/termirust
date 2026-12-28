@@ -66,9 +66,11 @@ impl Row {
     }
     /// Sync can change an address at any time, and a command must not follow it unseen.
     fn is_current(&self, data: &Data) -> bool {
-        self.way
-            .as_ref()
-            .is_none_or(|way| way.leads_to(Way::new(data, self.id).as_ref()))
+        let now = Way::new(data, self.id);
+        match &self.way {
+            Some(way) => way.leads_to(now.as_ref()),
+            None => now.is_none(),
+        }
     }
     fn active(&self) -> bool {
         matches!(
@@ -98,20 +100,20 @@ impl Results {
     pub(super) fn start(
         workspace: WeakEntity<Workspace>,
         label: SharedString,
-        hosts: Vec<HostId>,
+        hosts: Vec<Chosen>,
         seconds: u64,
         command: String,
         cx: &mut Context<Self>,
     ) -> Self {
         let rows: Vec<_> = hosts
-            .iter()
-            .filter_map(|&id| {
+            .into_iter()
+            .filter_map(|(id, way)| {
                 let h = data(cx).host(id)?;
                 Some(Row {
                     partial: Default::default(),
                     lines: vec![],
                     id,
-                    way: Way::new(data(cx), id),
+                    way,
                     name: h.name().to_owned(),
                     state: Msg::BatchWaiting,
                     status: None,
@@ -568,7 +570,7 @@ impl Render for Results {
                                     this.rows
                                         .iter()
                                         .filter(|r| r.failed())
-                                        .map(|r| r.id)
+                                        .map(|r| (r.id, r.way.clone()))
                                         .collect(),
                                     this.seconds,
                                     window,
@@ -614,8 +616,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> WeakEntity<Results> {
         let owner = cx.weak_entity();
-        let view =
-            cx.new(|cx| Results::start(owner, "Test".into(), hosts, 60, command.to_owned(), cx));
+        let view = cx.new(|cx| {
+            Results::start(
+                owner,
+                "Test".into(),
+                hosts
+                    .into_iter()
+                    .map(|id| (id, Way::new(data(cx), id)))
+                    .collect(),
+                60,
+                command.to_owned(),
+                cx,
+            )
+        });
         let weak = view.downgrade();
         self.push_tab(Content::Batch(view), window, cx);
         weak
