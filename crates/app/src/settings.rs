@@ -134,6 +134,25 @@ mod tests {
     use super::{Settings, ThemeChoice};
 
     #[test]
+    fn theme_settings_round_trip() {
+        for theme in ThemeChoice::ALL {
+            let settings = Settings {
+                theme,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize");
+            assert_eq!(
+                serde_json::from_str::<Settings>(&json).expect("settings"),
+                settings
+            );
+        }
+        let settings: Settings =
+            serde_json::from_str(r#"{"theme":"future","language":"tr"}"#).expect("settings");
+        assert_eq!(settings.theme, ThemeChoice::System);
+        assert_eq!(settings.language.as_deref(), Some("tr"));
+    }
+
+    #[test]
     fn an_unreadable_value_keeps_the_other_settings() {
         let text = r#"{"theme": 5, "language": "tr", "disable_completion": true,
             "shortcuts": {"copy": "ctrl-shift-x", "paste": 123}}"#;

@@ -1,5 +1,15 @@
 # Third-party notices
 
+The following color palettes are distributed under the MIT license below.
+
+- [Dracula](https://github.com/dracula/alacritty) - Copyright (c) 2018 Dracula Theme
+- [Nord](https://github.com/nordtheme/nord) - Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+- [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) - Copyright (c) 2018-present Enkia
+- [One Dark](https://github.com/joshdick/onedark.vim) - Copyright (c) 2015 Joshua Dick
+- [Gruvbox](https://github.com/morhetz/gruvbox) - Copyright (c) morhetz <morhetz@gmail.com>
+- [Catppuccin](https://github.com/catppuccin/alacritty) - Copyright (c) 2021 Catppuccin
+- [Solarized](https://github.com/altercation/solarized) - Copyright (c) 2011 Ethan Schoonover
+
 The Termius import (`crates/import/src/termius`) follows the findings of
 [termius-export](https://github.com/y01and3/termius-export) about how Termius stores its
 data. It is an independent implementation in Rust.

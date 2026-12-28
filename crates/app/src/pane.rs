@@ -128,6 +128,14 @@ impl Pane {
         self.source
     }
 
+    #[cfg(test)]
+    pub fn palette(&self, cx: &App) -> termirust_terminal::Palette {
+        self.terminal()
+            .expect("terminal")
+            .read(cx)
+            .palette()
+            .clone()
+    }
     fn terminal(&self) -> Option<&Entity<TerminalView>> {
         match &self.state {
             State::Running {

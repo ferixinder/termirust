@@ -7,6 +7,7 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Nine new themes for the app and terminal.
 - The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It
   installs only versions that are signed with the key of termirust. This version still has to be

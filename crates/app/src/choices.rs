@@ -1,6 +1,7 @@
-//! Buttons for preferences that both the settings and the first start show.
+//! Preferences shared by settings and first start.
 
 use gpui::component::button::Button;
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{Selectable as _, h_flex};
 use gpui::*;
 use termirust_i18n::{Locale, Msg};
@@ -19,17 +20,25 @@ fn choices(buttons: impl IntoIterator<Item = Button>) -> Div {
 }
 
 pub fn themes(cx: &App) -> Div {
-    let current = theme::choice(cx);
-    choices(
-        [
-            (ThemeChoice::System, Msg::ThemeSystem),
-            (ThemeChoice::Light, Msg::ThemeLight),
-            (ThemeChoice::Dark, Msg::ThemeDark),
-        ]
-        .map(|(value, label)| {
-            choice(("theme", value as usize), t(label, cx), current == value)
-                .on_click(move |_, _, cx| theme::set_choice(value, cx))
-        }),
+    let label = |value: ThemeChoice, cx: &App| match value {
+        ThemeChoice::System => t(Msg::ThemeSystem, cx),
+        ThemeChoice::Light => t(Msg::ThemeLight, cx),
+        ThemeChoice::Dark => t(Msg::ThemeDark, cx),
+        _ => value.name().into(),
+    };
+    h_flex().child(
+        Button::new("theme")
+            .outline()
+            .label(label(theme::choice(cx), cx))
+            .dropdown_menu(move |menu, _, cx| {
+                ThemeChoice::ALL.into_iter().fold(menu, |menu, value| {
+                    menu.item(
+                        PopupMenuItem::new(label(value, cx))
+                            .checked(theme::choice(cx) == value)
+                            .on_click(move |_, _, cx| theme::set_choice(value, cx)),
+                    )
+                })
+            }),
     )
 }
 

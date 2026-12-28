@@ -102,6 +102,11 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
+    #[cfg(test)]
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
     pub fn new(
         session: Session,
         events: async_channel::Receiver<SessionEvent>,
