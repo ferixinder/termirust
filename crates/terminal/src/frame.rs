@@ -11,6 +11,7 @@ use crate::palette::{Palette, Rgb, dim};
 /// Everything needed to draw the visible part of a terminal.
 #[derive(Clone, Debug)]
 pub struct Frame {
+    pub first_line: i64,
     pub columns: usize,
     pub lines: usize,
     pub background: Rgb,
@@ -66,6 +67,7 @@ pub(crate) fn build<T: EventListener>(term: &Term<T>, palette: &Palette) -> Fram
     let colors = term.colors();
     let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
     let mut frame = Frame {
+        first_line: -(offset as i64),
         columns: term.columns(),
         lines: term.screen_lines(),
         background: palette.resolve(Color::Named(NamedColor::Background), colors),

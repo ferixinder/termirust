@@ -713,6 +713,107 @@ fn known_host(
 }
 
 #[gpui_kit::test]
+fn terminal_link(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::configured(0, Echo::Links);
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    let view = cx.read(|cx| window.workspace.read(cx).focused_view(cx));
+    window.input("x", cx);
+    window.wait("link", cx, |cx| {
+        window.act(cx, |w, cx| {
+            view.update(cx, |v, cx| {
+                for x in [1, 11, 23, 38, 39, 40] {
+                    v.click_cell(x, w, cx);
+                }
+            })
+        });
+        cx.read(|cx| !view.read(cx).opened.is_empty())
+    });
+    cx.read(|cx| assert_eq!(view.read(cx).opened, ["https://ok.test/"]));
+    window.act(cx, |w, cx| view.update(cx, |v, cx| v.click_cell(40, w, cx)));
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).opened,
+            ["https://ok.test/", "https://real.test/"]
+        )
+    });
+}
+#[gpui_kit::test]
+fn terminal_search(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    window.input("abc abc", cx);
+    window.press(
+        if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-shift-f"
+        },
+        cx,
+    );
+    window.wait_for("terminal-search", cx);
+    window.input("abc", cx);
+    let count = |cx: &App| {
+        window
+            .workspace
+            .read(cx)
+            .focused_view(cx)
+            .read(cx)
+            .search_count()
+    };
+    window.wait("two hits", cx, |cx| cx.read(count) == Some((0, 2)));
+    window.press("enter", cx);
+    assert_eq!(cx.read(count), Some((1, 2)));
+    window.press("shift-enter", cx);
+    assert_eq!(cx.read(count), Some((0, 2)));
+    window.press("escape", cx);
+    assert!(!window.shows("terminal-search", cx));
+}
+#[gpui_kit::test]
+fn terminal_font_zoom(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    window.connect(known_host(&server, cx, |_| {}), cx);
+    window.wait_for_shells(1, cx);
+    for (key, expected) in [
+        ("+", Some(15)),
+        ("-", Some(14)),
+        ("=", Some(15)),
+        ("add", Some(16)),
+        ("0", None),
+    ] {
+        window.press(
+            &format!(
+                "{}-{key}",
+                if cfg!(target_os = "macos") {
+                    "cmd"
+                } else {
+                    "ctrl"
+                }
+            ),
+            cx,
+        );
+        cx.read(|cx| assert_eq!(settings::settings(cx).terminal_size, expected));
+    }
+    window.act(cx, |_, cx| {
+        shortcuts::set(
+            shortcuts::ShortcutAction::FontSmaller,
+            &gpui_kit::Keystroke::parse("ctrl-shift-m").expect("key"),
+            false,
+            cx,
+        )
+        .expect("reassign")
+    });
+    window.press("ctrl--", cx);
+    window.wait("Ctrl+Minus", cx, |_| server.typed().contains('\x1f'));
+}
+#[gpui_kit::test]
 fn theme_changes_an_open_terminal(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme as _;
     use theme::ThemeChoice::*;

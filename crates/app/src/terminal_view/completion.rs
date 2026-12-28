@@ -8,7 +8,7 @@ use termirust_i18n::{Locale, Msg};
 use termirust_terminal::Session;
 use zeroize::Zeroizing;
 
-use super::{LINE_HEIGHT, PADDING, TerminalView, Typed};
+use super::{PADDING, TerminalView, Typed};
 use crate::i18n::{i18n, t};
 use crate::pane::Source;
 use crate::settings::settings;
@@ -222,13 +222,13 @@ impl TerminalView {
         let area = self.layout.size + size(PADDING * 2., PADDING * 2.);
         let start = column.saturating_sub(text.chars().count()) as f32;
         let left = (self.layout.cell_width * start).min((area.width - WIDTH).max(px(0.)));
-        let above = PADDING + LINE_HEIGHT * line as f32;
+        let above = PADDING + self.layout.line_height * line as f32;
         let is_low = above > area.height / 2.;
         let gap = px(4.);
         let room = if is_low {
             above - gap
         } else {
-            area.height - above - LINE_HEIGHT - gap
+            area.height - above - self.layout.line_height - gap
         };
         let first = menu.selected.is_none().then_some(0);
         let theme = cx.theme();
@@ -275,7 +275,9 @@ impl TerminalView {
                 .w(WIDTH)
                 .max_w_full()
                 .when(is_low, |menu| menu.bottom(area.height - above + gap))
-                .when(!is_low, |menu| menu.top(above + LINE_HEIGHT + gap))
+                .when(!is_low, |menu| {
+                    menu.top(above + self.layout.line_height + gap)
+                })
                 .text_sm()
                 .rounded_md()
                 .shadow_md()

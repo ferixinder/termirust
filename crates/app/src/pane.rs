@@ -136,7 +136,7 @@ impl Pane {
             .palette()
             .clone()
     }
-    fn terminal(&self) -> Option<&Entity<TerminalView>> {
+    pub(crate) fn terminal(&self) -> Option<&Entity<TerminalView>> {
         match &self.state {
             State::Running {
                 view, ended: None, ..

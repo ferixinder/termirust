@@ -13,4 +13,6 @@ mod session;
 pub use frame::{Cursor, CursorStyle, Frame, Run, RunStyle};
 pub use keys::Modifiers;
 pub use palette::{Palette, Rgb};
-pub use session::{Backend, Scroll, SelectionKind, Session, SessionEvent, TermSize};
+pub use session::{
+    Backend, Hit, Link, SEARCH_LIMIT, Scroll, SelectionKind, Session, SessionEvent, TermSize,
+};

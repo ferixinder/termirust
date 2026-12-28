@@ -24,6 +24,7 @@ pub enum SettingsEvent {
 }
 
 pub struct SettingsPage {
+    fonts: Entity<crate::form::Choices<Option<String>>>,
     backups: Entity<Backups>,
     sync: Entity<SyncPage>,
     current: Entity<InputState>,
@@ -42,7 +43,9 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fonts = choices::fonts(window, cx);
         Self {
+            fonts,
             backups: cx.new(|_| Backups::default()),
             sync: cx.new(|cx| SyncPage::new(window, cx)),
             current: password("", window, cx),
@@ -258,6 +261,9 @@ impl Render for SettingsPage {
                 .border_t_0()
                 .pt_0()
                 .child(choices::themes(cx))
+                .into_any_element(),
+            section(Msg::Terminal, None, cx)
+                .child(choices::terminal(&self.fonts, cx))
                 .into_any_element(),
             section(Msg::SettingsLanguage, None, cx)
                 .child(choices::languages(cx))

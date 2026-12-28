@@ -18,6 +18,7 @@ use crate::updates::updates;
 pub struct Done;
 
 pub struct Setup {
+    fonts: Entity<crate::form::Choices<Option<String>>>,
     focus: FocusHandle,
     sign_in: Option<Entity<SignInForm>>,
     _sync: Subscription,
@@ -30,6 +31,7 @@ impl Setup {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
+            fonts: choices::fonts(window, cx),
             focus,
             sign_in: None,
             _sync: cx.observe(&sync(cx), |_, _, cx| cx.notify()),
@@ -123,6 +125,7 @@ impl Render for Setup {
         let preferences = [
             (Msg::SettingsLanguage, None, choices::languages(cx)),
             (Msg::SettingsAppearance, None, choices::themes(cx)),
+            (Msg::Terminal, None, choices::terminal(&self.fonts, cx)),
             (
                 Msg::RightClick,
                 Some(Msg::RightClickHint),
