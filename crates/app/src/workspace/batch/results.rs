@@ -52,7 +52,9 @@ impl Row {
         self.output[self.lines[index]..end].trim_end_matches('\n')
     }
     fn category(&self) -> Msg {
-        if self.active() {
+        if self.state == Msg::BatchWaiting {
+            Msg::BatchWaiting
+        } else if self.active() {
             Msg::BatchRunning
         } else if self.failed() {
             Msg::BatchFailed
@@ -215,6 +217,9 @@ impl Results {
                                     };
                                 }
                             }
+                            if !this.rows.iter().any(Row::active) {
+                                this.expanded = this.rows.iter().position(Row::failed);
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -226,9 +231,7 @@ impl Results {
         }
         workers.push(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 if !this
                     .update(cx, |this, cx| {
                         let active = this.rows.iter().any(Row::active);
@@ -366,6 +369,8 @@ impl Render for Results {
         let count = expanded.map_or(0, |(_, i)| {
             self.rows[i].lines.len() + usize::from(self.rows[i].cut)
         });
+        let font = px(f32::from(settings(cx).terminal_size.unwrap_or(14)));
+        let height = px(30.).max(font + px(6.));
         let len = visible.len() + count;
         let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             range
@@ -377,7 +382,7 @@ impl Render for Results {
                             let row = &this.rows[id];
                             if row.cut && pos == at + count {
                                 return div()
-                                    .h(px(26.))
+                                    .h(height)
                                     .w_full()
                                     .px_3()
                                     .bg(cx.theme().muted)
@@ -386,10 +391,10 @@ impl Render for Results {
                                     .into_any_element();
                             }
                             return div()
-                                .h(px(26.))
+                                .h(height)
                                 .w_full()
                                 .px_3()
-                                .text_sm()
+                                .text_size(font)
                                 .id(("line", pos))
                                 .overflow_x_scroll()
                                 .whitespace_nowrap()
@@ -421,58 +426,88 @@ impl Render for Results {
                     } else {
                         row.elapsed
                     };
+                    let duration = if elapsed.as_secs() < 60 {
+                        format!("{:.1} {}", elapsed.as_secs_f32(), t(Msg::BatchSeconds, cx))
+                    } else {
+                        format!("{}:{:02}", elapsed.as_secs() / 60, elapsed.as_secs() % 60)
+                    };
+                    let icon = if row.failed() {
+                        IconName::TriangleAlert
+                    } else if row.status == Some(0) {
+                        IconName::CircleCheck
+                    } else if row.active() {
+                        IconName::SquareTerminal
+                    } else {
+                        IconName::X
+                    };
                     let open = this.expanded == Some(i);
                     let muted = cx.theme().muted_foreground;
                     h_flex()
-                        .h(px(26.))
+                        .id(("expand", i))
+                        .test_support()
+                        .h(height)
                         .w_full()
                         .gap_2()
                         .text_sm()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .when(!row.lines.is_empty(), |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(cx.theme().muted))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.expanded = (this.expanded != Some(i)).then_some(i);
+                                    cx.notify();
+                                }))
+                        })
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w(px(100.))
-                                .overflow_hidden()
                                 .gap_2()
-                                .child(system_icon(row.id, cx).small().text_color(muted))
+                                .overflow_hidden()
                                 .child(
-                                    Button::new(("expand", i))
+                                    Icon::new(if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .small()
+                                    .text_color(muted),
+                                )
+                                .child(div().truncate().child(row.name.clone())),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .w(px(155.))
+                                .text_color(color)
+                                .child(Icon::new(icon).small())
+                                .child(t(state, cx)),
+                        )
+                        .child(div().w(px(80.)).children(row.status.map(|s| s.to_string())))
+                        .child(div().w(px(100.)).text_right().child(duration))
+                        .child(
+                            h_flex()
+                                .w(px(175.))
+                                .justify_end()
+                                .children(row.cut.then(|| {
+                                    div()
+                                        .text_color(cx.theme().danger)
+                                        .child(t(Msg::BatchCut, cx))
+                                }))
+                                .children((!row.output.is_empty()).then(|| {
+                                    Button::new(("copy-result", i))
                                         .small()
                                         .ghost()
-                                        .icon(if open {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .label(row.name.clone())
-                                        .disabled(row.lines.is_empty())
+                                        .icon(IconName::Copy)
+                                        .tooltip(t(Msg::BatchCopy, cx))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.expanded = (this.expanded != Some(i)).then_some(i);
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(div().w(px(155.)).text_color(color).child(t(state, cx)))
-                        .child(div().w(px(80.)).children(row.status.map(|s| s.to_string())))
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .child(format!("{:.1} s", elapsed.as_secs_f32())),
-                        )
-                        .child(
-                            div().w(px(145.)).child(
-                                Button::new(("copy-result", i))
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Copy)
-                                    .label(t(Msg::BatchCopy, cx))
-                                    .disabled(row.output.is_empty())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            this.rows[i].output.clone(),
-                                        ))
-                                    })),
-                            ),
+                                            cx.stop_propagation();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                this.rows[i].output.clone(),
+                                            ))
+                                        }))
+                                })),
                         )
                         .into_any_element()
                 })
@@ -484,6 +519,7 @@ impl Render for Results {
             Msg::BatchOk,
             Msg::BatchFailed,
             Msg::BatchCancelled,
+            Msg::BatchWaiting,
         ]
         .into_iter()
         .enumerate()
@@ -518,6 +554,14 @@ impl Render for Results {
                             .text_color(muted)
                             .font_family(crate::variables::terminal_family(cx))
                             .truncate()
+                            .id("batch-command")
+                            .tooltip({
+                                let command = self.command.clone();
+                                move |window, cx| {
+                                    gpui::component::tooltip::Tooltip::new(command.clone())
+                                        .build(window, cx)
+                                }
+                            })
                             .child(self.command.replace('\n', " ⏎ ")),
                     ),
             )
@@ -569,8 +613,13 @@ impl Render for Results {
                     .child(div().flex_1().min_w(px(100.)).child(t(Msg::Name, cx)))
                     .child(div().w(px(155.)).child(t(Msg::BatchState, cx)))
                     .child(div().w(px(80.)).child(t(Msg::BatchExit, cx)))
-                    .child(div().w(px(100.)).child(t(Msg::BatchDuration, cx)))
-                    .child(div().w(px(145.))),
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .text_right()
+                            .child(t(Msg::BatchDuration, cx)),
+                    )
+                    .child(div().w(px(175.))),
             )
             .child(
                 div()

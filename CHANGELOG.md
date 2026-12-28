@@ -5,6 +5,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Select all visible SSH hosts and review failed snippet runs with inline output.
+
 ## [0.4.0] - 2026-12-28
 
 Install this version by hand once. Later versions can install themselves.

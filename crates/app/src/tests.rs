@@ -2355,6 +2355,7 @@ fn snippet_batch_window(cx: &mut TestAppContext) {
     });
     assert!(!window.shows("cancel-batch", cx));
     assert!(window.shows("retry-batch", cx));
+    cx.read(|cx| assert!(workspace.read(cx).expanded_lines(cx) > 0));
     window.click(("expand", 0usize), cx);
     cx.read(|cx| assert_eq!(workspace.read(cx).expanded_lines(cx), 256));
     window.act(cx, |window, _| {
@@ -2430,6 +2431,8 @@ fn snippet_batch_confirmation(cx: &mut TestAppContext) {
             .update(cx, |this, cx| this.batch(&[Item::Host(host)], win, cx))
     });
     window.click(("pick", 0usize), cx);
+    window.click("clear-targets", cx);
+    window.click("select-shown", cx);
     window.click("review", cx);
     assert!(server.typed().is_empty());
     window.click("run-script", cx);

@@ -68,7 +68,14 @@ impl Workspace {
                 hosts: items.iter().flat_map(|i| members(*i, cx)).collect(),
                 search,
                 timeout: options(
-                    [5, 15, 30, 60, 120, 300, 600, 3600].map(|s| (s, s.to_string())),
+                    [10, 30, 60, 300, 1800].map(|s| {
+                        let (value, unit) = if s < 300 {
+                            (s, Msg::BatchSeconds)
+                        } else {
+                            (s / 60, Msg::BatchMinutes)
+                        };
+                        (s, format!("{value} {}", t(unit, cx)))
+                    }),
                     &60,
                     window,
                     cx,
@@ -165,6 +172,17 @@ impl Render for Picker {
             );
         }
         entries.retain(|(_, name)| name.to_lowercase().contains(&query));
+        let shown: Vec<_> = entries
+            .iter()
+            .filter_map(|(item, _)| match item {
+                Item::Host(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let excluded = d
+            .hosts
+            .iter()
+            .any(|h| matches!(h.protocol, Protocol::Telnet | Protocol::Serial(_)));
         let n = entries.len();
         let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
             range
@@ -186,6 +204,21 @@ impl Render for Picker {
                             }))
                             .into_any_element();
                     }
+                    let host = match item {
+                        Item::Host(id) => data(cx).host(id),
+                        _ => None,
+                    };
+                    let title = host.map_or_else(
+                        || format!("{label} ({})", ids.len()),
+                        |h| h.name().to_owned(),
+                    );
+                    let detail = host.map(|h| {
+                        format!(
+                            "{}  {}",
+                            if h.label.is_empty() { "" } else { &h.address },
+                            data(cx).group_path(h.group)
+                        )
+                    });
                     let icon = match item {
                         Item::Host(id) => system_icon(id, cx),
                         _ => Icon::new(IconName::Folder),
@@ -194,10 +227,11 @@ impl Render for Picker {
                         .h_8()
                         .w_full()
                         .gap_2()
+                        .when(host.is_none(), |d| d.font_weight(FontWeight::BOLD))
                         .child(icon.small().text_color(cx.theme().muted_foreground))
                         .child(
                             Checkbox::new(("pick", i))
-                                .label(label.clone())
+                                .label(title)
                                 .checked(selected)
                                 .on_change(cx.listener(move |this, _: &bool, _, cx| {
                                     for id in &ids {
@@ -210,6 +244,13 @@ impl Render for Picker {
                                     cx.notify();
                                 })),
                         )
+                        .children(detail.map(|text| {
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text)
+                        }))
                         .into_any_element()
                 })
                 .collect::<Vec<_>>()
@@ -223,6 +264,30 @@ impl Render for Picker {
             .gap_3()
             .child(div().text_lg().child(title))
             .child(Input::new(&self.search))
+            .when(self.snippet.is_some(), |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("select-shown")
+                                .small()
+                                .label(t(Msg::BatchShown, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.hosts.extend(shown.iter().copied());
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-targets")
+                                .small()
+                                .label(t(Msg::BatchClear, cx))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.hosts.clear();
+                                    cx.notify()
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .h(px(256.))
@@ -238,7 +303,9 @@ impl Render for Picker {
                         Select::new(&self.timeout).accessibility_label(t(Msg::BatchTime, cx)),
                     )),
             )
-            .child(div().text_sm().text_color(muted).child(t(Msg::OnlySsh, cx)))
+            .when(excluded, |d| {
+                d.child(div().text_sm().text_color(muted).child(t(Msg::OnlySsh, cx)))
+            })
             .child(
                 Button::new("review")
                     .primary()
