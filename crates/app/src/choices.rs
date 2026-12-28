@@ -28,6 +28,7 @@ pub fn themes(cx: &App) -> Div {
     };
     h_flex().child(
         Button::new("theme")
+            .dropdown_caret(true)
             .outline()
             .label(label(theme::choice(cx), cx))
             .dropdown_menu(move |menu, _, cx| {
@@ -91,4 +92,62 @@ pub fn update_check(cx: &App) -> Div {
         updates(cx).update(cx, |updates, cx| updates.check_if_wanted(cx));
     };
     on_off("update-check", off, change, cx)
+}
+
+pub fn fonts<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<crate::form::Choices<Option<String>>> {
+    let mut names = cx.text_system().all_font_names();
+    names.sort();
+    names.dedup();
+    let fonts = crate::form::choices(
+        names.into_iter().map(|n| (n.clone(), n)),
+        t(Msg::FontDefault, cx),
+        crate::settings::settings(cx).terminal_font.clone(),
+        window,
+        cx,
+    );
+    cx.observe(&fonts, |_, fonts, cx| {
+        let name = crate::form::chosen(&fonts, cx);
+        if name != crate::settings::settings(cx).terminal_font {
+            crate::settings::update(cx, |s| s.terminal_font = name);
+            cx.refresh_windows();
+        }
+    })
+    .detach();
+    fonts
+}
+pub fn terminal(fonts: &Entity<crate::form::Choices<Option<String>>>, cx: &App) -> Div {
+    crate::form::row([
+        crate::form::select(Msg::TerminalFont, fonts, cx),
+        crate::form::field(
+            Msg::FontSize,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("smaller")
+                        .label("−")
+                        .on_click(|_, _, cx| crate::settings::zoom(-1, cx)),
+                )
+                .child(
+                    crate::settings::settings(cx)
+                        .terminal_size
+                        .unwrap_or(14)
+                        .to_string(),
+                )
+                .child(
+                    Button::new("larger")
+                        .label("+")
+                        .on_click(|_, _, cx| crate::settings::zoom(1, cx)),
+                )
+                .child(
+                    Button::new("reset-size")
+                        .label(t(Msg::FontReset, cx))
+                        .on_click(|_, _, cx| crate::settings::zoom(0, cx)),
+                )
+                .flex_wrap(),
+            cx,
+        ),
+    ])
 }

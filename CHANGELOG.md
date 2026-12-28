@@ -7,6 +7,9 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Open HTTP(S) links with Ctrl+click (Cmd+click on macOS). OSC 8 links show their destination first.
+- Search terminal output and scrollback with Ctrl+Shift+F (Cmd+F on macOS).
+- Choose a terminal font and size in Settings or zoom with Ctrl+wheel (Cmd+wheel on macOS).
 - Nine new themes for the app and terminal.
 - The host list shows operating system icons after SSH login.
 - termirust can update itself: choose **Update** when it tells you about a new version. It

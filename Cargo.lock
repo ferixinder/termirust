@@ -9073,6 +9073,7 @@ dependencies = [
  "portable-pty",
  "rustix",
  "unicode-width",
+ "url",
 ]
 
 [[package]]

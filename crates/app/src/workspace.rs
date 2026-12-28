@@ -110,6 +110,7 @@ struct Detail {
 /// An entry of the command palette.
 #[derive(Clone, Copy)]
 enum Choice {
+    Find,
     Connect(HostId),
     Run(SnippetId),
     OpenTemplate(TemplateId),
@@ -610,6 +611,9 @@ impl Workspace {
         ));
         entries.push((command(Msg::Files, IconName::FolderTree), Choice::Files));
         let pane = self.active_tab().and_then(Tab::terminals);
+        if pane.is_some_and(|p| p.focused.read(cx).terminal().is_some()) {
+            entries.push((command(Msg::FindTerminal, IconName::Search), Choice::Find));
+        }
         if pane.is_some_and(|terminals| terminals.focused.read(cx).can_break()) {
             entries.push((command(Msg::SendBreak, IconName::Cable), Choice::Break));
         }
@@ -687,6 +691,14 @@ impl Workspace {
             Choice::New(new) => self.create(new, window, cx),
             Choice::Terminal => self.new_terminal(window, cx),
             Choice::Files => self.open_files(None, window, cx),
+            Choice::Find => {
+                if let Some(v) = self
+                    .active_terminals()
+                    .and_then(|p| p.focused.read(cx).terminal().cloned())
+                {
+                    v.update(cx, |v, cx| v.find(window, cx));
+                }
+            }
             Choice::Break => {
                 if let Some(terminals) = self.active_terminals() {
                     let pane = terminals.focused.clone();
@@ -1020,6 +1032,17 @@ impl Workspace {
         self.activate(first, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn focused_view(&self, cx: &App) -> Entity<crate::terminal_view::TerminalView> {
+        self.active_tab()
+            .and_then(Tab::terminals)
+            .expect("tab")
+            .focused
+            .read(cx)
+            .terminal()
+            .expect("view")
+            .clone()
+    }
     #[cfg(test)]
     pub fn focused_palette(&self, cx: &App) -> termirust_terminal::Palette {
         self.active_tab()

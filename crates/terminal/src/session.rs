@@ -1,3 +1,7 @@
+pub(crate) mod links;
+pub use links::Link;
+mod search;
+pub use search::{Hit, LIMIT as SEARCH_LIMIT};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -116,6 +120,7 @@ pub enum SelectionKind {
 struct Shared {
     palette: RwLock<Palette>,
     size: Mutex<TermSize>,
+    scrolled: std::sync::atomic::AtomicI64,
     dirty: AtomicBool,
     title: Mutex<Option<String>>,
     title_changed: AtomicBool,
@@ -172,7 +177,8 @@ impl Replies for Shared {
         let mut held = self.held.lock();
         // Starting again does not extend an update, or it could go on forever.
         if held.is_none() {
-            let (frame, selected) = snapshot(&self.palette.read());
+            let (mut frame, selected) = snapshot(&self.palette.read());
+            frame.first_line += self.scrolled.load(Ordering::Relaxed);
             *held = Some(Held {
                 until: Instant::now() + MAX_UPDATE,
                 frame,
@@ -243,6 +249,7 @@ impl Session {
         let shared = Arc::new(Shared {
             palette: RwLock::new(palette),
             size: Mutex::new(size),
+            scrolled: Default::default(),
             dirty: AtomicBool::new(false),
             title: Mutex::new(None),
             title_changed: AtomicBool::new(false),
@@ -354,7 +361,9 @@ impl Session {
         if term.selection.is_some() {
             guard::repair(&mut term);
         }
-        frame::build(&term, &self.shared.palette.read())
+        let mut frame = frame::build(&term, &self.shared.palette.read());
+        frame.first_line += self.shared.scrolled.load(Ordering::Relaxed);
+        frame
     }
 
     /// The title set by the program, if any.
@@ -378,6 +387,9 @@ impl Session {
         }
     }
 
+    pub fn reports_mouse(&self) -> bool {
+        self.term.lock().mode().intersects(TermMode::MOUSE_MODE)
+    }
     /// Whether a full-screen program such as an editor is open.
     pub fn is_alternate(&self) -> bool {
         self.term.lock().mode().contains(TermMode::ALT_SCREEN)
@@ -567,6 +579,7 @@ fn parse_loop(
     term: Weak<Mutex<Term<Listener>>>,
     shared: Weak<Shared>,
 ) {
+    let mut links = guard::Links::default();
     let mut parser = Processor::<NoBuffer>::new();
     let mut limit = OscLimit::default();
     loop {
@@ -590,13 +603,32 @@ fn parse_loop(
             };
             let mut term = term.lock();
             let start = Instant::now();
-            let mut handler = Guarded::new(&mut *term, &*shared, PARSE_STEP);
+            // Alacritty rotates row buffers even when history is full. Follow the
+            // newest history buffer during this locked batch, without dereferencing a saved address.
+            let previous = term.history_size();
+            let row_id = |term: &Term<Listener>, n: i32| {
+                std::ptr::from_ref(&term.grid()[alacritty_terminal::index::Line(-n)][Column(0)])
+                    .addr()
+            };
+            let marker = (previous > 0).then(|| row_id(&term, 1));
+            let mut handler = Guarded::new(&mut links, &mut *term, &*shared, PARSE_STEP);
             while !rest.is_empty() && start.elapsed() < MAX_HOLD {
                 let (step, next) = rest.split_at(step_len(rest));
                 handler.start_step();
                 parser.advance(&mut handler, step);
                 rest = next;
             }
+            let history = term.history_size();
+            let moved = if let Some(id) = marker
+                && history >= previous
+            {
+                (1..=history as i32)
+                    .find(|&n| row_id(&term, n) == id)
+                    .map_or(history, |n| (n - 1) as usize)
+            } else {
+                history
+            };
+            shared.scrolled.fetch_add(moved as i64, Ordering::Relaxed);
             // A drawing UI thread must not lose the race for the lock over and over.
             MutexGuard::unlock_fair(term);
         }
@@ -719,6 +751,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn balanced_links() {
+        let h = harness();
+        h.feed("(https://x.org/a_(b))");
+        assert_eq!(
+            h.session.link_at(0, 5).expect("link").url,
+            "https://x.org/a_(b)"
+        );
+        assert!(h.session.link_at(1, 0).is_none());
+    }
+    #[test]
+    fn terminal_links() {
+        let h = harness();
+        h.feed("https://example.org/path.");
+        assert_eq!(
+            h.session.link_at(1, 1).expect("wrapped").url,
+            "https://example.org/path"
+        );
+        assert!(h.session.link_at(1, 4).is_none());
+        h.feed("\r\n\x1b]8;;https://example.org/real\x07fake\x1b]8;;\x07");
+        let l = h.session.link_at(2, 0).expect("osc");
+        assert!(l.osc);
+        assert_eq!(l.url, "https://example.org/real");
+    }
+    #[test]
+    fn search_history_full() {
+        let h = harness();
+        h.feed(&"abc\r\n".repeat(110));
+        let hits = h.session.search("abc".into())();
+        assert!(hits[0].start > hits[1].start);
+        let before = h.session.frame().first_line;
+        h.feed("abc\r\n");
+        let after = h.session.search("abc".into())();
+        assert_eq!(after[1], hits[0]);
+        assert_eq!(h.session.frame().first_line, before + 1);
+    }
+    #[test]
+    fn search_history() {
+        let h = harness();
+        h.feed("1234567890123456789abc\r\n1\r\n2\r\n3\r\n4");
+        let hits = h.session.search("AbC".into())();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].start.0 < h.session.frame().first_line);
+        h.session.reveal(hits[0]);
+        assert!(h.session.offset() > 0);
+    }
     #[test]
     fn select_all_includes_the_history() {
         let h = harness();

@@ -12,6 +12,10 @@ use crate::theme::ThemeChoice;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "or_default")]
+    pub terminal_font: Option<String>,
+    #[serde(deserialize_with = "font_size")]
+    pub terminal_size: Option<u8>,
     /// The first start was not finished yet.
     #[serde(deserialize_with = "or_default")]
     pub setup_pending: bool,
@@ -51,7 +55,43 @@ fn text_entries<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, S
         .collect())
 }
 
+fn font_size<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error> {
+    let size: Option<u8> = or_default(from)?;
+    Ok(size.filter(|n| (8..=32).contains(n)))
+}
+pub fn zoom(delta: i8, cx: &mut App) {
+    let s = &mut cx.global_mut::<Current>().settings;
+    s.terminal_size = (delta != 0).then(|| {
+        s.terminal_size
+            .unwrap_or(14)
+            .saturating_add_signed(delta)
+            .clamp(8, 32)
+    });
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(300))
+            .await;
+        cx.update(|cx| update(cx, |_| {}));
+    });
+    cx.global_mut::<Current>().pending = Some(task);
+    cx.refresh_windows();
+}
+#[cfg(test)]
+mod font_tests {
+    use super::Settings;
+    #[test]
+    fn font_fallback() {
+        for bad in ["33", "7", "false", "{}"] {
+            let s: Settings = serde_json::from_str(&format!(
+                r#"{{"terminal_size":{bad},"terminal_font":4,"disable_completion":true}}"#
+            ))
+            .expect("valid JSON");
+            assert!(s.disable_completion && s.terminal_size.is_none() && s.terminal_font.is_none());
+        }
+    }
+}
 struct Current {
+    pending: Option<Task<()>>,
     settings: Settings,
     dir: Option<PathBuf>,
 }
@@ -86,12 +126,19 @@ pub fn init(dir: Option<PathBuf>, cx: &mut App) {
         .as_deref()
         .is_some_and(|dir| !file(dir).exists() && !dir.join("vault.db").exists());
     // A missing or damaged file must not keep the app from starting.
-    let settings = dir
+    let mut settings: Settings = dir
         .as_deref()
         .and_then(|dir| std::fs::read(file(dir)).ok())
         .and_then(|text| serde_json::from_slice(&text).ok())
         .unwrap_or_default();
-    cx.set_global(Current { settings, dir });
+    settings.terminal_font = settings
+        .terminal_font
+        .filter(|name| cx.text_system().all_font_names().contains(name));
+    cx.set_global(Current {
+        settings,
+        dir,
+        pending: None,
+    });
     if first {
         // Stored at once: the vault exists from now on.
         update(cx, |settings| settings.setup_pending = true);

@@ -77,6 +77,7 @@ impl Server {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Echo {
+    Links,
     On,
     Off,
     /// Hides the cursor from the first key until `stat` was typed, as shells do while drawing.
@@ -183,6 +184,15 @@ impl server::Handler for Handler {
         self.typed.lock().expect("lock").extend(data);
         self.line.extend(data);
         match self.echo {
+            Echo::Links => {
+                let output = concat!(
+                    "file:///x https://a@b https://ok.test ",
+                    "\x1b]8;;https://a@b\x07X",
+                    "\x1b]8;;https://e\nvil\x07Y",
+                    "\x1b]8;;https://real.test\x07Z\x1b]8;;\x07"
+                );
+                session.data(id, output.as_bytes().to_vec())?;
+            }
             Echo::On => session.data(id, data.to_vec())?,
             Echo::Off => {}
             Echo::CursorHidden => {

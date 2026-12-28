@@ -89,6 +89,9 @@ termirust'ı kullanmak için gerekmez.
 
 ### SSH ve terminal
 
+- HTTP(S) bağlantılarını görmek ve açmak için Ctrl (macOS’ta Cmd) tuşunu basılı tut. OSC 8 etiketleri açılmadan önce gerçek adresi gösterir.
+- Terminal geçmişinde büyük küçük harf ayrımı olmadan ara. Enter ve Shift+Enter ile sonuçlar arasında gez, Escape ile kapat.
+- Ayarlardan terminal yazı tipini ve boyutunu seçebilir veya Ctrl+tekerlek (macOS’ta Cmd+tekerlek) ile yakınlaştırabilirsin.
 - Parola, anahtar, sertifika veya SSH agent ile giriş. Sunucunun sorduğu tek kullanımlık kod
   gibi sorular da yanıtlanabilir.
 - Art arda birden çok atlama sunucusu; SOCKS5, HTTP ve komut tabanlı vekil sunucular.
@@ -333,6 +336,9 @@ kısayolu ya da tümünü varsayılana sıfırlayabilirsin.
 
 | İşlem | Windows / Linux | macOS |
 |---|---|---|
+| Web bağlantısını aç | Ctrl+Tıkla | Cmd+Tıkla |
+| Terminalde ara | Ctrl+Shift+F | Cmd+F |
+| Büyüt / küçült / sıfırla | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Cmd+Plus / Cmd+Minus / Cmd+0 |
 | Komut paleti | Ctrl+Shift+P | Cmd+K |
 | Yeni yerel terminal | Ctrl+Shift+T | Cmd+T |
 | Terminali kapat | Ctrl+Shift+W | Cmd+W |
