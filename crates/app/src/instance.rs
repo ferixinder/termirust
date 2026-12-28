@@ -1,20 +1,21 @@
+//! One window per profile, with an empty file as the focus request.
+
 use std::{
     fs::{self, File, TryLockError},
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use gpui::{App, Window};
-use tempfile::TempDir;
 
 pub const RESTART: &str = "--termirust-update-restart";
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(200);
 
 pub struct Instance(Option<Owner>);
 
 struct Owner {
-    inbox: TempDir,
+    request: PathBuf,
     _lock: File,
 }
 
@@ -22,23 +23,6 @@ pub fn start(dir: Option<&Path>) -> Option<Instance> {
     let restart = std::env::args_os().skip(1).any(|arg| arg == RESTART);
     dir.and_then(|dir| claim(dir, restart).ok())
         .unwrap_or(Some(Instance(None)))
-}
-
-// Keep the channel local even when the profile lives on a shared drive.
-fn local() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .filter(|path| {
-                path.is_absolute() && !path.as_os_str().to_string_lossy().starts_with(r"\\")
-            })
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
-    }
-    #[cfg(unix)]
-    {
-        Ok(PathBuf::from("/tmp"))
-    }
 }
 
 fn claim(dir: &Path, restart: bool) -> io::Result<Option<Instance>> {
@@ -49,111 +33,104 @@ fn claim(dir: &Path, restart: bool) -> io::Result<Option<Instance>> {
         .read(true)
         .write(true)
         .open(dir.join(".instance.lock"))?;
-    let address = dir.join(".instance");
-    let deadline = Instant::now() + Duration::from_secs(if restart { 4 } else { 1 });
-    let mut pending: Option<PathBuf> = None;
+    let request = dir.join(".instance.focus");
+    let deadline = Instant::now() + Duration::from_secs(if restart { 4 } else { 3 });
+    let mut pending = false;
     loop {
         match lock.try_lock() {
             Ok(()) => {
-                let pid = std::process::id();
-                let mut builder = tempfile::Builder::new();
-                let prefix = format!("termirust-{pid}-");
-                builder.prefix(&prefix).rand_bytes(24);
-                #[cfg(unix)]
+                let _ = fs::remove_file(&request);
+                #[cfg(windows)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(fs::Permissions::from_mode(0o700));
+                    let pid = dir.join(".instance");
+                    let _ = fs::remove_file(&pid);
+                    if let Ok(mut file) = File::create_new(pid) {
+                        use std::io::Write;
+                        let _ = write!(file, "{}", std::process::id());
+                    }
                 }
-                let inbox = builder.tempdir_in(local()?)?;
-                let mut file = tempfile::NamedTempFile::new_in(dir)?;
-                file.write_all(
-                    inbox
-                        .path()
-                        .file_name()
-                        .ok_or(io::ErrorKind::InvalidData)?
-                        .as_encoded_bytes(),
-                )?;
-                file.persist(&address)?;
-                return Ok(Some(Instance(Some(Owner { inbox, _lock: lock }))));
+                return Ok(Some(Instance(Some(Owner {
+                    request,
+                    _lock: lock,
+                }))));
             }
             Err(TryLockError::Error(err)) => return Err(err),
             Err(TryLockError::WouldBlock) => {}
         }
-        if let Some(ref request) = pending {
-            if answered(request)? {
+        if pending {
+            if !request.try_exists()? {
                 return Ok(None);
             }
         } else if !restart {
-            pending = notify(&address).ok();
+            #[cfg(windows)]
+            if let Some(pid) = owner_pid(dir) {
+                grant_foreground(pid);
+            }
+            match File::create_new(&request) {
+                Ok(_) => pending = true,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    pending = valid_request(&request)
+                }
+                Err(e) => return Err(e),
+            }
         }
         if Instant::now() >= deadline {
+            if pending {
+                let _ = fs::remove_file(&request);
+            }
             return Ok(Some(Instance(None)));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
 }
 
-fn answered(request: &Path) -> io::Result<bool> {
-    Ok(!request.try_exists()? && request.parent().is_some_and(Path::is_dir))
+#[cfg(windows)]
+fn owner_pid(dir: &Path) -> Option<u32> {
+    use std::io::Read;
+    let path = dir.join(".instance");
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(11)
+        .read_to_string(&mut text)
+        .ok()?;
+    text.parse()
+        .ok()
+        .filter(|pid| !matches!(*pid, 0 | u32::MAX))
 }
 
-fn notify(address: &Path) -> io::Result<PathBuf> {
-    if !address.symlink_metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut name = String::new();
-    File::open(address)?.take(65).read_to_string(&mut name)?;
-    let (pid, suffix) = name
-        .strip_prefix("termirust-")
-        .and_then(|s| s.split_once('-'))
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let pid = pid.parse::<u32>().map_err(|_| io::ErrorKind::InvalidData)?;
-    if pid == u32::MAX
-        || pid == 0
-        || suffix.len() != 24
-        || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let inbox = local()?.join(name);
-    if !inbox.is_dir() {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    #[cfg(windows)]
-    grant_foreground(pid);
-    // Concurrent launches can share one request. Removing it acknowledges activation.
-    let request = inbox.join("activate");
-    match fs::create_dir(&request) {
-        Ok(()) => (),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && request.is_dir() => (),
-        Err(e) => return Err(e),
-    }
-    Ok(request)
-}
-
-fn take_request(request: &Path) -> bool {
-    fs::remove_dir(request).is_ok()
+fn valid_request(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
 impl Instance {
     pub fn listen(self, cx: &mut App) {
         let Some(owner) = self.0 else { return };
-        let request = owner.inbox.path().join("activate");
         cx.spawn(async move |cx| {
-            let _owner = owner;
+            let Owner { request, _lock } = owner;
             loop {
                 cx.background_executor().timer(POLL).await;
-                if request.is_dir() {
-                    cx.update(|cx| {
-                        if let Some(handle) = cx.windows().first() {
-                            let _ = handle.update(cx, |_, window, cx| {
-                                if take_request(&request) {
-                                    activate(window, cx);
-                                }
-                            });
-                        }
-                    });
+                let path = request.clone();
+                if !cx
+                    .background_executor()
+                    .spawn(async move { valid_request(&path) })
+                    .await
+                {
+                    continue;
                 }
+                cx.update(|cx| {
+                    if let Some(handle) = cx.windows().first() {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if fs::remove_file(&request).is_ok() {
+                                activate(window, cx);
+                            }
+                        });
+                    }
+                });
             }
         })
         .detach();
@@ -197,6 +174,7 @@ fn activate(window: &mut Window, _: &mut App) {
         SetForegroundWindow(hwnd);
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,25 +182,18 @@ mod tests {
     #[test]
     fn contender_waits_for_activation() {
         let dir = tempfile::tempdir().expect("temporary profile");
-        let owner = claim(dir.path(), false)
-            .expect("claim")
-            .expect("write garbage");
-        let request = owner
-            .0
-            .as_ref()
-            .expect("lock owner")
-            .inbox
-            .path()
-            .join("activate");
+        let owner = claim(dir.path(), false).expect("claim").expect("instance");
+        let request = dir.path().join(".instance.focus");
+        fs::write(dir.path().join(".instance"), b"bad pid").expect("corrupt pid");
         std::thread::scope(|scope| {
             let other = scope.spawn(|| claim(dir.path(), false).expect("claim"));
             let until = Instant::now() + Duration::from_secs(2);
-            while !request.is_dir() {
+            while !valid_request(&request) {
                 assert!(Instant::now() < until);
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(!other.is_finished());
-            assert!(take_request(&request));
+            fs::remove_file(&request).expect("acknowledge");
             assert!(other.join().expect("contender").is_none());
         });
         drop(owner);
@@ -239,23 +210,12 @@ mod tests {
     fn closing_owner_yields_to_relaunch() {
         for restart in [false, true] {
             let dir = tempfile::tempdir().expect("temporary profile");
-            let owner = claim(dir.path(), false)
-                .expect("claim")
-                .expect("write garbage");
+            let owner = claim(dir.path(), false).expect("claim").expect("instance");
             std::thread::scope(|scope| {
                 let other = scope.spawn(|| claim(dir.path(), restart).expect("claim"));
                 std::thread::sleep(POLL);
                 if restart {
-                    assert!(
-                        !owner
-                            .0
-                            .as_ref()
-                            .expect("instance")
-                            .inbox
-                            .path()
-                            .join("activate")
-                            .exists()
-                    );
+                    assert!(!dir.path().join(".instance.focus").exists());
                 }
                 drop(owner);
                 assert!(
@@ -273,9 +233,7 @@ mod tests {
     #[test]
     fn silent_owner_does_not_block_startup() {
         let dir = tempfile::tempdir().expect("temporary profile");
-        let _owner = claim(dir.path(), false)
-            .expect("claim")
-            .expect("write garbage");
+        let _owner = claim(dir.path(), false).expect("claim").expect("instance");
         assert!(
             claim(dir.path(), false)
                 .expect("claim")
@@ -283,19 +241,16 @@ mod tests {
                 .0
                 .is_none()
         );
+        assert!(!dir.path().join(".instance.focus").exists());
     }
 
     #[test]
-    fn garbage_is_ignored() {
+    fn garbage_is_ignored_and_stale_requests_are_removed() {
         let dir = tempfile::tempdir().expect("temporary profile");
-        let owner = claim(dir.path(), false)
-            .expect("claim")
-            .expect("write garbage");
-        let inbox = owner.0.expect("lock owner").inbox;
-        fs::write(inbox.path().join("activate"), b"junk").expect("write garbage");
-        assert!(!take_request(&inbox.path().join("activate")));
-        let address = dir.path().join(".instance");
-        fs::write(&address, b"termirust-1-../../outside").expect("write garbage");
-        assert!(notify(&address).is_err());
+        let request = dir.path().join(".instance.focus");
+        fs::write(&request, b"junk").expect("write garbage");
+        assert!(!valid_request(&request));
+        let _owner = claim(dir.path(), false).expect("claim").expect("instance");
+        assert!(!request.exists());
     }
 }

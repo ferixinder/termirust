@@ -281,7 +281,7 @@ build takes a while.
 | Linux | `$XDG_DATA_HOME/termirust` or `~/.local/share/termirust` |
 
 Set `TERMIRUST_DIR` to another folder to try termirust with a separate, empty profile.
-Launching termirust again brings that profile’s existing window to the front.
+Launching termirust again brings that profile's existing window to the front.
 
 ## Encrypted backups
 

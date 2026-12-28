@@ -5,16 +5,16 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-
-- Launching termirust again brings the open window for that data folder to the front.
-
 ### Added
 
 - termirust can update itself: choose **Update** when it tells you about a new version. It
   installs only versions that are signed with the key of termirust. This version still has to be
   installed by hand.
 - `SHA256SUMS` of a release is signed with minisign.
+
+### Changed
+
+- Launching termirust again brings the open window for that data folder to the front.
 
 ## [0.3.0] - 2026-12-28
 
