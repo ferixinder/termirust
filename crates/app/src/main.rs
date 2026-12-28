@@ -19,6 +19,7 @@ mod form;
 mod host_editor;
 mod i18n;
 mod imports;
+mod instance;
 mod layout;
 mod line;
 mod mosh;
@@ -68,11 +69,16 @@ fn restrict_library_search() {
 fn main() {
     #[cfg(windows)]
     restrict_library_search();
+    let dir = settings::data_dir();
+    let Some(instance) = instance::start(dir.as_deref()) else {
+        return;
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
+            instance.listen(cx);
             gpui_kit::init(cx);
-            settings::init(settings::data_dir(), cx);
+            settings::init(dir, cx);
             i18n::init(cx);
             theme::init(cx);
             store::init(Arc::new(termirust_vault::OsKeychain::default()), cx);

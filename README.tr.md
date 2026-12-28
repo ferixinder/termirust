@@ -288,6 +288,7 @@ biraz uzun sürer.
 
 termirust'ı ayrı ve boş bir profille denemek için `TERMIRUST_DIR` değişkenine başka bir
 klasör ver.
+termirust'ı tekrar başlattığında o profilin açık penceresi öne gelir.
 
 ## Şifreli yedekler
 
