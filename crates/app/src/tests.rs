@@ -76,15 +76,24 @@ struct Window {
     dir: tempfile::TempDir,
 }
 
+/// No new versions, and no program that could be replaced.
+fn offline() -> updates::Source {
+    updates::Source {
+        fetch: Arc::new(|_, _| anyhow::bail!("offline")),
+        key: String::new(),
+        program: None,
+    }
+}
+
 fn open(cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
     // The check runs on a thread of its own, which most tests do not allow.
     let settings = r#"{"disable_update_check": true}"#;
     std::fs::write(dir.path().join("settings.json"), settings).expect("settings");
-    open_in(dir, Arc::new(|| anyhow::bail!("offline")), cx)
+    open_in(dir, offline(), cx)
 }
 
-fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppContext) -> Window {
+fn open_in(dir: tempfile::TempDir, newest: updates::Source, cx: &mut TestAppContext) -> Window {
     let settings = dir.path().join("settings.json");
     if !settings.exists() {
         // Otherwise it is the first start.
@@ -95,7 +104,7 @@ fn open_in(dir: tempfile::TempDir, newest: updates::Fetch, cx: &mut TestAppConte
 
 fn open_new(
     dir: tempfile::TempDir,
-    newest: updates::Fetch,
+    newest: updates::Source,
     connect: crate::sync::Connect,
     cx: &mut TestAppContext,
 ) -> Window {
@@ -1320,12 +1329,104 @@ fn a_right_click_copies_the_selection_or_pastes(cx: &mut TestAppContext) {
     assert_eq!(server.typed(), "hellohello");
 }
 
-fn release(version: &'static str, asked: &Arc<AtomicUsize>) -> updates::Fetch {
+fn release(version: &'static str, asked: &Arc<AtomicUsize>) -> updates::Source {
     let asked = asked.clone();
-    Arc::new(move || {
+    let fetch = move |_: &str, _| {
         asked.fetch_add(1, Ordering::SeqCst);
-        Ok(format!(r#"{{"tag_name": "{version}"}}"#))
-    })
+        Ok(format!(r#"{{"tag_name": "{version}"}}"#).into_bytes())
+    };
+    updates::Source {
+        fetch: Arc::new(fetch),
+        ..offline()
+    }
+}
+
+/// Clicks the button of a notice, which slides in.
+fn click_notice(id: &'static str, window: &Window, cx: &mut TestAppContext) {
+    let mut last = None;
+    window.wait("notice at rest", cx, |cx| {
+        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let mut place = None;
+        window.act(cx, |window, _| {
+            let button = window.try_find(id).filter(|e| e.visible());
+            place = button.map(|e| e.bounds());
+        });
+        place.is_some() && std::mem::replace(&mut last, place) == place
+    });
+    window.click(id, cx);
+}
+
+fn update_status(cx: &mut TestAppContext) -> updates::Status {
+    cx.read(|cx| updates::updates(cx).read(cx).status)
+}
+
+/// Offers version 999.0.1 with a signature for `signed`, and installs it over a file. Returns
+/// what is in that file afterwards.
+fn install(signed: &'static str, cx: &mut TestAppContext) -> (Window, String) {
+    use updates::install::tests::{Signer, pack};
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let program = dir.path().join("program");
+    std::fs::write(&program, "old").expect("program");
+    let signer = Signer::new();
+    let key = signer.key();
+    let package = pack(b"new");
+    let fetch = move |address: &str, _| {
+        let start = "https://github.com/ferixinder/termirust/releases/download/v999.0.1/";
+        let Some(file) = address.strip_prefix(start) else {
+            return Ok(br#"{"tag_name": "v999.0.1"}"#.to_vec());
+        };
+        assert!(file.starts_with("termirust-update-v999.0.1-"));
+        Ok(match file.strip_suffix(".minisig") {
+            Some(file) => {
+                let name = file.replace("999.0.1", signed);
+                signer.sign(&package, &name).into_bytes()
+            }
+            None => package.clone(),
+        })
+    };
+    let source = updates::Source {
+        fetch: Arc::new(fetch),
+        key,
+        program: Some(program.clone()),
+    };
+    let window = open_in(dir, source, cx);
+    click_notice("notice-install", &window, cx);
+    window.wait("end of the installation", cx, |cx| {
+        !matches!(
+            update_status(cx),
+            updates::Status::Available(_) | updates::Status::Installing(_)
+        )
+    });
+    let content = std::fs::read_to_string(program).expect("program");
+    (window, content)
+}
+
+#[gpui_kit::test]
+fn a_signed_version_replaces_the_program(cx: &mut TestAppContext) {
+    let (window, content) = install("999.0.1", cx);
+    assert_eq!(content, "new");
+    assert!(matches!(update_status(cx), updates::Status::Installed(_)));
+    // It is not offered again while the old version still runs.
+    cx.update(|cx| updates::updates(cx).update(cx, |updates, cx| updates.check(cx)));
+    assert!(matches!(update_status(cx), updates::Status::Installed(_)));
+    window.wait_for("notice-restart", cx);
+}
+
+#[gpui_kit::test]
+fn a_version_signed_as_another_one_is_refused(cx: &mut TestAppContext) {
+    let (window, content) = install("0.0.1", cx);
+    assert_eq!(content, "old");
+    assert!(matches!(
+        update_status(cx),
+        updates::Status::InstallFailed(_)
+    ));
+    // The user can still get it from the page.
+    click_notice("notice-open", &window, cx);
+    let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
+    assert_eq!(cx.opened_url().as_deref(), Some(page));
 }
 
 #[gpui_kit::test]
@@ -1334,24 +1435,12 @@ fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
     let asked = Arc::new(AtomicUsize::new(0));
     let dir = tempfile::tempdir().expect("temp dir");
     let window = open_in(dir, release("v999.0.1", &asked), cx);
-    // The notice slides in.
-    let mut last = None;
-    window.wait("notice at rest", cx, |cx| {
-        std::thread::sleep(Duration::from_millis(50));
-        cx.executor().advance_clock(Duration::from_millis(50));
-        let mut place = None;
-        window.act(cx, |window, _| {
-            let button = window.try_find("open-release").filter(|e| e.visible());
-            place = button.map(|e| e.bounds());
-        });
-        place.is_some() && std::mem::replace(&mut last, place) == place
-    });
-    window.click("open-release", cx);
+    click_notice("notice-open", &window, cx);
     let page = "https://github.com/ferixinder/termirust/releases/tag/v999.0.1";
     assert_eq!(cx.opened_url().as_deref(), Some(page));
     window.wait("closed notice", cx, |cx| {
         cx.executor().advance_clock(Duration::from_secs(1));
-        !window.shows("open-release", cx)
+        !window.shows("notice-open", cx)
     });
 
     // It is found again the next day.
@@ -1361,7 +1450,7 @@ fn a_new_version_is_announced_once(cx: &mut TestAppContext) {
         let status = cx.read(|cx| updates::updates(cx).read(cx).status);
         asked.load(Ordering::SeqCst) == 2 && status != updates::Status::Checking
     });
-    assert!(!window.shows("open-release", cx));
+    assert!(!window.shows("notice-open", cx));
 }
 
 #[gpui_kit::test]
@@ -1415,7 +1504,7 @@ fn nobody_is_asked_when_the_check_is_off(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(asked.load(Ordering::SeqCst), 0);
-    assert!(!window.shows("open-release", cx));
+    assert!(!window.shows("notice-open", cx));
 }
 
 #[gpui_kit::test]

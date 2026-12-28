@@ -80,7 +80,7 @@ fn main() {
             sync::init(Arc::new(connect), cx);
             tunnels::init(cx);
             shortcuts::init(cx);
-            updates::init(Arc::new(updates::github), cx);
+            updates::init(updates::Source::github(), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
