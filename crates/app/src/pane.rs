@@ -145,7 +145,6 @@ impl Pane {
         }
     }
 
-    #[cfg(test)]
     pub fn is_running(&self) -> bool {
         self.terminal().is_some()
     }

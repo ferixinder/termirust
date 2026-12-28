@@ -74,6 +74,8 @@ do not need it to use termirust.
 
 ## What works today
 
+Browse all hosts by group on **Home**. Search by name, address, group or tag. Double-click a card or press Enter to connect. Return Home from the rail or command palette without closing tabs.
+
 ### Hosts and credentials
 
 - The host list shows the operating system detected after SSH login.

@@ -546,6 +546,7 @@ fn locking_hides_everything_until_the_password_is_entered(cx: &mut TestAppContex
     window.click("unlock", cx);
     cx.read(|cx| assert_eq!(data(cx).hosts.len(), 1));
     assert!(!window.shows("unlock", cx));
+    assert!(window.shows("home-page", cx));
 }
 
 fn change(
@@ -2025,4 +2026,82 @@ fn saving_leaves_out_what_the_protocol_does_not_use(cx: &mut TestAppContext) {
         assert_eq!(data(cx).host(id).expect("host").settings, expected);
         assert!(data(cx).identities.is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn home_lists_nested_hosts_and_searches_all_groups(cx: &mut TestAppContext) {
+    let window = open(cx);
+    assert!(window.shows("home-page", cx));
+    let outer = folder("outer", None);
+    let inner = folder("inner", Some(outer.id));
+    change(cx, move |w| {
+        w.put(&outer)?;
+        w.put(&inner)?;
+        w.put(&place("first", Some(outer.id)))?;
+        w.put(&place("second", Some(inner.id)))?;
+        w.put(&place("third", None))
+    });
+    window.act(cx, |w, _| {
+        w.find(("home-card", 3usize));
+    });
+    window.click(("home-card", 0usize), cx);
+    window.click("home-search", cx);
+    window.input("inner second", cx);
+    window.act(cx, |w, _| {
+        w.find(("home-card", 0usize));
+        assert!(w.try_find(("home-card", 1usize)).is_none());
+    });
+    window.input("missing", cx);
+    window.act(cx, |w, _| {
+        assert!(w.try_find(("home-card", 0usize)).is_none())
+    });
+}
+
+#[gpui_kit::test]
+fn home_opens_host_menu(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| w.put(&place("server", None)));
+    window.act(cx, |w, cx| {
+        w.click_with_options(
+            ("home-card", 0usize),
+            ClickOptions::new().with_button(MouseButton::Right),
+            cx,
+        )
+    });
+    window.wait_for("popup-menu", cx);
+}
+
+#[gpui_kit::test]
+fn home_double_click_connects_and_home_keeps_the_session(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = Server::start();
+    let window = open(cx);
+    known_host(&server, cx, |_| {});
+    window.click(("home-card", 0usize), cx);
+    assert_eq!(window.tabs(cx), 0);
+    window.act(cx, |w, cx| {
+        w.click_with_options(("home-card", 0usize), ClickOptions::new().with_count(2), cx)
+    });
+    window.wait_for_shells(1, cx);
+    let id = window.tab_ids(cx)[0];
+    window.click("home", cx);
+    assert!(window.shows("home-page", cx));
+    window.act(cx, |w, _| {
+        w.find(("online", 0usize));
+    });
+    window.click(("tab", id), cx);
+    assert!(window.shows("terminal", cx));
+    window.wait_for_shells(1, cx);
+}
+
+#[gpui_kit::test]
+fn home_keyboard_opens_the_selected_group(cx: &mut TestAppContext) {
+    let window = open(cx);
+    change(cx, |w| w.put(&folder("servers", None)));
+    window.click("home", cx);
+    window.press("right", cx);
+    window.press("enter", cx);
+    assert!(window.shows("home-back", cx));
+    window.click("home-back", cx);
+    assert!(!window.shows("home-back", cx));
 }

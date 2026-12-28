@@ -360,7 +360,21 @@ impl Explorer {
 
     /// Asks, and then deletes what is selected.
     fn delete(&mut self, with_content: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen: HashSet<Item> = self.chosen().into_iter().collect();
+        self.delete_items(
+            self.chosen().into_iter().collect(),
+            with_content,
+            window,
+            cx,
+        );
+    }
+
+    fn delete_items(
+        &mut self,
+        chosen: HashSet<Item>,
+        with_content: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let items = match with_content {
             true => deletion::with_content(&chosen, data(cx)),
             false => chosen.clone(),
@@ -462,11 +476,11 @@ impl Explorer {
 
     /// The selected entries with what is in them. First those that stay on this computer,
     /// then the hosts and groups that are synced. Empty while syncing is off.
-    fn places(&self, cx: &App) -> [Vec<Uuid>; 2] {
+    fn places(chosen: &[Item], cx: &App) -> [Vec<Uuid>; 2] {
         let Some(status) = &sync(cx).read(cx).status else {
             return [Vec::new(), Vec::new()];
         };
-        let chosen = self.chosen().into_iter().collect();
+        let chosen = chosen.iter().copied().collect();
         let items = deletion::with_content(&chosen, data(cx)).into_iter();
         let ids = items.filter_map(|item| match item {
             Item::Host(id) => {
@@ -494,7 +508,13 @@ impl Explorer {
     }
 
     /// The menu for the selected entries, and for the section below that.
-    fn menu(&self, menu: PopupMenu, this: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+    pub fn menu(
+        &self,
+        host: Option<HostId>,
+        menu: PopupMenu,
+        this: &WeakEntity<Self>,
+        cx: &App,
+    ) -> PopupMenu {
         let event = |msg: Msg, icon, event: fn(Item) -> Option<ExplorerEvent>, item: Item| {
             let this = this.clone();
             PopupMenuItem::new(t(msg, cx))
@@ -512,10 +532,16 @@ impl Explorer {
             PopupMenuItem::new(t(msg, cx))
                 .icon(IconName::Trash)
                 .on_click(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.delete(with_content, window, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(id) = host {
+                            this.delete_items(HashSet::from([Item::Host(id)]), false, window, cx)
+                        } else {
+                            this.delete(with_content, window, cx)
+                        }
+                    });
                 })
         };
-        let chosen = self.chosen();
+        let chosen = host.map_or_else(|| self.chosen(), |id| vec![Item::Host(id)]);
         let mut menu = menu;
         if let [item] = chosen[..] {
             menu = match item {
@@ -594,7 +620,7 @@ impl Explorer {
                     }),
             );
         }
-        let [here, synced] = self.places(cx);
+        let [here, synced] = Self::places(&chosen, cx);
         // A chosen group counts as a whole, also for what comes into it later.
         let ids: Vec<Uuid> = chosen.iter().filter_map(place).collect();
         if !here.is_empty() {
@@ -633,7 +659,7 @@ impl Explorer {
             }
             menu = menu.separator();
         }
-        for &new in self.section.creates() {
+        for &new in host.map_or(self.section, |_| Section::Hosts).creates() {
             let this = this.clone();
             menu = menu.item(
                 PopupMenuItem::new(t(new.title(), cx))
@@ -980,7 +1006,7 @@ impl Render for Explorer {
                 .on_key_down(cx.listener(Self::on_key))
                 .child(uniform_list("rows", self.rows.len(), rows).size_full())
                 .context_menu(move |menu, _, cx| match this.upgrade() {
-                    Some(explorer) => explorer.read(cx).menu(menu, &this, cx),
+                    Some(explorer) => explorer.read(cx).menu(None, menu, &this, cx),
                     None => menu,
                 })
                 .into_any_element()
@@ -1118,16 +1144,23 @@ fn hide(
     }
 }
 
+pub fn matches_host(host: &termirust_vault::Host, path: &str, search: &str) -> bool {
+    let text = [
+        host.label.as_str(),
+        &host.address,
+        path,
+        &host.tags.join(" "),
+    ]
+    .join(" ")
+    .to_lowercase();
+    search.split_whitespace().all(|word| text.contains(word))
+}
 fn found_hosts(data: &Data, search: &str) -> Vec<Row> {
     data.hosts
         .iter()
         .filter_map(|host| {
             let path = data.group_path(host.group);
-            let text = [&host.label, &host.address, &path, &host.tags.join(" ")]
-                .map(|part| part.to_lowercase())
-                .join(" ");
-            let found = search.split_whitespace().all(|word| text.contains(word));
-            found.then(|| row(Item::Host(host.id), host.name(), path))
+            matches_host(host, &path, search).then(|| row(Item::Host(host.id), host.name(), path))
         })
         .collect()
 }
