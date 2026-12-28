@@ -11,6 +11,9 @@ Install this version by hand once. Later versions can install themselves.
 
 ### Added
 
+- Generate Ed25519, RSA 4096 and ECDSA P-256 keys, copy public keys and check fingerprints.
+- Add a public key to an SSH server with a POSIX shell, verify a fresh key-only login and
+  optionally switch the host to it while keeping the previous login.
 - Run a snippet on selected SSH hosts or groups, review the command once and inspect per-host
   results. Closing the tab or locking cancels the run.
 - Suggest many more commands while typing, also whole ones such as `du -sh * | sort -h`, each

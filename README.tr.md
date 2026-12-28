@@ -85,6 +85,11 @@ termirust'ı kullanmak için gerekmez.
   istediğini kendisi için değiştirebilirsin.
 - Etiketler, notlar ve ad, adres, grup ve etiketlerde arama.
 - Birden çok sunucuda kullanılabilen girişler ve anahtarlar, OpenSSH sertifikaları dahil.
+- Ed25519, RSA 4096 veya ECDSA P-256 anahtarı oluşturabilir, istersen parola koyabilirsin.
+  Açık anahtarı kopyalayabilir veya POSIX kabuğu olan bir SSH sunucusuna ekleyebilirsin.
+  Termirust yeni bir bağlantıda yalnızca bu anahtarla giriş yapmayı dener. Giriş başarılıysa
+  eski girişini koruyarak yenisine geçebilirsin. Parola ve özel anahtar eşitleme ayarın
+  bu anahtarlar için de geçerli.
 - Sunucuya bağlanmak, komut parçası çalıştırmak veya bir sayfayı açmak için komut paleti.
 - Yan panelde sağ tıklayarak bağlan, dosyaları aç, düzenle veya sil. Ctrl ya da Cmd ve Shift ile
   birkaç kayıt seçip hepsini birden silebilirsin. Bir grup, içindeki her şeyle birlikte silinebilir.
