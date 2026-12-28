@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>termirust, an SSH client that keeps your servers to yourself</title>
+  <meta name="description" content="Open-source SSH client for Windows, macOS and Linux. Encrypted vault, split terminals, files, port forwards, and sync through a server of your own.">
+  <link rel="canonical" href="https://termirust.dev/">
+  <link rel="alternate" hreflang="en" href="https://termirust.dev/">
+  <link rel="alternate" hreflang="tr" href="https://termirust.dev/tr/">
+  <link rel="alternate" hreflang="x-default" href="https://termirust.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://termirust.dev/">
+  <meta property="og:title" content="termirust, an SSH client that keeps your servers to yourself">
+  <meta property="og:description" content="Open-source SSH client for Windows, macOS and Linux. Encrypted vault, split terminals, files, port forwards, and sync through a server of your own.">
+  <meta property="og:image" content="https://termirust.dev/img/og.png">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap top">
+  <a class="brand" href="./"><img src="icon.svg" width="28" height="28" alt="">termirust</a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#sync">Sync</a>
+    <a href="#server">Your server</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/ferixinder/termirust">GitHub</a>
+    <a href="tr/" hreflang="tr" lang="tr">Türkçe</a>
+  </nav>
+</header>
+<main id="main">
+  <div class="wrap hero">
+    <h1>An SSH client that keeps your servers to yourself</h1>
+    <p class="lead">termirust stores hosts, passwords and keys encrypted on your own computer. You need no account for that, and there is no subscription and no telemetry. When you want the same hosts everywhere, you run the sync server yourself.</p>
+    <div class="get">
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip">Windows <small>64-bit, 17 MB</small></a>
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz">macOS <small>Apple silicon, 15 MB</small></a>
+      <a class="button" href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-unknown-linux-gnu.tar.gz">Linux <small>64-bit, 24 MB</small></a>
+    </div>
+    <p class="note">Version 0.3.0, free and open source (Apache-2.0). Still early: keep a copy of important keys. <a href="#download">All files and first start</a></p>
+  </div>
+  <div class="wrap">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="img/light.webp">
+      <img class="shot" src="img/terminal.webp" width="1200" height="760" alt="termirust with a terminal connected to web-1 and the host list beside it">
+    </picture>
+  </div>
+
+  <section class="wrap" id="features">
+    <div class="head">
+      <h2>Terminals, files and forwards in one window</h2>
+      <p>Written in Rust and drawn on the graphics card. The pictures show the real app with made-up hosts.</p>
+    </div>
+    <div class="pair">
+      <div>
+        <h3>Type once, run everywhere</h3>
+        <p>Split a tab as often as you like and turn on broadcast: what you type goes to every terminal in it. Yellow lines show that it is on. Save the layout as a template and open it again tomorrow.</p>
+      </div>
+      <img class="shot" src="img/split.webp" width="1200" height="760" alt="One tab split into three terminals with broadcast on" loading="lazy">
+    </div>
+    <div class="pair turn">
+      <div>
+        <h3>Everything on a right click</h3>
+        <p>Connect, open files, edit or delete from the side panel. Select several hosts and delete them together. Groups pass login, port and proxy on to the hosts in them.</p>
+      </div>
+      <img class="shot" src="img/menu.webp" width="860" height="730" alt="The menu of a host in the side panel" loading="lazy">
+    </div>
+    <div class="pair">
+      <div>
+        <h3>Forwards without a terminal</h3>
+        <p>Start local, remote and dynamic (SOCKS) forwards on their own. The list shows which ones are running.</p>
+      </div>
+      <img class="shot" src="img/forwards.webp" width="1000" height="410" alt="The list of port forwards with three active ones" loading="lazy">
+    </div>
+    <dl class="facts">
+      <div><dt>File transfer</dt><dd>Two panes, each with this computer or a host. Copy by dragging, edit small text files in place.</dd></div>
+      <div><dt>Ways in</dt><dd>Passwords, keys, certificates, SSH agent and one-time codes, through jump hosts and proxies.</dd></div>
+      <div><dt>Beyond SSH</dt><dd>Mosh, Telnet, serial ports and local terminals.</dd></div>
+      <div><dt>Bring your hosts</dt><dd>Import from Termius, OpenSSH, PuTTY or a CSV file.</dd></div>
+      <div><dt>Snippets and logs</dt><dd>Save commands and run them in a terminal. Recorded sessions are encrypted.</dd></div>
+      <div><dt>English and Turkish</dt><dd>With light and dark themes, and shortcuts you can change.</dd></div>
+    </dl>
+  </section>
+
+  <section class="wrap" id="sync">
+    <div class="head">
+      <h2>The same hosts on every computer. The server cannot read them.</h2>
+      <p>The contents of your vault are encrypted before they leave your computer. The server still sees your user name, what your computers are called, their IP addresses, and when and how much they sync.</p>
+    </div>
+    <div class="sees">
+      <div>
+        <h3>On your computer</h3>
+        <dl>
+          <dt>name</dt><dd>web-1</dd>
+          <dt>address</dt><dd>web-1.example.com</dd>
+          <dt>user</dt><dd>demo</dd>
+          <dt>password</dt><dd>made-up</dd>
+        </dl>
+      </div>
+      <div>
+        <h3>On your sync server</h3>
+        <p class="cipher">7c e1 09 b4 5f 2a d8 33 90 6e c7 1b a4 58 0d f2 e9 47 b6 3c 81 fa 25 d0 …</p>
+        <dl>
+          <dt>computer</dt><dd>laptop</dd>
+          <dt>size</dt><dd>19 KiB</dd>
+          <dt>last seen</dt><dd>08:08</dd>
+          <dt>from</dt><dd>203.0.113.7</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="pair">
+      <div>
+        <h3>A new computer in one step</h3>
+        <p>Enter the address of your server, a user name and a password at the first start. Hosts and logins arrive at once, with their passwords and keys unless you turned that off. You choose which hosts are synced and which stay on one computer.</p>
+      </div>
+      <img class="shot" src="img/signin.webp" width="700" height="706" alt="The first start page with server address, user name and password" loading="lazy">
+    </div>
+    <div class="pair turn">
+      <div>
+        <h3>See your computers in the browser</h3>
+        <p>The server has a page of its own. Sign in with the same user name and password to see when each computer last connected, and lock one you no longer trust. A computer that you remove in termirust gets nothing new, and deletes the synced hosts when it next reaches the server while termirust is unlocked. A thief can prevent that, so replace your passwords and SSH keys after a theft.</p>
+      </div>
+      <img class="shot" src="img/panel.webp" width="1200" height="964" alt="The page of the sync server with two computers and one account" loading="lazy">
+    </div>
+  </section>
+
+  <section class="wrap" id="server">
+    <div class="head">
+      <h2>Run the server yourself</h2>
+      <p>One small program on a VPS, at home or on a NAS. You only need it if you want to sync.</p>
+    </div>
+    <ol class="steps">
+      <li><div>
+        <h3>Start it</h3>
+        <p>On Linux with systemd (x86-64 or ARM64), this installs the newest version, starts it and prints a setup code. Docker, Coolify, Windows and macOS are in the guide.</p>
+        <pre tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/ferixinder/termirust/main/deploy/install.sh | sudo sh</code></pre>
+      </div></li>
+      <li><div>
+        <h3>Connect your first computer</h3>
+        <p>In the settings, choose <b>Set up a new server</b> and enter the setup code. Keep the recovery code, then choose a user name and a password.</p>
+      </div></li>
+      <li><div>
+        <h3>Sign in on the others</h3>
+        <p>Address, user name, password. That is all.</p>
+      </div></li>
+    </ol>
+    <div class="after"><p><a href="https://github.com/ferixinder/termirust/blob/main/docs/SELF-HOSTING.md">Read the full server guide</a></p></div>
+  </section>
+
+  <section class="wrap" id="download">
+    <div class="head">
+      <h2>Download version 0.3.0</h2>
+      <p>Unpack the file and start termirust. There is no installer.</p>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">System</th><th scope="col">Size</th><th scope="col">File</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Windows, 64-bit</th><td>17 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-pc-windows-msvc.zip" aria-label="Download: Windows, 64-bit">Download</a></td></tr>
+          <tr><th scope="row">macOS, Apple silicon</th><td>15 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-aarch64-apple-darwin.tar.gz" aria-label="Download: macOS, Apple silicon">Download</a></td></tr>
+          <tr><th scope="row">macOS, Intel</th><td>16 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-apple-darwin.tar.gz" aria-label="Download: macOS, Intel">Download</a></td></tr>
+          <tr><th scope="row">Linux, 64-bit</th><td>24 MB</td><td><a href="https://github.com/ferixinder/termirust/releases/download/v0.3.0/termirust-v0.3.0-x86_64-unknown-linux-gnu.tar.gz" aria-label="Download: Linux, 64-bit">Download</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="after note">
+      <p><b>The programs are not signed yet</b>, so your system may warn or refuse at the first start. On Windows choose <b>More info</b>, then <b>Run anyway</b>. On macOS allow it under <b>System Settings, Privacy &amp; Security</b>.</p>
+      <p>The Linux program needs a system as new as Ubuntu 24.04. <a href="https://github.com/ferixinder/termirust/releases/latest">The release page</a> has the checksums, the sync server and older versions.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap">
+    <span>This page sets no cookies and loads nothing from other sites.</span>
+    <span>Not connected to Termius.</span>
+    <a href="https://github.com/ferixinder/termirust">Source code</a>
+    <a href="https://github.com/ferixinder/termirust/issues">Report a problem</a>
+  </div>
+</footer>
+</body>
+</html>
