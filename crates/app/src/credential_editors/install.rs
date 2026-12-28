@@ -18,7 +18,7 @@ impl KeyEditor {
             .map(|h| (h.id, format!("{} ({})", h.name(), h.address)))
             .collect::<Vec<_>>();
         let selected = (hosts.len() == 1).then(|| hosts[0].0);
-        let hosts = choices(hosts, t(Msg::None, cx), selected, window, cx);
+        let hosts = choices(hosts, t(Msg::KeyPick, cx), selected, window, cx);
         cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
         self.install = Some(Install {
             hosts,
@@ -75,14 +75,16 @@ impl KeyEditor {
                                     return;
                                 };
                                 match result {
-                                    Ok(true) if data(cx).print(Item::Host(host)) != version => {
+                                    Ok(_) if data(cx).print(Item::Host(host)) != version => {
                                         state.status = Some(Msg::ErrorChanged)
                                     }
-                                    Ok(true) => {
-                                        state.status = Some(Msg::KeyVerify);
+                                    Ok(added) => {
+                                        state.status = Some(match added {
+                                            true => Msg::KeyVerify,
+                                            false => Msg::KeyPresent,
+                                        });
                                         this.connect_key(host, Some(username), window, cx);
                                     }
-                                    Ok(false) => state.status = Some(Msg::KeyPresent),
                                     Err(_) => state.status = Some(Msg::KeyShell),
                                 }
                                 cx.notify();
@@ -146,7 +148,7 @@ impl KeyEditor {
             let _ = this.update(cx, |this, cx| {
                 this.cancel_install(cx);
                 match result {
-                    Ok(true) => {}
+                    Ok(true) => cx.emit(EditorEvent::Saved(Item::Key(key))),
                     Ok(false) => reject(this, Msg::ErrorChanged, cx),
                     Err(err) => this.error = Some(crate::editor::vault_error(&err, cx)),
                 }
@@ -164,7 +166,11 @@ impl KeyEditor {
                 .size_full()
                 .flex()
                 .flex_col()
-                .children(state.status.map(|msg| div().text_sm().child(t(msg, cx))))
+                .children(
+                    state
+                        .status
+                        .map(|msg| div().px_6().py_3().text_sm().child(t(msg, cx))),
+                )
                 .child(div().flex_1().min_h_0().child(dial.clone()));
         }
         let mut actions = vec![
@@ -195,7 +201,7 @@ impl KeyEditor {
                     .child(fp.clone()),
                 cx,
             ));
-            content.push(select(Msg::ForwardHost, &state.hosts, cx));
+            content.push(select(Msg::KeyHost, &state.hosts, cx));
             if let Some(host) = chosen(&state.hosts, cx) {
                 actions.push(
                     Button::new("send-key")
@@ -213,7 +219,7 @@ impl KeyEditor {
         page(
             "install-form",
             t(Msg::KeyInstall, cx),
-            None,
+            Some(t(Msg::KeyInstallHint, cx)),
             actions,
             self.error.clone(),
             content.into_iter().map(Div::into_any_element),

@@ -188,7 +188,7 @@ async fn connect_inner(
         let reply = tokio::select! {
             biased;
             reason = wait_closed(link.closed.clone()) => return Err(reason),
-            reply = authenticate(handle, &peer, hop.auth, hop.legacy_algorithms, prompter.as_ref(), timeout) => reply,
+            reply = authenticate(handle, &peer, hop.auth, hop.legacy_algorithms, target.require_credential && peer.is_destination, prompter.as_ref(), timeout) => reply,
         };
         // russh closes the request queue before publishing the disconnect reason.
         if handle.is_closed() {

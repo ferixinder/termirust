@@ -123,6 +123,7 @@ impl Prompter for Prompts {
 
 #[derive(Default)]
 struct ServerState {
+    open_to_all: bool,
     auth_attempts: AtomicUsize,
     disconnect_auth: bool,
     challenge_size: Option<usize>,
@@ -218,6 +219,9 @@ impl server::Handler for ServerHandler {
             return Err(russh::Error::Disconnect);
         }
         self.state.auth_attempts.fetch_add(1, Ordering::Relaxed);
+        if self.state.open_to_all {
+            return Ok(ServerAuth::Accept);
+        }
         Ok(ServerAuth::reject())
     }
 
@@ -555,6 +559,25 @@ async fn verification_does_not_fall_back_to_password() {
     login(&server, key_auth(&accepted, None, None))
         .await
         .expect("verified");
+}
+
+#[tokio::test]
+async fn an_open_server_proves_nothing_about_a_key() {
+    let state = ServerState {
+        open_to_all: true,
+        ..Default::default()
+    };
+    let server = TestServer::start(state, &[MethodKind::PublicKey]).await;
+    let any = key(Algorithm::Ed25519);
+    // Such servers exist, and connecting to them has to keep working.
+    login(&server, key_auth(&any, None, None))
+        .await
+        .expect("open server");
+    let mut target = target(server.address, key_auth(&any, None, None));
+    target.require_credential = true;
+    let known = Arc::new(vec![server.record(false)]);
+    let result = connect(target, known, Prompts::new(false), None).await;
+    assert!(matches!(result, Err(Error::AuthFailed { .. })));
 }
 
 #[tokio::test]

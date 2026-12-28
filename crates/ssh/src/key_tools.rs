@@ -9,6 +9,7 @@ pub enum Kind {
     P256,
 }
 
+/// A new private key as OpenSSH PEM, encrypted when `pass` is not empty.
 pub fn generate(kind: Kind, pass: &str) -> Option<Secret> {
     let algorithm = match kind {
         Kind::Ed25519 => Algorithm::Ed25519,
@@ -27,6 +28,7 @@ pub fn generate(kind: Kind, pass: &str) -> Option<Secret> {
     key.to_openssh(LineEnding::LF).ok().map(Secret)
 }
 
+/// The line for `authorized_keys` and the fingerprint. The comment is made of safe characters.
 pub fn public(private: &str, pass: Option<&str>, name: &str) -> Option<(String, String)> {
     let key = PrivateKey::from_openssh(private)
         .or_else(|_| russh::keys::decode_secret_key(private, pass))
@@ -118,9 +120,31 @@ mod tests {
         assert_eq!(run(), b"added\n");
         assert_eq!(run(), b"present\n");
         assert_eq!(
-            fs::read_to_string(path).unwrap(),
+            fs::read_to_string(&path).unwrap(),
             "old\nssh-ed25519 AAAA test\n"
         );
+        // Behind options it counts, in a comment it does not.
+        for (content, expected) in [
+            (
+                "from=\"10.0.0.1\",no-pty ssh-ed25519 AAAA other\n",
+                "present\n",
+            ),
+            ("# ssh-ed25519 AAAA test\n", "added\n"),
+            ("ssh-ed25519 AAAAB test\n", "added\n"),
+        ] {
+            fs::write(&path, content).unwrap();
+            assert_eq!(run(), expected.as_bytes(), "{content}");
+            assert!(fs::read_to_string(&path).unwrap().starts_with(content));
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::remove_dir_all(home.join(".ssh")).unwrap();
+        run();
+        for (path, mode) in [(home.join(".ssh"), 0o700), (path, 0o600)] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
         fs::remove_dir_all(home).unwrap();
     }
     #[test]

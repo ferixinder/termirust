@@ -156,6 +156,7 @@ impl Connection {
         self.capture(command, Vec::new(), limit, true, progress)
             .await
     }
+    /// Adds a public key to `~/.ssh/authorized_keys`. Returns `false` if it was there already.
     pub async fn install_key(&self, line: &str) -> Result<bool, Error> {
         let input = crate::key_tools::validated(line).ok_or(Error::KeyUnreadable)?;
         let (out, _) = self
@@ -167,9 +168,11 @@ impl Connection {
                 |_, _, _| {},
             )
             .await?;
-        match (out.exit_status, out.stdout.as_slice()) {
-            (Some(0), b"added\n") => Ok(true),
-            (Some(0), b"present\n") => Ok(false),
+        // Startup files of some accounts print something before the script does.
+        let last = out.stdout.trim_ascii_end().rsplit(|&b| b == b'\n').next();
+        match (out.exit_status, last) {
+            (Some(0), Some(b"added")) => Ok(true),
+            (Some(0), Some(b"present")) => Ok(false),
             _ => Err(Error::Disconnected),
         }
     }

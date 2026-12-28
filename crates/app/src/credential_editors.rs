@@ -481,6 +481,13 @@ impl Render for KeyEditor {
                         .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
                 ),
             );
+        } else if !self.key.public.is_empty() {
+            // Only shown. A key is never sent to a server unless it was derived from this one.
+            let public = div()
+                .text_xs()
+                .font_family(crate::variables::terminal_family(cx))
+                .child(self.key.public.clone());
+            content.push(field(Msg::KeyPublic, public, cx));
         }
         content.push(textarea(Msg::KeyCertificate, &self.certificate, 76., cx));
         page(

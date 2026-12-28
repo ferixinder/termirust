@@ -303,6 +303,7 @@ impl Dial {
                 certificate: None,
             }];
             target.agent_forwarding = false;
+            target.require_credential = true;
         }
         let trusted = Arc::new(Trusted::new(&data(cx).known_hosts));
         let (ask, questions) = async_channel::unbounded();
