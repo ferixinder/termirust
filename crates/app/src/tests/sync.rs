@@ -136,8 +136,7 @@ fn open_with(service: &Service, cx: &mut TestAppContext) -> Window {
     let dir = tempfile::tempdir().expect("temp dir");
     let settings = r#"{"disable_update_check": true}"#;
     std::fs::write(dir.path().join("settings.json"), settings).expect("settings");
-    let offline: updates::Fetch = Arc::new(|| anyhow::bail!("offline"));
-    let window = open_new(dir, offline, service.connect(), cx);
+    let window = open_new(dir, offline(), service.connect(), cx);
     // So high that nothing has to be scrolled.
     cx.simulate_window_resize(window.handle, gpui_kit::size(px(1200.), px(4000.)));
     window.act(cx, |window, cx| {
@@ -463,8 +462,7 @@ fn a_first_start_takes_everything_from_the_server(cx: &mut TestAppContext) {
 
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().expect("temp dir");
-    let offline: updates::Fetch = Arc::new(|| anyhow::bail!("offline"));
-    let window = open_new(dir, offline, service.connect(), cx);
+    let window = open_new(dir, offline(), service.connect(), cx);
     cx.simulate_window_resize(window.handle, gpui_kit::size(px(1200.), px(4000.)));
     window.wait_for("setup-server", cx);
     window.click("setup-server", cx);

@@ -16,7 +16,7 @@ use crate::i18n::{i18n, t};
 use crate::imports::Source;
 use crate::store::{State, data, store};
 use crate::sync_page::SyncPage;
-use crate::updates::{Status, updates};
+use crate::updates::{Status, Version, updates};
 
 pub enum SettingsEvent {
     Import(Source),
@@ -146,39 +146,43 @@ impl SettingsPage {
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> Div {
-        let status = updates(cx).read(cx).status;
+        let updates = updates(cx);
+        let (status, next) = (updates.read(cx).status, updates.read(cx).next());
         let check = Button::new("check-updates")
             .ghost()
             .label(t(Msg::UpdateCheck, cx))
-            .loading(status == Status::Checking)
-            .on_click(|_, _, cx| updates(cx).update(cx, |updates, cx| updates.check(cx)));
-        let open = match status {
-            Status::Available(version) => Some(
-                Button::new("open-update")
-                    .primary()
-                    .label(t(Msg::UpdateOpen, cx))
-                    .on_click(move |_, _, cx| cx.open_url(&version.page())),
-            ),
-            _ => None,
-        };
+            .loading(matches!(status, Status::Checking | Status::Installing(_)))
+            .on_click({
+                let updates = updates.clone();
+                move |_, _, cx| updates.update(cx, |updates, cx| updates.check(cx))
+            });
+        let next = next.map(|next| {
+            Button::new("update-next")
+                .primary()
+                .label(t(next, cx))
+                .on_click(move |_, _, cx| updates.update(cx, |updates, cx| updates.go_on(cx)))
+        });
         let version = env!("CARGO_PKG_VERSION");
         let mut text = i18n(cx).text_with(Msg::UpdateInstalled, "version", version);
+        let about = |msg, version: Version| {
+            let text = i18n(cx).text_with(msg, "version", version.to_string());
+            Some(text.into())
+        };
         let result = match status {
             Status::Unknown | Status::Checking => None,
             Status::Current => Some(t(Msg::UpdateNone, cx)),
             Status::Failed => Some(t(Msg::UpdateFailed, cx)),
-            Status::Available(version) => Some(
-                i18n(cx)
-                    .text_with(Msg::UpdateAvailable, "version", version.to_string())
-                    .into(),
-            ),
+            Status::Available(version) => about(Msg::UpdateAvailable, version),
+            Status::Installing(version) => about(Msg::UpdateInstalling, version),
+            Status::Installed(version) => about(Msg::UpdateReady, version),
+            Status::InstallFailed(version) => about(Msg::UpdateInstallFailed, version),
         };
         if let Some(result) = result {
             text = format!("{text} · {result}");
         }
         section(Msg::Updates, Some(Msg::UpdatesHint), cx)
             .child(div().text_sm().child(text))
-            .child(choices::update_check(cx).child(check).children(open))
+            .child(choices::update_check(cx).child(check).children(next))
     }
 
     fn render_security(&self, cx: &mut Context<Self>) -> Div {

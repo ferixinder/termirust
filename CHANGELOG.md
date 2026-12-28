@@ -5,6 +5,13 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- termirust can update itself: choose **Update** when it tells you about a new version. It
+  installs only versions that are signed with the key of termirust. This version still has to be
+  installed by hand.
+- `SHA256SUMS` of a release is signed with minisign.
+
 ### Changed
 
 - Suggestions open next to the cursor, and Tab inserts the first one. Escape closes them, and

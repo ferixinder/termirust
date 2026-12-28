@@ -11,10 +11,12 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
+flate2 = "1"
 futures-lite.workspace = true
 gethostname = "1"
 gpui-kit.workspace = true
 jiff.workspace = true
+minisign-verify = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
@@ -44,6 +46,7 @@ embed-resource = "3"
 [dev-dependencies]
 base64 = "0.23"
 gpui-kit = { workspace = true, features = ["test-support"] }
+minisign = "0.11"
 rand = "0.10"
 russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 tempfile = "3"

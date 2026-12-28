@@ -107,6 +107,10 @@ jobs:
           cp LICENSE THIRD-PARTY-NOTICES.md README.md README.tr.md CHANGELOG.md licenses/app/* "dist/$name/"
           server="termirust-sync-$GITHUB_REF_NAME-$TARGET"
           mkdir -p "dist/$server"
+          # Only the program, for the update inside the app.
+          program="target/$TARGET/release/termirust"
+          [ "$RUNNER_OS" != Windows ] || program="$program.exe"
+          gzip -9 -n < "$program" > "dist/termirust-update-$GITHUB_REF_NAME-$TARGET.gz"
           cp LICENSE THIRD-PARTY-NOTICES.md docs/SELF-HOSTING*.md deploy/termirust-sync.toml licenses/sync/* "dist/$server/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
@@ -164,9 +168,51 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Waits until the owner allows it on GitHub. The key is only in this environment, which is
+  # closed to everything but version tags.
+  sign:
+    needs: [build, server-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          # Not the lists of licenses, which are inside the packages.
+          pattern: "{*-apple-darwin,*-windows-msvc,*-linux-gnu,server-linux}"
+          merge-multiple: true
+      - name: Check that everything is there
+        run: |
+          for target in x86_64-pc-windows-msvc {aarch64,x86_64}-apple-darwin x86_64-unknown-linux-gnu; do
+            case "$target" in *windows*) end=zip ;; *) end=tar.gz ;; esac
+            echo "termirust-$GITHUB_REF_NAME-$target.$end"
+            echo "termirust-sync-$GITHUB_REF_NAME-$target.$end"
+            echo "termirust-update-$GITHUB_REF_NAME-$target.gz"
+          done > expected
+          echo "termirust-sync-$GITHUB_REF_NAME-aarch64-unknown-linux-gnu.tar.gz" >> expected
+          # Artifacts can have expired when only a part runs again.
+          diff <(LC_ALL=C sort expected) <(ls dist | LC_ALL=C sort) || { echo "::error::Not the expected packages"; exit 1; }
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - name: Sign
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: .github/sign.sh crates/app/assets/release.pub dist/SHA256SUMS dist/termirust-update-*.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
   # Nobody sees the release before the image is there too.
   draft:
-    needs: [build, server-linux]
+    needs: sign
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -177,24 +223,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: release
           path: dist
-          # Not the lists of licenses, which are inside the packages.
-          pattern: "{*-apple-darwin,*-windows-msvc,*-linux-gnu,server-linux}"
-          merge-multiple: true
       - name: Upload everything
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v head="## [$version]" 'index($0, "## [") == 1 { on = index($0, head) == 1; next } on' CHANGELOG.md > notes.md
-          for target in x86_64-pc-windows-msvc.zip {aarch64,x86_64}-apple-darwin.tar.gz x86_64-unknown-linux-gnu.tar.gz; do
-            echo "termirust-$GITHUB_REF_NAME-$target"
-            echo "termirust-sync-$GITHUB_REF_NAME-$target"
-          done > expected
-          echo "termirust-sync-$GITHUB_REF_NAME-aarch64-unknown-linux-gnu.tar.gz" >> expected
-          # Artifacts can have expired when only a part runs again.
-          diff <(LC_ALL=C sort expected) <(ls dist | LC_ALL=C sort) || { echo "::error::Not the expected packages"; exit 1; }
-          (cd dist && sha256sum -- * > SHA256SUMS)
+          (cd dist && sha256sum --check --strict SHA256SUMS)
           # A draft can be left from an attempt that failed while uploading.
           if is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)"; then
             [ "$is_draft" = true ] || { echo "::error::$GITHUB_REF_NAME is already published"; exit 1; }
