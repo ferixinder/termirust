@@ -35,6 +35,7 @@ pub enum EditorEvent {
     Files(HostId),
     /// Types a snippet into the terminal used last.
     Run(SnippetId),
+    Batch(SnippetId),
     /// Opens the saved tabs and splits of a template.
     OpenTemplate(TemplateId),
 }

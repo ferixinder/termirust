@@ -141,8 +141,26 @@ impl Connection {
         command: impl Into<String>,
         limit: usize,
     ) -> Result<ExecOutput, Error> {
+        self.capture(command.into(), limit, false)
+            .await
+            .map(|(out, _)| out)
+    }
+    /// Drain both streams through exit, keeping at most limit bytes in total.
+    pub async fn exec_capped(
+        &self,
+        command: String,
+        limit: usize,
+    ) -> Result<(ExecOutput, bool), Error> {
+        self.capture(command, limit, true).await
+    }
+    async fn capture(
+        &self,
+        command: String,
+        limit: usize,
+        truncate: bool,
+    ) -> Result<(ExecOutput, bool), Error> {
         let connection = self.clone();
-        let command = command.into();
+        let mut cut = false;
         run(async move {
             let mut open = deadline(connection.0.timeout, async {
                 let mut open =
@@ -169,23 +187,27 @@ impl Connection {
                         output.exit_status = Some(exit_status);
                         continue;
                     }
-                    ChannelMsg::Close => return Ok(output),
+                    ChannelMsg::Close => return Ok((output, cut)),
                     _ => continue,
                 };
                 let remaining = limit.saturating_sub(output.stdout.len() + output.stderr.len());
                 if bytes.len() > remaining {
-                    return Err(Error::OutputLimit);
+                    if !truncate {
+                        return Err(Error::OutputLimit);
+                    }
+                    cut = true;
                 }
+                let bytes = &bytes[..bytes.len().min(remaining)];
                 if is_stderr {
-                    output.stderr.extend_from_slice(&bytes);
+                    output.stderr.extend_from_slice(bytes);
                 } else {
-                    output.stdout.extend_from_slice(&bytes);
+                    output.stdout.extend_from_slice(bytes);
                 }
             }
             if connection.0.link.handle.is_closed() || connection.0.link.closed.borrow().is_some() {
                 return Err(Error::Disconnected);
             }
-            Ok(output)
+            Ok((output, cut))
         })
         .await
     }

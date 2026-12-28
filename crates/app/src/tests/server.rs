@@ -154,7 +154,17 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
         self.typed.lock().expect("lock").extend(command);
-        if command == b"cat /etc/os-release 2>/dev/null || uname -s" {
+        if command == b"batch-test" {
+            session.data(id, b"\x1b[31mhello\x1b[0m".to_vec())?;
+            if self.mosh_port == 0 {
+                for _ in 0..17 {
+                    session.data(id, vec![b'x'; 16384])?;
+                }
+            }
+            session.exit_status_request(id, u32::from(self.mosh_port))?;
+        } else if command == b"batch-wait" {
+            return Ok(());
+        } else if command == b"cat /etc/os-release 2>/dev/null || uname -s" {
             session.data(id, b"ID=debian\n".to_vec())?;
             session.exit_status_request(id, 0)?;
         } else if command.ends_with(b"LC_ALL=C.UTF-8") && self.mosh_port != 0 {

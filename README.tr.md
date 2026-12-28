@@ -149,6 +149,7 @@ olduğunu listede görürsün.
 
 ### Komut parçaları ve oturum kayıtları
 
+- Seçilen SSH sunucularında veya gruplarda komut çalıştır, komutu bir kez onayla ve sonuçları incele. Sekmeyi kapatmak veya kasayı kilitlemek işlemi iptal eder.
 - {{ad}} veya {{ad=değer}} içeren komutları önizle. Düz parantez için \{{ kullan. Varsayılan değer eksikse başlangıç komutu atlanır.
 - Sık kullandığın komutları kaydet, paketlere ayır ve terminalde çalıştır. İstersen biri
   bağlanınca kendiliğinden çalışsın.

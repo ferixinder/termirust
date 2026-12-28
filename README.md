@@ -147,6 +147,7 @@ which of them are active.
 
 ### Snippets and session logs
 
+- Run a snippet on selected SSH hosts or groups, review the command once and inspect per-host results. Closing the tab or locking cancels the run.
 - Preview snippets with {{name}} or {{name=default}} before running. Use \{{ for literal braces. Startup skips snippets with missing defaults.
 - Save commands as snippets, sort them into packages and run them in a terminal, or let one
   run automatically after connecting.

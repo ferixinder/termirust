@@ -2318,3 +2318,106 @@ fn home_keyboard_opens_the_selected_group(cx: &mut TestAppContext) {
     window.click("home-back", cx);
     assert!(!window.shows("home-back", cx));
 }
+
+#[gpui_kit::test]
+fn snippet_batch_window(cx: &mut TestAppContext) {
+    use termirust_i18n::Msg;
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let first = Server::start();
+    let second = Server::configured(7, server::Echo::On);
+    let mut changed = Server::start();
+    changed.key = second.key.clone();
+    let a = known_host(&first, cx, |_| {});
+    let b = known_host(&second, cx, |_| {});
+    let c = known_host(&changed, cx, |_| {});
+    let workspace = &window.workspace;
+    let mut view = None;
+    window.act(cx, |window, cx| {
+        view = Some(workspace.update(cx, |this, cx| {
+            this.test_batch(vec![a, b, c], "batch-test", window, cx)
+        }))
+    });
+    window.wait("batch outcomes", cx, |cx| {
+        cx.read(|cx| {
+            let rows = workspace.read(cx).batch_states(cx);
+            rows.len() == 3
+                && rows[0].1 == Some(0)
+                && rows[1].1 == Some(7)
+                && matches!(rows[2].0, Msg::BatchLogin)
+        })
+    });
+    cx.read(|cx| {
+        let rows = workspace.read(cx).batch_states(cx);
+        assert!(rows[0].2 && rows[0].3.starts_with("hello"));
+        assert!(!rows[1].2);
+        assert!(changed.typed().is_empty());
+    });
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.test_batch(vec![a], "batch-wait", window, cx);
+        });
+    });
+    window.wait("running", cx, |_| first.typed().ends_with("batch-wait"));
+    window.click("cancel-batch", cx);
+    cx.read(|cx| {
+        assert!(matches!(
+            workspace.read(cx).batch_states(cx)[0].0,
+            Msg::BatchCancelled
+        ))
+    });
+    let mut pending = None;
+    window.act(cx, |window, cx| {
+        pending = Some(workspace.update(cx, |this, cx| {
+            this.test_batch(vec![b], "batch-wait", window, cx)
+        }))
+    });
+    window.wait("second running", cx, |_| {
+        second.typed().ends_with("batch-wait")
+    });
+    window.act(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.close_test_batch(window, cx))
+    });
+    window.wait("released pending tab", cx, |_| {
+        pending.as_ref().expect("pending tab").upgrade().is_none()
+    });
+    window.act(cx, |_, cx| {
+        store(cx)
+            .update(cx, |store, cx| {
+                store.set_password(Some(Secret::new("p")), cx)
+            })
+            .detach()
+    });
+    window.act(cx, |_, cx| {
+        store(cx).update(cx, |store, cx| store.lock(cx)).detach()
+    });
+    window.wait("released output", cx, |_| {
+        view.as_ref().expect("results tab").upgrade().is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn snippet_batch_confirmation(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let window = open(cx);
+    let server = Server::start();
+    let host = known_host(&server, cx, |_| {});
+    change(cx, move |w| {
+        w.put(&Snippet {
+            id: SnippetId::new(),
+            label: "check".into(),
+            package: String::new(),
+            script: "check {{name=sample}}".into(),
+        })
+    });
+    window.act(cx, |win, cx| {
+        window
+            .workspace
+            .update(cx, |this, cx| this.batch(&[Item::Host(host)], win, cx))
+    });
+    window.click(("pick", 0usize), cx);
+    window.click("review", cx);
+    assert!(server.typed().is_empty());
+    window.click("run-script", cx);
+    window.wait("confirmed exec", cx, |_| server.typed() == "check sample");
+}
