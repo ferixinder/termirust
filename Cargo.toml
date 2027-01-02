@@ -23,7 +23,7 @@ termirust-terminal = { path = "crates/terminal" }
 termirust-vault = { path = "crates/vault" }
 
 # GPUI is pre-1.0: gpui-kit pins the matching GPUI release, so pin the kit exactly.
-gpui-kit = "=1.1.0"
+gpui-kit = "=1.2.0"
 
 alacritty_terminal = "0.26"
 anyhow = "1"
