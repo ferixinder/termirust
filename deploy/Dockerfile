@@ -1,6 +1,6 @@
 # Build from the root of the repository: docker build -f deploy/Dockerfile .
 # The compiler runs on the machine that builds, also for the other architecture.
-FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
+FROM --platform=$BUILDPLATFORM rust:1.101-slim-bookworm@sha256:caa025454039d15b7ee1b7b546feda744fd691614fb9a9299c92b33459e0d7de AS build
 ARG TARGETARCH
 # Without this the pinned toolchain would be downloaded again with its extra tools.
 ENV RUSTUP_TOOLCHAIN=1.100.0
