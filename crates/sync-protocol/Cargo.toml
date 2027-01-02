@@ -19,7 +19,7 @@ getrandom = "0.4"
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 hkdf = { version = "0.13", default-features = false }
 # Version 4 needs crates with known vulnerabilities (RUSTSEC-2026-0387 and 0620).
-opaque-ke = { version = "=5.0.0-pre.0", default-features = false, features = ["ristretto255"] }
+opaque-ke = { version = "=5.0.0-pre.1", default-features = false, features = ["ristretto255"] }
 hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 idna = "1"
